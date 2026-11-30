@@ -759,6 +759,9 @@ const renderSqlExpressionCode = (
       const name = ((expression.function as { readonly name?: string }).name ?? "").toLowerCase()
       const args = Array.isArray(expression.args) ? expression.args : []
       switch (name) {
+        case "json_matches_schema":
+        case "jsonb_matches_schema":
+          throw new Error("Preserve the pg_jsonschema call as SQL to retain its extension schema and document")
         case "lower":
           return `${PG_ALIAS}.Function.lower(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         case "upper":
