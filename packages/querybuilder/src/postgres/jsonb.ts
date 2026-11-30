@@ -1,5 +1,7 @@
 import { jsonb } from "./json.js"
 
+export { jsonbMatchesSchema as matchesSchema } from "./internal/json-schema.js"
+
 /** Postgres jsonb-only helpers for containment, mutation, wildcard paths, and SQL/JSON path predicates. */
 export { jsonb }
 export const key = jsonb.key

@@ -25,6 +25,21 @@ const jsonbDocs = Table.make("jsonb_docs", {
   payload: PgColumn.jsonb(payloadSchema)
 })
 
+const schema = { type: "object" }
+const jsonMatchesSchema = Pg.Json.matchesSchema(jsonDocs.payload, schema)
+const jsonbMatchesSchema = Jsonb.matchesSchema(jsonbDocs.payload, schema, { extensionSchema: "extensions" })
+Pg.Renderer.make().render(PgQuery.select({ valid: jsonMatchesSchema }).pipe(PgQuery.from(jsonDocs)))
+Pg.Renderer.make().render(PgQuery.select({ valid: jsonbMatchesSchema }).pipe(PgQuery.from(jsonbDocs)))
+
+// @ts-expect-error jsonb validation requires a jsonb expression
+Jsonb.matchesSchema(jsonDocs.payload, schema)
+// @ts-expect-error json validation requires a json expression
+Pg.Json.matchesSchema(jsonbDocs.payload, schema)
+// @ts-expect-error non-JSON columns cannot be checked against a JSON Schema
+Pg.Json.matchesSchema(jsonDocs.id, schema)
+// @ts-expect-error the portable JSON module has no pg_jsonschema predicate
+Json.matchesSchema
+
 const cityText = jsonDocs.payload.pipe(
   Json.key("profile"),
   Json.key("address"),

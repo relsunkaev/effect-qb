@@ -68,6 +68,7 @@ export interface CustomSqlNode<
     readonly (Expression.Any | SqlIdentifierNode)[]
 > {
   readonly kind: "customSql"
+  readonly dialect?: string
   readonly strings: readonly string[]
   readonly values: Values
 }

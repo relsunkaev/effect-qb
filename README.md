@@ -33,6 +33,9 @@ you choose the joins, predicates, transaction boundaries, and database client.
 - [Dialects](#dialects)
   - [Portable Standard Surface](#portable-standard-surface)
   - [Postgres](#postgres)
+    - [jsonb and Table Extensions](#jsonb-and-table-extensions)
+    - [JSON Schema Checks](#json-schema-checks)
+    - [Schemas, Enums, and Sequences](#schemas-enums-and-sequences)
   - [MySQL](#mysql)
   - [SQLite](#sqlite)
 - [Recipes](#recipes)
@@ -2058,6 +2061,66 @@ const createdEvents = Query.select({
 
 const rendered = Pg.Renderer.make().render(createdEvents)
 // select "events"."id" as "id", ("events"."payload" ->> $1) as "kind" from "events" where (("events"."payload" ->> $2) = $3)
+```
+
+#### JSON Schema Checks
+
+Use a named `Check.make` to have PostgreSQL validate stored JSON on writes,
+including writes from other clients. Enable
+[`pg_jsonschema`](https://github.com/supabase/pg_jsonschema) in a migration
+before creating the check.
+
+```ts
+import * as Schema from "effect/Schema"
+import { Check, Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const payloadCodec = Schema.Struct({ quantity: Schema.NumberFromString })
+const payloadSchema = {
+  type: "object",
+  properties: { quantity: { type: "string" } },
+  required: ["quantity"]
+}
+
+const events = Table.make("events", {
+  payload: Pg.Column.jsonb(payloadCodec)
+}).pipe(
+  Check.make("events_payload_schema", (table) =>
+    Pg.Jsonb.matchesSchema(table.payload, payloadSchema, { extensionSchema: "extensions" }))
+)
+```
+
+Use `Pg.Json.matchesSchema` with `Column.json(...)` and omit `extensionSchema`
+to resolve the function through the PostgreSQL search path. DDL embeds the
+JSON Schema as a SQL literal. The document describes the stored shape, so
+`quantity` in this example is a JSON string. Use `Column.nullable` to allow SQL
+`NULL`. A JSON `null` is still checked against the document.
+
+Use a PostgreSQL domain to share the rule across columns. Create the domain in
+your migration before creating tables that use it.
+
+```sql
+CREATE DOMAIN app.event_payload AS jsonb
+  CONSTRAINT event_payload_schema CHECK (
+    extensions.jsonb_matches_schema(
+      '{"type":"object","properties":{"quantity":{"type":"string"}},"required":["quantity"]}'::json,
+      VALUE
+    )
+  );
+```
+
+Use the same Effect codec when declaring columns of that domain.
+
+```ts
+import * as Schema from "effect/Schema"
+import { Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const payloadCodec = Schema.Struct({ quantity: Schema.NumberFromString })
+const payloadType = Pg.Type.domain("app.event_payload", Pg.Type.jsonb())
+const deliveries = Table.make("deliveries", {
+  payload: Pg.Column.custom(payloadCodec, payloadType)
+})
 ```
 
 #### Schemas, Enums, and Sequences
