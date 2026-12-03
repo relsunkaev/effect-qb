@@ -1,8 +1,14 @@
 import * as Schema from "effect/Schema"
 import { META_SCHEMA_URI_DRAFT_2020_12 } from "effect/JsonSchema"
-import { remapColumnDefinition, type AnyColumnDefinition } from "../../internal/column-state.js"
+import {
+  remapColumnDefinition,
+  type AnyColumnDefinition,
+  type ColumnDefinition,
+  type ColumnStateOf
+} from "../../internal/column-state.js"
 import type * as ExpressionAst from "../../internal/expression-ast.js"
 import { identifier } from "../../internal/fragment.js"
+import type { WithJsonPathAccess } from "../../internal/json/path-access.js"
 import { makeExpression } from "../../internal/query/plan.js"
 import * as Expression from "../../internal/scalar.js"
 import type { NonEmptyStringInput } from "../../internal/table-options.js"
@@ -21,6 +27,24 @@ type JsonInput<Kind extends JsonKind> = Expression.Scalar<
 >
 
 type JsonSchema = Readonly<Record<string, unknown>> | boolean
+type JsonColumn = AnyColumnDefinition & JsonInput<JsonKind>
+
+type PostgresCheckedColumn<
+  Column extends JsonColumn,
+  State extends ColumnStateOf<Column> = ColumnStateOf<Column>
+> = WithJsonPathAccess<ColumnDefinition<
+  State["select"],
+  State["insert"],
+  State["update"],
+  Omit<State["dbType"], "dialect"> & { readonly dialect: "postgres" },
+  State["nullable"],
+  State["hasDefault"],
+  State["generated"],
+  State["primaryKey"],
+  State["unique"],
+  State["references"],
+  Exclude<State["dependencies"], undefined>
+>> & (Column["metadata"]["brand"] extends true ? { readonly metadata: { readonly brand: true } } : {})
 
 interface Options {
   /** Schema containing pg_jsonschema. Omit to use the PostgreSQL search path. */
@@ -102,16 +126,24 @@ export const checkJsonSchema = <const Name extends string>(
   const { schema, extensionSchema } = options
   const explicitSchema = schema === undefined ? undefined : JSON.stringify(schema)
   const name = options.name ?? ((columnName: string) => `${columnName}_json_schema_check`)
-  return <Column extends AnyColumnDefinition & JsonInput<JsonKind>>(column: Column): Column =>
-    remapColumnDefinition(column, {
+  return <Column extends JsonColumn>(column: Column): PostgresCheckedColumn<Column> => {
+    const dbType = column[Expression.TypeId].dbType
+    if (
+      (dbType.kind !== "json" && dbType.kind !== "jsonb") ||
+      (dbType.dialect !== "standard" && dbType.dialect !== "postgres")
+    ) {
+      throw new Error("checkJsonSchema requires a PostgreSQL-compatible json or jsonb column")
+    }
+    return remapColumnDefinition(column, {
       metadata: {
         ...column.metadata,
+        dbType: { ...dbType, dialect: "postgres" },
         checks: [
           ...(column.metadata.checks ?? []),
           {
             name,
             predicate: (value) => matchesSchema(
-              column[Expression.TypeId].dbType.kind,
+              dbType.kind,
               value,
               explicitSchema ?? JSON.stringify(deriveJsonSchema(value.schema)),
               extensionSchema
@@ -119,5 +151,6 @@ export const checkJsonSchema = <const Name extends string>(
           }
         ]
       }
-    }) as Column
+    }) as unknown as PostgresCheckedColumn<Column>
+  }
 }
