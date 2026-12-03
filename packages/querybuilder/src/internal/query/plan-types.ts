@@ -1531,6 +1531,12 @@ type SelectionHasAggregate<Selection> = Selection extends Expression.Any
       }[keyof Selection], true> extends never ? false : true
     : false
 
+type IsGroupedWindowValid<Ast, Grouped extends string> =
+  [Ast] extends [never] ? false
+    : Ast extends ExpressionAst.WindowNode<"rowNumber" | "rank" | "denseRank", any, infer Partition, infer Order>
+      ? false extends IsGroupedSelectionValid<Partition[number] | Order[number]["value"], Grouped> ? false : true
+      : false
+
 /** Whether a selection is valid for a specific grouped-column set. */
 type IsGroupedSelectionValid<
   Selection,
@@ -1539,7 +1545,7 @@ type IsGroupedSelectionValid<
   ? KindOf<Selection> extends "aggregate"
     ? true
     : KindOf<Selection> extends "window"
-      ? false
+      ? IsGroupedWindowValid<AstOf<Selection>, Grouped>
       : RequiredFromDependencies<DependenciesOf<Selection>> extends never
         ? true
         : [GroupingKeyOfExpression<Selection>] extends [Grouped] ? true : false
@@ -1868,8 +1874,14 @@ type EffectiveNullabilityOfAst<
   ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
   : Ast extends ExpressionAst.LiteralNode<any>
     ? Expression.NullabilityOf<Value>
-    : Ast extends ExpressionAst.WindowNode<any, any, any, any>
-      ? Expression.NullabilityOf<Value>
+    : Ast extends ExpressionAst.WindowNode<infer Function, infer Input, any, any>
+      ? Function extends "firstValue" | "lastValue"
+        ? Input extends Expression.Any
+          ? Expression.NullabilityOf<Value> extends "never"
+            ? HasOptionalSource<DependenciesOf<Input>, Available> extends true ? "maybe" : "never"
+            : Expression.NullabilityOf<Value>
+          : Expression.NullabilityOf<Value>
+        : Expression.NullabilityOf<Value>
       : Ast extends ExpressionAst.UnaryNode<infer Kind, infer UnaryValue extends Expression.Any>
         ? Kind extends "upper" | "lower" | "not"
           ? EffectiveNullability<UnaryValue, Available, Assumptions, Facts>

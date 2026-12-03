@@ -709,6 +709,19 @@ test("sqlite composed reads execute CTEs, derived aggregates, subqueries, window
       Q.with("active_posts")
     )
 
+    const groupedWindows = yield* executor.execute(Q.select({
+      userId: activePosts.userId,
+      ranking: F.rowNumber({ orderBy: [{ value: activePosts.userId }] })
+    }).pipe(
+      Q.from(activePosts),
+      Q.groupBy(activePosts.userId),
+      Q.orderBy(activePosts.userId)
+    ))
+    expect(groupedWindows).toEqual<readonly { readonly userId: string; readonly ranking: string }[]>([
+      { userId: "user-1", ranking: "1" },
+      { userId: "user-2", ranking: "2" }
+    ])
+
     const counts = Q.select({
       userId: activePosts.userId,
       postCount: F.count(activePosts.title),
