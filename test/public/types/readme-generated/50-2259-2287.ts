@@ -1,8 +1,8 @@
 // Generated from README.md.
 // Do not edit directly; update README.md and rerun `bun run generate:readme-types`.
-// Code fences: 2255-2283
+// Code fences: 2259-2287
 
-// README.md:2255-2283
+// README.md:2259-2287
 import { Column, Query, Table } from "effect-qb"
 
 const users = Table.make("users", {

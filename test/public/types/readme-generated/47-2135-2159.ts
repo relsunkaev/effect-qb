@@ -1,8 +1,8 @@
 // Generated from README.md.
 // Do not edit directly; update README.md and rerun `bun run generate:readme-types`.
-// Code fences: 2131-2155
+// Code fences: 2135-2159
 
-// README.md:2131-2155
+// README.md:2135-2159
 import { Casing, Column } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 

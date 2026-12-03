@@ -26,3 +26,4 @@ export {
 } from "./column.js"
 
 export type { Any, AnyBound } from "./column.js"
+export { checkJsonSchema } from "./internal/json-schema.js"

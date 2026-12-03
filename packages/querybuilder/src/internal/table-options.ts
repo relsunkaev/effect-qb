@@ -1,4 +1,5 @@
 import {
+  bindColumn,
   BoundColumnTypeId,
   type AnyBoundColumn,
   type AnyColumnDefinition,
@@ -320,6 +321,16 @@ export const collectInlineOptions = <Fields extends TableFieldMap>(
 ): readonly TableOptionSpec[] => {
   const options: TableOptionSpec[] = []
   for (const [columnName, column] of Object.entries(fields)) {
+    if (column.metadata.checks !== undefined) {
+      const rowColumn = bindColumn("", columnName, column, "")
+      for (const check of column.metadata.checks) {
+        options.push({
+          kind: "check",
+          name: typeof check.name === "function" ? check.name(columnName) : check.name,
+          predicate: check.predicate(rowColumn)
+        })
+      }
+    }
     if (column.metadata.primaryKey) {
       options.push({
         kind: "primaryKey",

@@ -1,8 +1,10 @@
 import * as Schema from "effect/Schema"
+import { remapColumnDefinition, type AnyColumnDefinition } from "../../internal/column-state.js"
 import type * as ExpressionAst from "../../internal/expression-ast.js"
 import { identifier } from "../../internal/fragment.js"
 import { makeExpression } from "../../internal/query/plan.js"
 import * as Expression from "../../internal/scalar.js"
+import type { NonEmptyStringInput } from "../../internal/table-options.js"
 import { postgresDatatypes } from "../datatypes/index.js"
 import { literal } from "./dsl.js"
 
@@ -24,11 +26,11 @@ interface Options {
   readonly extensionSchema?: string
 }
 
-const matchesSchema = <Value extends JsonInput<JsonKind>>(
+const matchesSchema = <Value extends Expression.Any>(
   kind: JsonKind,
   value: Value,
-  schema: JsonSchema,
-  options?: Options
+  schemaJson: string,
+  extensionSchema?: string
 ) => {
   const input = value[Expression.TypeId]
   if (input.dbType.kind !== kind || (input.dbType.dialect !== "standard" && input.dbType.dialect !== "postgres")) {
@@ -36,11 +38,10 @@ const matchesSchema = <Value extends JsonInput<JsonKind>>(
   }
 
   const functionName = `${kind}_matches_schema`
-  const extensionSchema = options?.extensionSchema
   const functionRef = extensionSchema === undefined
     ? identifier(functionName)
     : identifier(extensionSchema, functionName)
-  const schemaLiteral = literal(JSON.stringify(schema))
+  const schemaLiteral = literal(schemaJson)
   const call = {
     kind: "customSql",
     dialect: "postgres",
@@ -72,11 +73,39 @@ export const jsonMatchesSchema = <Value extends JsonInput<"json">>(
   value: Value,
   schema: JsonSchema,
   options?: Options
-) => matchesSchema("json", value, schema, options)
+) => matchesSchema("json", value, JSON.stringify(schema), options?.extensionSchema)
 
 /** Validates a jsonb expression against a JSON Schema using pg_jsonschema. */
 export const jsonbMatchesSchema = <Value extends JsonInput<"jsonb">>(
   value: Value,
   schema: JsonSchema,
   options?: Options
-) => matchesSchema("jsonb", value, schema, options)
+) => matchesSchema("jsonb", value, JSON.stringify(schema), options?.extensionSchema)
+
+/** Adds a PostgreSQL JSON Schema check to a json or jsonb column definition. */
+export const checkJsonSchema = <const Name extends string>(
+  schema: JsonSchema,
+  options?: Options & { readonly name?: NonEmptyStringInput<Name> }
+) => {
+  const schemaJson = JSON.stringify(schema)
+  const extensionSchema = options?.extensionSchema
+  const name = options?.name ?? ((columnName: string) => `${columnName}_json_schema_check`)
+  return <Column extends AnyColumnDefinition & JsonInput<JsonKind>>(column: Column): Column =>
+    remapColumnDefinition(column, {
+      metadata: {
+        ...column.metadata,
+        checks: [
+          ...(column.metadata.checks ?? []),
+          {
+            name,
+            predicate: (value) => matchesSchema(
+              column[Expression.TypeId].dbType.kind,
+              value,
+              schemaJson,
+              extensionSchema
+            )
+          }
+        ]
+      }
+    }) as Column
+}

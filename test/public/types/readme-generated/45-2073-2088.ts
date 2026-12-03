@@ -1,10 +1,10 @@
 // Generated from README.md.
 // Do not edit directly; update README.md and rerun `bun run generate:readme-types`.
-// Code fences: 2073-2091
+// Code fences: 2073-2088
 
-// README.md:2073-2091
+// README.md:2073-2088
 import * as Schema from "effect/Schema"
-import { Check, Table } from "effect-qb"
+import { Table } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 
 const payloadCodec = Schema.Struct({ quantity: Schema.NumberFromString })
@@ -15,10 +15,7 @@ const payloadSchema = {
 }
 
 const events = Table.make("events", {
-  payload: Pg.Column.jsonb(payloadCodec)
-}).pipe(
-  Check.make("events_payload_schema", (table) =>
-    Pg.Jsonb.matchesSchema(table.payload, payloadSchema, { extensionSchema: "extensions" }))
-)
+  payload: Pg.Column.jsonb(payloadCodec).pipe(Pg.Column.checkJsonSchema(payloadSchema))
+})
 
 export {};

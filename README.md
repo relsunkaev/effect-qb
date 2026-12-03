@@ -2065,14 +2065,14 @@ const rendered = Pg.Renderer.make().render(createdEvents)
 
 #### JSON Schema Checks
 
-Use a named `Check.make` to have PostgreSQL validate stored JSON on writes,
-including writes from other clients. Enable
+Use `Pg.Column.checkJsonSchema` to have PostgreSQL validate stored JSON on
+writes, including writes from other clients. Enable
 [`pg_jsonschema`](https://github.com/supabase/pg_jsonschema) in a migration
 before creating the check.
 
 ```ts
 import * as Schema from "effect/Schema"
-import { Check, Table } from "effect-qb"
+import { Table } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 
 const payloadCodec = Schema.Struct({ quantity: Schema.NumberFromString })
@@ -2083,18 +2083,22 @@ const payloadSchema = {
 }
 
 const events = Table.make("events", {
-  payload: Pg.Column.jsonb(payloadCodec)
-}).pipe(
-  Check.make("events_payload_schema", (table) =>
-    Pg.Jsonb.matchesSchema(table.payload, payloadSchema, { extensionSchema: "extensions" }))
-)
+  payload: Pg.Column.jsonb(payloadCodec).pipe(Pg.Column.checkJsonSchema(payloadSchema))
+})
 ```
 
-Use `Pg.Json.matchesSchema` with `Column.json(...)` and omit `extensionSchema`
-to resolve the function through the PostgreSQL search path. DDL embeds the
-JSON Schema as a SQL literal. The document describes the stored shape, so
-`quantity` in this example is a JSON string. Use `Column.nullable` to allow SQL
-`NULL`. A JSON `null` is still checked against the document.
+The modifier also works with `Column.json(...)`. The default constraint name
+is `<column>_json_schema_check`. Pass `{ name }` to set it explicitly.
+DDL embeds the JSON Schema as a SQL literal. The document describes the stored
+shape, so `quantity` in this example is a JSON string. Use `Column.nullable`
+to allow SQL `NULL`. A JSON `null` is still checked against the document.
+
+If the extension was installed in `extensions`, pass
+`{ extensionSchema: "extensions" }` to call `extensions.jsonb_matches_schema`.
+With the option omitted, PostgreSQL uses the migration connection's
+`search_path` to look up the function. Run `SHOW search_path` to see it.
+For table-level constraints, compose `Pg.Json.matchesSchema` or
+`Pg.Jsonb.matchesSchema` with `Check.make`.
 
 Use a PostgreSQL domain to share the rule across columns. Create the domain in
 your migration before creating tables that use it.

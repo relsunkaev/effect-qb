@@ -61,6 +61,30 @@ describe("ddl rendering behavior", () => {
     expect(rendered.params).toEqual([])
   })
 
+  test("postgres column JSON Schema checks resolve their column, name, and storage type", () => {
+    const docs = StdRoot.Table.make("docs", {
+      textPayload: StdRoot.Column.json(Schema.Unknown).pipe(
+        Postgres.Column.checkJsonSchema({ type: "object" }),
+        StdRoot.Column.nullable
+      ),
+      binaryPayload: Postgres.Column.jsonb(Schema.Unknown).pipe(
+        Postgres.Column.checkJsonSchema(false, {
+          name: "ValidBinary",
+          extensionSchema: 'DB"Extensions'
+        })
+      )
+    }).pipe(Casing.withCasing({ columns: "snake_case", constraints: "snake_case" }))
+
+    const rendered = Postgres.Renderer.make().render(StdRoot.Query.createTable(docs))
+    expect(rendered.sql).toContain(
+      `constraint "text_payload_json_schema_check" check ("json_matches_schema"('{"type":"object"}'::json, "text_payload"))`
+    )
+    expect(rendered.sql).toContain(
+      `constraint "valid_binary" check ("DB""Extensions"."jsonb_matches_schema"('false'::json, "binary_payload"))`
+    )
+    expect(rendered.params).toEqual([])
+  })
+
   test("postgres JSON Schema checks inline escaped documents and quote extension identifiers", () => {
     const schema = { const: "O'Brien\\archive" }
     const docs = StdRoot.Table.make("docs", {
