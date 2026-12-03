@@ -23,6 +23,8 @@ export type TypeId = typeof TypeId
 
 /** Scope-local binding identifier used for dependency tracking. */
 export type BindingId = string
+
+declare const DependenciesTypeId: unique symbol
 /**
  * Three-state nullability lattice.
  *
@@ -179,7 +181,16 @@ export interface Scalar<
   GroupKey extends string = string
 > extends Pipeable {
   readonly [TypeId]: State<Runtime, Db, Nullable, Dialect, Kind, Deps>
+  readonly [DependenciesTypeId]?: Deps
 }
+
+type BooleanDbType = (DbType.Any & { readonly family: "boolean" | "null" }) | BooleanDomain
+
+interface BooleanDomain extends DbType.Domain<string, BooleanDbType> {}
+
+/** SQL Boolean expressions, including NULL and domains over Boolean. */
+export type BooleanExpression<Kind extends ScalarKind = ScalarKind> =
+  Scalar<unknown, BooleanDbType, Nullability, string, Kind, BindingId>
 
 /** Convenience alias for any expression-like value. */
 export type Any = Scalar<any, DbType.Any, Nullability, string, ScalarKind, BindingId, string>

@@ -251,6 +251,12 @@ export const mergeNullabilityManyRuntime = (
     "never" as Expression.Nullability
   )
 
+export const booleanNullabilityRuntime = (values: readonly Expression.Any[]): Expression.Nullability => {
+  if (values.every((value) => value[Expression.TypeId].nullability === "never")) return "never"
+  if (values.every((value) => value[Expression.TypeId].nullability === "always")) return "always"
+  return "maybe"
+}
+
 /** Merges dependency maps across a variadic expression input list. */
 export const mergeManyDependencies = <Values extends readonly Expression.Any[]>(
   values: Values

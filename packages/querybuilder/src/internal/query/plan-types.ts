@@ -195,24 +195,13 @@ export type MutationInputOf<Shape> = {
 type Simplify<T> = { readonly [K in keyof T]: T[K] } & {}
 
 /** Input accepted by boolean plan clauses such as `where(...)` and joins. */
-export type PredicateInput = Expression.Scalar<
-  boolean,
-  Expression.DbType.Any,
-  Expression.Nullability,
-  string,
-  "scalar",
-  Expression.BindingId
-> | boolean
+export type PredicateInput = Expression.BooleanExpression<"scalar"> | boolean | null
 
 /** Input accepted by `having(...)`. */
-export type HavingPredicateInput = Expression.Scalar<
-  boolean,
-  Expression.DbType.Any,
-  Expression.Nullability,
-  string,
-  "scalar" | "aggregate",
-  Expression.BindingId
-> | boolean
+export type HavingPredicateInput = Expression.BooleanExpression<"scalar" | "aggregate"> | boolean | null
+
+/** Input accepted by SQL Boolean operators, before a clause restricts aggregation. */
+export type BooleanExpressionInput = Expression.BooleanExpression | boolean | null
 
 /** Input accepted by `GROUP BY`. */
 export type GroupByInput = Expression.Scalar<
@@ -498,9 +487,9 @@ export type TableLike<Name extends string = string, Dialect extends string = str
 }
 
 /** Concrete schema table accepted by DDL builders. */
-export type SchemaTableLike =
-  | Table.TableDefinition<any, any, any, "schema", any, any>
-  | Table.TableClassStatic<any, any, any, any, any>
+export type SchemaTableLike = Table.AnyTable & {
+  readonly [Table.TypeId]: { readonly kind: "schema" }
+}
 
 /**
  * Wrapper returned by `as(subquery, alias)` for derived-table composition.
@@ -1499,6 +1488,15 @@ export type MergeNullabilityTuple<
   ? MergeNullabilityTuple<Tail, MergeNullability<Current, Expression.NullabilityOf<Head>>>
   : Current
 
+type BooleanOperandNullability<States extends Expression.Nullability> =
+  [States] extends ["never"] ? "never" :
+    [States] extends ["always"] ? "always" :
+      "maybe"
+
+/** AND and OR can produce a Boolean even when one operand is NULL. */
+export type BooleanNullability<Values extends readonly Expression.Any[]> =
+  BooleanOperandNullability<Expression.NullabilityOf<Values[number]>>
+
 /** Dialect union across a tuple of expressions. */
 export type TupleDialect<
   Values extends readonly Expression.Any[]
@@ -1870,35 +1868,38 @@ type EffectiveNullabilityOfAst<
   ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
   : Ast extends ExpressionAst.LiteralNode<any>
     ? Expression.NullabilityOf<Value>
-    : Ast extends ExpressionAst.UnaryNode<infer Kind, infer UnaryValue extends Expression.Any>
-      ? Kind extends "upper" | "lower" | "not"
-        ? EffectiveNullability<UnaryValue, Available, Assumptions, Facts>
-        : Kind extends "isNull" | "isNotNull" | "count"
-          ? "never"
-          : Expression.NullabilityOf<Value>
-      : Ast extends ExpressionAst.BinaryNode<"eq", infer Left extends Expression.Any, infer Right extends Expression.Any>
-        ? EffectiveNullability<Left, Available, Assumptions, Facts> extends "never"
-          ? EffectiveNullability<Right, Available, Assumptions, Facts> extends "never" ? "never" : "maybe"
-          : "maybe"
-        : Ast extends ExpressionAst.VariadicNode<infer Kind, infer Values extends readonly Expression.Any[]>
-          ? Kind extends "coalesce"
-            ? CoalesceEffectiveNullability<Values, Available, Assumptions, Facts>
-            : Kind extends "and" | "or" | "concat"
-              ? FoldEffectiveNullability<Values, Available, Assumptions, Facts>
-              : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
-          : Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
-            ? NullabilityOfOutput<CaseOutputOf<Branches, Else, Available, Assumptions, Facts>>
-          : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+    : Ast extends ExpressionAst.WindowNode<any, any, any, any>
+      ? Expression.NullabilityOf<Value>
+      : Ast extends ExpressionAst.UnaryNode<infer Kind, infer UnaryValue extends Expression.Any>
+        ? Kind extends "upper" | "lower" | "not"
+          ? EffectiveNullability<UnaryValue, Available, Assumptions, Facts>
+          : Kind extends "isNull" | "isNotNull" | "count"
+            ? "never"
+            : Expression.NullabilityOf<Value>
+        : Ast extends ExpressionAst.BinaryNode<"eq", infer Left extends Expression.Any, infer Right extends Expression.Any>
+          ? EffectiveNullability<Left, Available, Assumptions, Facts> extends "never"
+            ? EffectiveNullability<Right, Available, Assumptions, Facts> extends "never" ? "never" : "maybe"
+            : "maybe"
+          : Ast extends ExpressionAst.VariadicNode<infer Kind, infer Values extends readonly Expression.Any[]>
+            ? Kind extends "coalesce"
+              ? CoalesceEffectiveNullability<Values, Available, Assumptions, Facts>
+              : Kind extends "and" | "or"
+                ? BooleanOperandNullability<EffectiveNullability<Values[number], Available, Assumptions, Facts>>
+                : Kind extends "concat"
+                  ? FoldEffectiveNullability<Values, Available, Assumptions, Facts>
+                  : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+            : Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
+              ? NullabilityOfOutput<CaseOutputOf<Branches, Else, Available, Assumptions, Facts>>
+            : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
 
 export type EffectiveNullability<
   Value extends Expression.Any,
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula = TrueAssumptions,
   Facts extends PredicateContext = EmptyFacts
-> =
-  AstOf<Value> extends infer Ast extends ExpressionAst.Any
-    ? EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts>
-    : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+> = [AstOf<Value>] extends [never]
+  ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+  : EffectiveNullabilityOfAst<Value, AstOf<Value>, Available, Assumptions, Facts>
 
 type LiteralKeyValue<Value extends string> =
   Value extends `string:${infer Literal}` ? Literal :
@@ -2055,30 +2056,34 @@ type AssumptionRefinedRuntime<
         : Runtime
     : Runtime
 
+type ExpressionOutputWithNullability<
+  Value extends Expression.Any,
+  Nullability,
+  Runtime
+> = Nullability extends "never"
+  ? Expression.NullabilityOf<Value> extends "never" ? Runtime : NonNullable<Runtime>
+  : Nullability extends "always" ? null : Runtime | null
+
 /** Result runtime type of an expression after effective nullability is resolved. */
 export type ExpressionOutput<
   Value extends Expression.Any,
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula = TrueAssumptions,
   Facts extends PredicateContext = EmptyFacts
-> = AstOf<Value> extends infer Ast extends ExpressionAst.Any
-  ? Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
-    ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts>
-    : EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts> extends infer Nullability
-      ? Expression.NullabilityOf<Value> extends infer BaseNullability
-        ? Expression.RuntimeOf<Value> extends infer Runtime
-          ? AssumptionRefinedRuntime<Ast, Runtime, Facts> extends infer RefinedRuntime
-            ? Nullability extends "never"
-              ? BaseNullability extends "never"
-                ? RefinedRuntime
-                : NonNullable<RefinedRuntime>
-              : Nullability extends "always"
-                ? null
-                : RefinedRuntime | null
-            : never
-          : never
-        : never
-      : never
+> = [AstOf<Value>] extends [never]
+  ? ExpressionOutputWithNullability<
+      Value,
+      BaseEffectiveNullability<Value, Available, Assumptions, Facts>,
+      Expression.RuntimeOf<Value>
+    >
+  : AstOf<Value> extends infer Ast extends ExpressionAst.Any
+    ? Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
+      ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts>
+      : ExpressionOutputWithNullability<
+          Value,
+          EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts>,
+          AssumptionRefinedRuntime<Ast, Expression.RuntimeOf<Value>, Facts>
+        >
     : never
 
 /** Result runtime type of a nested selection after source-scope nullability is resolved. */

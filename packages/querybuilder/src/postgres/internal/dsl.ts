@@ -867,13 +867,13 @@ type VariadicBooleanExpression<
 > = AstBackedExpression<
   boolean,
   BoolDb,
-  CoreQuery.MergeNullabilityTuple<Values>,
+  CoreQuery.BooleanNullability<Values>,
   CoreQuery.TupleDialect<Values>,
-  "scalar",
+  MergeAggregationTuple<Values>,
   CoreQuery.TupleDependencies<Values>,
   ExpressionAst.VariadicNode<Kind, Values>
 > & {
-  pipe<More extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]>(
+  pipe<More extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]>(
     ...values: More
   ): VariadicBooleanExpression<
     Kind,
@@ -1502,9 +1502,9 @@ const profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, Timestamp
     const expression = CoreQuery.makeExpression({
       runtime: true as boolean,
       dbType: profile.boolDb as BoolDb,
-      nullability: CoreQuery.mergeNullabilityManyRuntime(expressions) as CoreQuery.MergeNullabilityTuple<Values>,
+      nullability: CoreQuery.booleanNullabilityRuntime(expressions) as CoreQuery.BooleanNullability<Values>,
       dialect: (expressions.find((value) => value[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect) as CoreQuery.TupleDialect<Values>,
-      kind: "scalar",
+      kind: CoreQuery.mergeAggregationManyRuntime(expressions),
 
       dependencies: CoreQuery.mergeManyDependencies(expressions)
     }, {
@@ -1609,7 +1609,10 @@ type BinaryPredicateExpression<
   Right extends CoreQuery.ExpressionInput,
   Kind extends ExpressionAst.BinaryKind,
   Nullability extends Expression.Nullability = "maybe",
-  Aggregation extends Expression.ScalarKind = "scalar"
+  Aggregation extends Expression.ScalarKind = CoreQuery.MergeAggregation<
+    Expression.KindOf<DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
+    Expression.KindOf<DialectAsExpression<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
+  >
 > = AstBackedExpression<
   boolean,
   BoolDb,
@@ -1650,7 +1653,7 @@ type BinaryPredicateExpression<
   BoolDb,
   "maybe",
   CoreQuery.TupleDialect<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-  "scalar",
+  MergeAggregationTuple<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
   CoreQuery.TupleDependencies<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
   ExpressionAst.VariadicNode<Kind, DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
 >
@@ -1666,7 +1669,7 @@ type BinaryPredicateExpression<
     right: Right,
     kind: Kind,
     nullability: Nullability = "maybe" as Nullability,
-    aggregation: Expression.ScalarKind = "scalar"
+    aggregation?: Expression.ScalarKind
   ): any => {
     const [leftExpression, rightExpression] = alignBinaryPredicateExpressions(
       toDialectExpression(left),
@@ -1677,7 +1680,7 @@ type BinaryPredicateExpression<
       dbType: profile.boolDb as BoolDb,
       nullability,
       dialect: (leftExpression[Expression.TypeId].dialect ?? rightExpression[Expression.TypeId].dialect) as DialectOfDialectInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> | DialectOfDialectInput<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      kind: aggregation,
+      kind: aggregation ?? CoreQuery.mergeAggregationManyRuntime([leftExpression, rightExpression]),
       dependencies: CoreQuery.mergeDependencies(
         leftExpression[Expression.TypeId].dependencies,
         rightExpression[Expression.TypeId].dependencies
@@ -1703,7 +1706,7 @@ type BinaryPredicateExpression<
       dbType: profile.boolDb as BoolDb,
       nullability: "maybe",
       dialect: (alignedExpressions.find((value) => value[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect) as Dialect,
-      kind: "scalar",
+      kind: CoreQuery.mergeAggregationManyRuntime(alignedExpressions),
 
       dependencies: CoreQuery.mergeManyDependencies(alignedExpressions)
     }, {
@@ -1873,7 +1876,7 @@ type BinaryPredicateExpression<
     BoolDb,
     "never",
     DialectOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    "scalar",
+    Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     DependenciesOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     ExpressionAst.UnaryNode<"isNull", DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   > => {
@@ -1883,7 +1886,7 @@ type BinaryPredicateExpression<
       dbType: profile.boolDb as BoolDb,
       nullability: "never",
       dialect: expression[Expression.TypeId].dialect,
-      kind: "scalar",
+      kind: expression[Expression.TypeId].kind as Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
 
       dependencies: expression[Expression.TypeId].dependencies
     }, {
@@ -1899,7 +1902,7 @@ type BinaryPredicateExpression<
     BoolDb,
     "never",
     DialectOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    "scalar",
+    Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     DependenciesOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     ExpressionAst.UnaryNode<"isNotNull", DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   > => {
@@ -1909,7 +1912,7 @@ type BinaryPredicateExpression<
       dbType: profile.boolDb as BoolDb,
       nullability: "never",
       dialect: expression[Expression.TypeId].dialect,
-      kind: "scalar",
+      kind: expression[Expression.TypeId].kind as Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
 
       dependencies: expression[Expression.TypeId].dependencies
     }, {
@@ -3099,7 +3102,7 @@ type BinaryPredicateExpression<
   }
 
   const and = <
-    const Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
+    const Values extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]
   >(
     ...values: Values
   ): VariadicBooleanExpression<
@@ -3118,7 +3121,7 @@ type BinaryPredicateExpression<
     )
 
   const or = <
-    const Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
+    const Values extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]
   >(
     ...values: Values
   ): VariadicBooleanExpression<
@@ -3136,7 +3139,7 @@ type BinaryPredicateExpression<
       values.map((value) => toDialectExpression(value)) as unknown as DialectExpressionArray<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
     )
 
-  const not = <Value extends CoreQuery.ExpressionInput>(
+  const not = <Value extends CoreQuery.BooleanExpressionInput>(
     value: Value
   ): AstBackedExpression<
     boolean,
@@ -3283,13 +3286,13 @@ type BinaryPredicateExpression<
   }
 
   const all_ = <
-    Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
+    const Values extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]
   >(
     ...values: Values
   ) => and(...values)
 
   const any_ = <
-    Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
+    const Values extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]
   >(
     ...values: Values
   ) => or(...values)

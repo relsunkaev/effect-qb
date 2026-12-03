@@ -59,6 +59,27 @@ Q.all()
 // @ts-expect-error any(...) requires at least one predicate
 Q.any()
 
+// @ts-expect-error SQL Boolean operators cannot consume text
+Q.and(users.email, true)
+// @ts-expect-error SQL Boolean operators cannot consume numbers
+Q.or(true).pipe(42)
+// @ts-expect-error SQL Boolean operators cannot consume text
+Q.not(users.email)
+const groupedPredicate = Q.and(Q.gt(F.count(users.id), 0), Q.isNotNull(F.max(users.email)))
+Q.having(groupedPredicate)
+// @ts-expect-error WHERE cannot consume a Boolean aggregate
+Q.where(groupedPredicate)
+
+const nullableLogic = Q.select({
+  either: Q.or(true, null),
+  both: Q.and(false, null)
+})
+type NullableLogicRow = Q.ResultRow<typeof nullableLogic>
+const maybeTrue: NullableLogicRow["either"] = true
+const maybeFalse: NullableLogicRow["both"] = false
+const maybeNull: NullableLogicRow["both"] = null
+void [maybeTrue, maybeFalse, maybeNull]
+
 // @ts-expect-error in(...) requires at least one candidate value
 Q.in(users.email)
 
