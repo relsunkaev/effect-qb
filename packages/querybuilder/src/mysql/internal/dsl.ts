@@ -2927,7 +2927,7 @@ type BinaryPredicateExpression<
         {
           runtime: true as boolean,
           dbType: profile.boolDb as BoolDb,
-          nullability: "never" as const,
+          nullability: base[Expression.TypeId].nullability,
         },
         {
           kind: "jsonPathExists",
@@ -2942,7 +2942,7 @@ type BinaryPredicateExpression<
       {
         runtime: true as boolean,
         dbType: profile.boolDb as BoolDb,
-        nullability: "never" as const,
+        nullability: CoreQuery.mergeNullabilityManyRuntime([base, queryExpression]),
       },
       {
         kind: "jsonPathExists",

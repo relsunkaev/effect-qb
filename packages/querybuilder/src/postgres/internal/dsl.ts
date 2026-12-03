@@ -2193,7 +2193,8 @@ type BinaryPredicateExpression<
       readonly dbType: Db
       readonly nullability: Nullability
     },
-    ast: Ast
+    ast: Ast,
+    dialect?: string
   ): AstBackedExpression<
     Runtime,
     Db,
@@ -2206,7 +2207,7 @@ type BinaryPredicateExpression<
     runtime: state.runtime,
     dbType: state.dbType,
     nullability: state.nullability,
-    dialect: (expressions.find((expression) => expression[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect) as CoreQuery.TupleDialect<Expressions>,
+    dialect: (dialect ?? expressions.find((expression) => expression[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect) as CoreQuery.TupleDialect<Expressions>,
     kind: CoreQuery.mergeAggregationManyRuntime(expressions) as MergeAggregationTuple<Expressions>,
 
     dependencies: CoreQuery.mergeManyDependencies(expressions)
@@ -2950,7 +2951,7 @@ type BinaryPredicateExpression<
         {
           runtime: true as boolean,
           dbType: profile.boolDb as BoolDb,
-          nullability: "never" as const,
+          nullability: base[Expression.TypeId].nullability,
         },
         {
           kind: "jsonPathExists",
@@ -2965,7 +2966,7 @@ type BinaryPredicateExpression<
       {
         runtime: true as boolean,
         dbType: profile.boolDb as BoolDb,
-        nullability: "never" as const,
+        nullability: CoreQuery.mergeNullabilityManyRuntime([base, queryExpression]),
       },
       {
         kind: "jsonPathExists",
@@ -3003,13 +3004,14 @@ type BinaryPredicateExpression<
         {
           runtime: true as boolean,
           dbType: profile.boolDb as BoolDb,
-          nullability: "never" as const,
+          nullability: "maybe" as const,
         },
         {
           kind: "jsonPathMatch",
           base,
           query
-        }
+        },
+        "postgres"
       )
     }
     const queryExpression = jsonQueryExpression(query as CoreQuery.StringExpressionInput)
@@ -3018,13 +3020,14 @@ type BinaryPredicateExpression<
       {
         runtime: true as boolean,
         dbType: profile.boolDb as BoolDb,
-        nullability: "never" as const,
+        nullability: "maybe" as const,
       },
       {
         kind: "jsonPathMatch",
         base,
         query: queryExpression
-      }
+      },
+      "postgres"
     )
   }
 

@@ -994,7 +994,7 @@ test("sqlite JSON1 mutation and construction helpers execute against stored JSON
       keys: J.keys(docs.payload),
       hasProfile: J.hasKey(docs.payload, "profile"),
       hasAll: J.hasAllKeys(docs.payload, "profile", "note"),
-      pathExists: docs.payload.pipe(J.pathExists(J.focus().key("profile").key("address").key("city"))),
+      pathExists: cityPath.pipe(J.pathExists),
       city: cityPath.pipe(J.text),
       setPostcode: postcodePath.pipe(J.set("1000")),
       insertMetadata: metadataPath.pipe(J.insert({ imported: true })),
