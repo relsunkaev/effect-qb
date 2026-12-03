@@ -249,14 +249,14 @@ const memberships = Table.make("memberships", {
   userId: Column.uuid(),
   role: Column.text()
 }).pipe(
-  // (local columns on this table, referenced columns on the other table)
+  // A separate step gives the callback the concrete table type.
+  Check.make("memberships_role_check", (table) =>
+    Query.neq(table.role, ""))
+).pipe(
+  // Local columns and referenced columns.
   ForeignKey.make((table) => table.orgId, () => organizations.id),
   PrimaryKey.make((table) => [table.orgId, table.userId]),
   Unique.make((table) => [table.orgId, table.role]),
-  Check.make(
-    "memberships_role_check",
-    (table) => Query.neq(table.role, "")
-  ),
   Index.make((table) => table.userId)
 )
 
@@ -271,10 +271,10 @@ type MembershipPatch = Table.UpdateOf<typeof memberships>
 
 ```
 
-`PrimaryKey.make` and `Unique.make` group columns into one constraint. Marking
-two columns with `Column.unique` instead requires each column to be unique
-independently. `ForeignKey.make` is the table-level alternative to inline
-`Column.references` and also supports multi-column references.
+`PrimaryKey.make` and `Unique.make` group columns into a composite constraint.
+`Column.unique` enforces uniqueness for one column. `ForeignKey.make` supports
+references across multiple columns. Give a `Check.make` callback its own pipe
+step for inference, or annotate it with `typeof table` when declared separately.
 
 These examples use the portable root API. Postgres also offers
 `Pg.Column.foreignKey(...)` for inline reference options and `Pg.Column.index(...)`

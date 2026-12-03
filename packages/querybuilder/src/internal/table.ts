@@ -546,8 +546,8 @@ export type AnyTable<Dialect extends string = string> = {
   readonly [OptionsSymbol]: readonly TableOptionSpec[]
 } & Plan.RowSet<any, any, Record<string, Plan.AnySource>, Dialect>
 
-type CheckPredicateTable = any
-type CheckPredicate = (table: CheckPredicateTable) => DdlExpressionLike
+type CheckPredicate<Table extends SchemaTableDefinition> =
+  (table: SchemaTableDefinition extends Table ? unknown : Table) => DdlExpressionLike
 
 /** Public table-option builder type used by `Table.index`, `Table.primaryKey`, and friends. */
 export type TableOption<
@@ -1479,22 +1479,19 @@ export function check<const Name extends string>(
   readonly name: Name
   readonly predicate: DdlExpressionLike
 }>
-export function check<const Name extends string>(
+// The concrete call signature lets pipe supply the table type to the callback.
+export function check<const Name extends string, Table extends SchemaTableDefinition>(
   name: NonEmptyStringInput<Name>,
-  predicate: CheckPredicate
+  predicate: CheckPredicate<Table>
 ): TableOption<{
   readonly kind: "check"
   readonly name: Name
   readonly predicate: DdlExpressionLike
-}>
+}, Table> & ((table: Table) => Table)
 export function check(
   name: string,
-  predicate: DdlExpressionLike | CheckPredicate
-): TableOption<{
-  readonly kind: "check"
-  readonly name: string
-  readonly predicate: DdlExpressionLike
-}> {
+  predicate: DdlExpressionLike | ((table: never) => DdlExpressionLike)
+): unknown {
   const spec = {
     kind: "check",
     name,
@@ -1503,7 +1500,7 @@ export function check(
   return typeof predicate === "function"
     ? makeResolvedOption(spec, (table) => ({
         ...spec,
-        predicate: predicate(table as CheckPredicateTable)
+        predicate: (predicate as (table: SchemaTableDefinition) => DdlExpressionLike)(table)
       }))
     : makeOption(spec)
 }

@@ -2114,7 +2114,7 @@ const renderTableOption = (
     }
     case "check":
       return renderPipeChain(
-        `${CHECK_ALIAS}.make(${renderStringLiteral(option.name)}, ${renderTableScopedDdlExpressionCode(table, renderDdlExpressionSql(option.predicate), context)})`,
+        `${CHECK_ALIAS}.make(${renderStringLiteral(option.name)}, ${renderDdlExpressionCode(renderDdlExpressionSql(option.predicate), renderExpressionContext(table, context))})`,
         option.noInherit === true ? [`${POSTGRES_CHECK_ALIAS}.noInherit`] : []
       )
   }

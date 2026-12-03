@@ -1708,7 +1708,7 @@ test("postgres cli pull renders collated check constraint expressions with the q
 
     const pulledSchema = await readSchema(workspace)
     expect(pulledSchema).toContain(`users_email_c_check`)
-    expect(pulledSchema).toContain(`StdRoot.Query.neq(StdRoot.Query.collate(t.email, "C"), StdRoot.Query.literal("").pipe(Cast.to(StdRoot.Type.text())))`)
+    expect(pulledSchema).toContain(`StdRoot.Query.neq(StdRoot.Query.collate(StdRoot.Query.column("email", StdRoot.Type.text()), "C"), StdRoot.Query.literal("").pipe(Cast.to(StdRoot.Type.text())))`)
 
     await assertIdempotentPullPush(config)
   } finally {
