@@ -6534,7 +6534,7 @@ type AsCurriedResult<
     {},
     never,
     {},
-    CoreQuery.TableDialectOf<Target>,
+    CoreQuery.NormalizeDialect<CoreQuery.TableDialectOf<Target> | Table.CheckDialectsOf<Target>>,
     never,
     never,
     never,

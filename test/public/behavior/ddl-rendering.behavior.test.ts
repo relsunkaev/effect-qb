@@ -140,6 +140,20 @@ describe("ddl rendering behavior", () => {
     )
   })
 
+  test("table checks reject predicates that refer to a different row source", () => {
+    const docs = StdRoot.Table.make("docs", { value: StdRoot.Column.text() })
+    const other = StdRoot.Table.make("other", { value: StdRoot.Column.text() })
+
+    expect(() => docs.pipe(StdRoot.Check.make("wrong_table", () => StdRoot.Query.eq(other.value, "ok"))))
+      .toThrow("CHECK 'wrong_table' on 'docs' requires a row-local predicate")
+    expect(() => docs.pipe(StdRoot.Check.make("subquery", StdRoot.Query.exists(
+      StdRoot.Query.select({ value: other.value }).pipe(StdRoot.Query.from(other))
+    )))).toThrow("CHECK 'subquery' on 'docs' requires a row-local predicate")
+    expect(() => docs.pipe(StdRoot.Check.make("aggregate", (table) =>
+      StdRoot.Query.gt(StdRoot.Function.count(table.value), 0))))
+      .toThrow("CHECK 'aggregate' on 'docs' requires a row-local predicate")
+  })
+
   test("mysql check constraints render row-local column references", () => {
     const users = StdRoot.Table.make("users", {
       id: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),

@@ -3,15 +3,15 @@
 // Code fences: 323-337
 
 // README.md:323-337
-import { Column, Index, Table } from "effect-qb"
+import { Column, Table } from "effect-qb"
 
 class Users extends Table.Class<Users>("users")({
   id: Column.uuid().pipe(Column.primaryKey),
   email: Column.text(),
   displayName: Column.text().pipe(Column.nullable)
 }) {
-  static readonly [Table.options] = [
-    Index.make((table) => table.email).pipe(Index.named("users_email_idx"))
+  static override readonly [Table.options] = [
+    Table.option({ kind: "index", columns: ["email"] as const, name: "users_email_idx" })
   ]
 }
 

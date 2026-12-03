@@ -2207,7 +2207,7 @@ const renderTableDeclaration = (
       if (renderedOptions.length === 0) {
         return `${head} {}`
       }
-      return `${head} {\n${indent(`static readonly [${TABLE_ALIAS}.options] = [\n${indent(renderedOptions.join(",\n"))}\n]`)}\n}`
+      return `${head} {\n${indent(`static override readonly [${TABLE_ALIAS}.options] = [\n${indent(renderedOptions.join(",\n"))}\n]`)}\n}`
     }
     default:
       throw new Error(`Cannot render table declaration for kind '${declaration.kind}'`)

@@ -129,7 +129,7 @@ describe("table behavior", () => {
       bio: StdRoot.Column.text().pipe(StdRoot.Column.nullable),
       createdAt: StdRoot.Column.timestamp().pipe(StdRoot.Column.default(Postgres.Function.localTimestamp()))
     }) {
-      static readonly [StdRoot.Table.options] = [Table.index((table) => table.email)]
+      static override readonly [StdRoot.Table.options] = [Table.index((table) => table.email)]
     }
 
     const input = {

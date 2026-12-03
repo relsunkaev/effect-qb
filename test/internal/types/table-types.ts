@@ -625,7 +625,7 @@ class UsersClass extends Std.Table.Class<UsersClass>("users_class")({
   id: Std.Column.uuid().pipe(Std.Column.primaryKey, Std.Column.generated(Q.literal("generated-user-id"))),
   email: Std.Column.text()
 }) {
-  static readonly [Std.Table.options] = [Std.Table.index((table) => table.email)]
+  static override readonly [Std.Table.options] = [Std.Table.option({ kind: "index", columns: ["email"] as const })]
 }
 
 class BadUsersClass extends Std.Table.Class<BadUsersClass>("bad_users_class")({

@@ -1,5 +1,6 @@
 import { makeRuntimePlan } from "./plan.js"
 import * as Plan from "../row-set.js"
+import * as Table from "../table.js"
 
 type DslTransactionDdlRuntimeContext = {
   readonly profile: {
@@ -164,7 +165,7 @@ export const makeDslTransactionDdlRuntime = (ctx: DslTransactionDdlRuntimeContex
       selection: {},
       required: [],
       available: {},
-      dialect: target[Plan.TypeId].dialect
+      dialect: Table.createTableDialect(target)
     }, {
       kind: "createTable",
       select: {},
