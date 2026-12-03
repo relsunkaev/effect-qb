@@ -40,6 +40,17 @@ const at = (base: any, ...segments: readonly any[]) =>
   segments.reduce((value, segment) => value.pipe(segment), base)
 
 describe("json behavior", () => {
+  test("projection aliases retain stored JSON property access", () => {
+    const docs = makeJsonTable(StdRoot)
+    const aliased = docs.payload.pipe(StdRoot.Query.as("payload_alias"))
+    const query = StdRoot.Query.select({
+      city: aliased.profile.address.city.pipe(StdRoot.Json.text)
+    }).pipe(StdRoot.Query.from(docs))
+
+    expect(Postgres.Renderer.make().render(query).sql).toContain(
+      '("docs"."payload" #>> array[$1, $2, $3]) as "city"'
+    )
+  })
   const jsonDocId = "11111111-1111-4111-8111-111111111111"
 
   test("postgres renders the shared json surface for json columns", () => {

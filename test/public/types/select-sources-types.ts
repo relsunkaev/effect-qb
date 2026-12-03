@@ -248,6 +248,17 @@ const derivedAliasedProjectionSubquery = StdRoot.Query.select({
 const derivedAliasedProjectionSource = StdRoot.Query.as(derivedAliasedProjectionSubquery, "derived_alias")
 void derivedAliasedProjectionSource
 
+const curriedProjection = users.id.pipe(StdRoot.Query.as("renamed_value"))
+const curriedProjectionSubquery = Q.select({ value: curriedProjection }).pipe(Q.from(users))
+// @ts-expect-error curried projection aliases obey the same derived-source constraints
+curriedProjectionSubquery.pipe(Q.as("derived_curried_alias"))
+
+const noSource = Q.select({ email: users.email })
+// @ts-expect-error the direct alias requires all referenced sources
+Q.as(noSource, "incomplete_direct")
+// @ts-expect-error the curried alias requires all referenced sources
+noSource.pipe(Q.as("incomplete_curried"))
+
 const groupedSubqueryIds = StdRoot.Query.select({
   value: users.id
 }).pipe(
@@ -265,6 +276,22 @@ const groupedInSubqueryPlan = StdRoot.Query.select({
 const completeGroupedInSubqueryPlan: StdRoot.Query.CompletePlan<typeof groupedInSubqueryPlan> =
   groupedInSubqueryPlan
 void completeGroupedInSubqueryPlan
+
+const directGrouped = Q.as(groupedInSubqueryPlan, "grouped")
+const curriedGrouped = groupedInSubqueryPlan.pipe(Q.as("grouped"))
+type GroupedAliasesAgree = Assert<IsExact<typeof curriedGrouped, typeof directGrouped>>
+const groupedCte = groupedInSubqueryPlan.pipe(Q.with("grouped_cte"))
+const groupedRecursive = groupedInSubqueryPlan.pipe(Q.withRecursive("grouped_recursive"))
+const groupedLateral = groupedInSubqueryPlan.pipe(Q.lateral("grouped_lateral"))
+type GroupedCteColumn = Assert<IsExact<Std.Scalar.RuntimeOf<typeof groupedCte.matchesAny>, boolean>>
+type GroupedRecursiveColumn = Assert<IsExact<Std.Scalar.RuntimeOf<typeof groupedRecursive.matchesAny>, boolean>>
+type GroupedLateralColumn = Assert<IsExact<Std.Scalar.RuntimeOf<typeof groupedLateral.matchesAny>, boolean>>
+// @ts-expect-error curried CTEs require all referenced sources
+noSource.pipe(Q.with("incomplete_cte"))
+// @ts-expect-error curried recursive CTEs require all referenced sources
+noSource.pipe(Q.withRecursive("incomplete_cte"))
+// @ts-expect-error lateral sources only accept select-like statements
+Q.delete(users).pipe(Q.lateral("invalid_lateral"))
 
 const mysqlValuesSource = StdRoot.Query.values([
   { id: StdRoot.Query.literal(1), email: StdRoot.Query.literal("alice@example.com") },

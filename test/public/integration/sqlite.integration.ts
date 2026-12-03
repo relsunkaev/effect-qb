@@ -709,15 +709,16 @@ test("sqlite composed reads execute CTEs, derived aggregates, subqueries, window
       Q.with("active_posts")
     )
 
-    const counts = Q.as(Q.select({
+    const counts = Q.select({
       userId: activePosts.userId,
       postCount: F.count(activePosts.title),
       firstTitle: F.min(activePosts.title)
     }).pipe(
       Q.from(activePosts),
       Q.groupBy(activePosts.userId),
-      Q.having(Q.gt(F.count(activePosts.title), 0))
-    ), "post_counts")
+      Q.having(Q.gt(F.count(activePosts.title), 0)),
+      Q.as("post_counts")
+    )
 
     const latestTitle = Q.select({
       value: F.max(posts.title)

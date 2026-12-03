@@ -5399,7 +5399,7 @@ type MergeSourceNameConstraint<
 type AsCurriedInput<Dialect extends string> =
   | CoreQuery.ExpressionInput
   | CoreQuery.ValuesInput<any, any, Dialect>
-  | CoreQuery.CompletePlan<CoreQuery.Plan.Any>
+  | CoreQuery.Plan.Any
 
 type AsCurriedResult<
   Value,
@@ -5419,7 +5419,10 @@ type AsCurriedResult<
     : Value extends CoreQuery.Plan.Any
       ? CoreQuery.DerivedSource<Value, Alias>
       : Value extends CoreQuery.ExpressionInput
-        ? DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+        ? ProjectionAliasedExpression<
+          DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
+          Alias
+        >
         : never
 
   function as<
@@ -5427,7 +5430,7 @@ type AsCurriedResult<
   >(
     alias: LiteralStringInput<Alias>
   ): <Value extends AsCurriedInput<Dialect>>(
-    value: Value
+    value: Value & (Value extends CoreQuery.Plan.Any ? CoreQuery.DerivedTableCompatiblePlan<NoInfer<Value>> : unknown)
   ) => AsCurriedResult<Value, Alias, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
   function as<
     Value extends CoreQuery.ExpressionInput,
@@ -5485,7 +5488,7 @@ type AsCurriedResult<
       projected[ProjectionAlias.TypeId] = {
         alias: resolvedAlias
       } satisfies ProjectionAlias.State<string>
-      return projected
+      return withJsonPathAccess(projected)
     }
     if ("kind" in value && value.kind === "values" && !("name" in value)) {
       const valuesInput = value as CoreQuery.AnyValuesInput
