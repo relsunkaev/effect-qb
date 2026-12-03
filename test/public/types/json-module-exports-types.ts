@@ -22,7 +22,7 @@ const jsonDocs = Table.make("json_docs", {
 
 const jsonbDocs = Table.make("jsonb_docs", {
   id: Column.uuid().pipe(Column.primaryKey),
-  payload: PgColumn.jsonb(payloadSchema).pipe(Pg.Column.checkJsonSchema({ type: "object" }))
+  payload: PgColumn.jsonb(payloadSchema).pipe(Pg.Column.checkJsonSchema())
 })
 
 const schema = { type: "object" }
@@ -31,11 +31,11 @@ const jsonbMatchesSchema = Jsonb.matchesSchema(jsonbDocs.payload, schema, { exte
 Pg.Renderer.make().render(PgQuery.select({ valid: jsonMatchesSchema }).pipe(PgQuery.from(jsonDocs)))
 Pg.Renderer.make().render(PgQuery.select({ valid: jsonbMatchesSchema }).pipe(PgQuery.from(jsonbDocs)))
 
-Column.json(payloadSchema).pipe(Pg.Column.checkJsonSchema(schema), Column.nullable)
+Column.json(payloadSchema).pipe(Pg.Column.checkJsonSchema({ schema }), Column.nullable)
 // @ts-expect-error column schema checks only accept json and jsonb
-Column.text().pipe(Pg.Column.checkJsonSchema(schema))
+Column.text().pipe(Pg.Column.checkJsonSchema())
 // @ts-expect-error an explicit check name must be nonempty
-Pg.Column.checkJsonSchema(schema, { name: "" })
+Pg.Column.checkJsonSchema({ name: "" })
 
 // @ts-expect-error jsonb validation requires a jsonb expression
 Jsonb.matchesSchema(jsonDocs.payload, schema)

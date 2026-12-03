@@ -1,8 +1,8 @@
 // Generated from README.md.
 // Do not edit directly; update README.md and rerun `bun run generate:readme-types`.
-// Code fences: 2399-2440
+// Code fences: 2398-2439
 
-// README.md:2399-2440
+// README.md:2398-2439
 import { SqliteClient } from "@effect/sql-sqlite-node"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"

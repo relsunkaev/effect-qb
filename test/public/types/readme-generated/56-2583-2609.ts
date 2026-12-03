@@ -1,8 +1,8 @@
 // Generated from README.md.
 // Do not edit directly; update README.md and rerun `bun run generate:readme-types`.
-// Code fences: 2584-2610
+// Code fences: 2583-2609
 
-// README.md:2584-2610
+// README.md:2583-2609
 import { Column, Query, Table } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 

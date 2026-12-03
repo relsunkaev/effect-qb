@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { META_SCHEMA_URI_DRAFT_2020_12 } from "effect/JsonSchema"
 import { remapColumnDefinition, type AnyColumnDefinition } from "../../internal/column-state.js"
 import type * as ExpressionAst from "../../internal/expression-ast.js"
 import { identifier } from "../../internal/fragment.js"
@@ -82,14 +83,25 @@ export const jsonbMatchesSchema = <Value extends JsonInput<"jsonb">>(
   options?: Options
 ) => matchesSchema("jsonb", value, JSON.stringify(schema), options?.extensionSchema)
 
-/** Adds a PostgreSQL JSON Schema check to a json or jsonb column definition. */
+const deriveJsonSchema = (codec: Schema.Top): JsonSchema => {
+  const { schema, definitions } = Schema.toJsonSchemaDocument(Schema.toEncoded(codec))
+  return {
+    ...schema,
+    $schema: META_SCHEMA_URI_DRAFT_2020_12,
+    $defs: definitions
+  }
+}
+
+/** Checks a json or jsonb column against its encoded codec or an explicit JSON Schema. */
 export const checkJsonSchema = <const Name extends string>(
-  schema: JsonSchema,
-  options?: Options & { readonly name?: NonEmptyStringInput<Name> }
+  options: Options & {
+    readonly name?: NonEmptyStringInput<Name>
+    readonly schema?: JsonSchema
+  } = {}
 ) => {
-  const schemaJson = JSON.stringify(schema)
-  const extensionSchema = options?.extensionSchema
-  const name = options?.name ?? ((columnName: string) => `${columnName}_json_schema_check`)
+  const { schema, extensionSchema } = options
+  const explicitSchema = schema === undefined ? undefined : JSON.stringify(schema)
+  const name = options.name ?? ((columnName: string) => `${columnName}_json_schema_check`)
   return <Column extends AnyColumnDefinition & JsonInput<JsonKind>>(column: Column): Column =>
     remapColumnDefinition(column, {
       metadata: {
@@ -101,7 +113,7 @@ export const checkJsonSchema = <const Name extends string>(
             predicate: (value) => matchesSchema(
               column[Expression.TypeId].dbType.kind,
               value,
-              schemaJson,
+              explicitSchema ?? JSON.stringify(deriveJsonSchema(value.schema)),
               extensionSchema
             )
           }

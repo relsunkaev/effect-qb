@@ -64,11 +64,12 @@ describe("ddl rendering behavior", () => {
   test("postgres column JSON Schema checks resolve their column, name, and storage type", () => {
     const docs = StdRoot.Table.make("docs", {
       textPayload: StdRoot.Column.json(Schema.Unknown).pipe(
-        Postgres.Column.checkJsonSchema({ type: "object" }),
+        Postgres.Column.checkJsonSchema({ schema: { type: "object" } }),
         StdRoot.Column.nullable
       ),
       binaryPayload: Postgres.Column.jsonb(Schema.Unknown).pipe(
-        Postgres.Column.checkJsonSchema(false, {
+        Postgres.Column.checkJsonSchema({
+          schema: false,
           name: "ValidBinary",
           extensionSchema: 'DB"Extensions'
         })
@@ -82,6 +83,24 @@ describe("ddl rendering behavior", () => {
     expect(rendered.sql).toContain(
       `constraint "valid_binary" check ("DB""Extensions"."jsonb_matches_schema"('false'::json, "binary_payload"))`
     )
+    expect(rendered.params).toEqual([])
+  })
+
+  test("postgres derives the JSON Schema check from the column codec's encoded shape", () => {
+    const label = Schema.String.annotate({ identifier: "Label" })
+    const codec = Schema.Struct({ label, quantity: Schema.NumberFromString }).pipe(
+      Schema.encodeKeys({ quantity: "stored_quantity" })
+    )
+    const docs = StdRoot.Table.make("docs", {
+      payload: Postgres.Column.jsonb(codec).pipe(Postgres.Column.checkJsonSchema({ extensionSchema: "extensions" }))
+    })
+
+    const rendered = Postgres.Renderer.make().render(StdRoot.Query.createTable(docs))
+    expect(rendered.sql).toContain(`check ("extensions"."jsonb_matches_schema"(`)
+    expect(rendered.sql).toContain(`"stored_quantity":{"type":"string"}`)
+    expect(rendered.sql).toContain(`"$ref":"#/$defs/Label"`)
+    expect(rendered.sql).toContain(`"$defs":{"Label":{"type":"string"}}`)
+    expect(rendered.sql).toContain(`"$schema":"https://json-schema.org/draft/2020-12/schema"`)
     expect(rendered.params).toEqual([])
   })
 

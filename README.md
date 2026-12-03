@@ -2076,22 +2076,21 @@ import { Table } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 
 const payloadCodec = Schema.Struct({ quantity: Schema.NumberFromString })
-const payloadSchema = {
-  type: "object",
-  properties: { quantity: { type: "string" } },
-  required: ["quantity"]
-}
 
 const events = Table.make("events", {
-  payload: Pg.Column.jsonb(payloadCodec).pipe(Pg.Column.checkJsonSchema(payloadSchema))
+  payload: Pg.Column.jsonb(payloadCodec).pipe(Pg.Column.checkJsonSchema())
 })
 ```
 
-The modifier also works with `Column.json(...)`. The default constraint name
-is `<column>_json_schema_check`. Pass `{ name }` to set it explicitly.
-DDL embeds the JSON Schema as a SQL literal. The document describes the stored
-shape, so `quantity` in this example is a JSON string. Use `Column.nullable`
-to allow SQL `NULL`. A JSON `null` is still checked against the document.
+The modifier also works with `Column.json(...)`. It derives a Draft 2020-12
+JSON Schema from the column codec's encoded shape, so `quantity` in this
+example is checked as a JSON string. Effect's conversion is best-effort.
+Custom Effect filters can require additional application validation. To
+override the generated document, pass `{ schema: myJsonSchema }`.
+
+The default constraint name is `<column>_json_schema_check`. Pass `{ name }`
+to set it explicitly. Use `Column.nullable` to allow SQL `NULL`. A JSON `null`
+is still checked against the document.
 
 If the extension was installed in `extensions`, pass
 `{ extensionSchema: "extensions" }` to call `extensions.jsonb_matches_schema`.
