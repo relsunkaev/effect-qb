@@ -113,7 +113,15 @@ export const normalizeDdlExpressionSql = (
 ): string => {
   const rendered = renderDdlExpressionSql(expression, state)
   try {
-    return canonicalizeDdlExpressionSql(toSql.expr(parse(rendered, "expr")))
+    const ast = parse(rendered, "expr")
+    if (ast.type === "call" && (
+      ast.function.name === "json_matches_schema" || ast.function.name === "jsonb_matches_schema"
+    )) {
+      // The PostgreSQL deparser can omit a visible function's schema qualifier.
+      // Compare the arguments structurally so the JSON Schema literal stays intact.
+      return stripRedundantOuterParens(toSql.expr({ ...ast, function: { name: ast.function.name } }))
+    }
+    return canonicalizeDdlExpressionSql(toSql.expr(ast))
   } catch {
     return canonicalizeDdlExpressionSql(rendered)
   }

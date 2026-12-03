@@ -4,7 +4,7 @@ import type { RenderState } from "../../internal/dialect.js"
 import * as Casing from "../../internal/casing.js"
 import * as Expression from "../../internal/scalar.js"
 import * as SchemaExpression from "../../internal/schema-expression.js"
-import { normalizeDdlExpressionSql } from "./schema-ddl.js"
+import { normalizeDdlExpressionSql, renderDdlExpressionSql } from "./schema-ddl.js"
 import { validateOptions, type ColumnList, type DdlExpressionLike, type IndexKeySpec, type TableOptionSpec } from "../../internal/table-options.js"
 import type { EnumDefinition } from "../schema-management.js"
 import { EnumTypeId } from "../schema-management.js"
@@ -259,7 +259,7 @@ const mapOption = (
         ...option,
         name: mapOptionName(option.name, casing, "constraints"),
         predicate: isDdlExpressionLike(option.predicate)
-          ? mapDdlExpression(option.predicate, expressionState)
+          ? SchemaExpression.fromSql(renderDdlExpressionSql(option.predicate, expressionState))
           : option.predicate
       }
     default:
