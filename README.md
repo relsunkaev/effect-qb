@@ -1005,6 +1005,16 @@ Prefer `Executor.withTransaction` for scoped transaction composition. A nested
 `withTransaction` call uses the underlying transaction implementation's
 savepoint behavior.
 
+Concurrency failures use the dialect's error names.
+
+| Dialect | Typed errors from executor queries | Transaction setup and commit |
+| --- | --- | --- |
+| PostgreSQL | `Pg.Errors.SerializationFailureError` | Pass `{ isolationLevel: "serializable" }` to `Pg.Executor.withTransaction` to also receive the named error on a serialization failure during `COMMIT`. |
+| MySQL | `@mysql/server/lock-deadlock` for an InnoDB deadlock | The Effect SQL client owns errors from `BEGIN` and `COMMIT`. |
+| SQLite | `@sqlite/sqlite_busy` for lock contention or `@sqlite/sqlite_busy_snapshot` for a stale WAL snapshot, when the driver reports the result code | The Effect SQL client owns errors from `BEGIN` and `COMMIT`. |
+
+Apply retries outside the transaction so each attempt starts a new one.
+
 See [Rollback After a Failed Write](#rollback-after-a-failed-write) for a runnable
 example that checks the database after a rejected transaction.
 
@@ -1053,7 +1063,13 @@ const writeMembership = Effect.gen(function* () {
   yield* executor.execute(insertMembership)
   yield* writeAuditLog // nested transaction uses a savepoint
   return yield* executor.execute(readMembership)
-}).pipe(Pg.Executor.withTransaction)
+}).pipe(
+  Pg.Executor.withTransaction({ isolationLevel: "serializable" }),
+  Effect.retry({
+    times: 3,
+    while: (error) => error instanceof Pg.Errors.SerializationFailureError
+  })
+)
 ```
 
 Low-level transaction-control helpers build statements you issue through an

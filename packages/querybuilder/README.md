@@ -65,10 +65,11 @@ and PostgreSQL runtime imports omit schema parsing. Explicit schema parsing
 still includes `pgsql-ast-parser`; MySQL executors retain the catalog required
 by their normalized error contract. No runtime-only entrypoint is needed.
 
-## PostgreSQL transactions and bulk inserts
+## Transaction errors and retries
 
-Set isolation on the outer transaction and retry it on a
-`Pg.Errors.SerializationFailureError`, including failures during `COMMIT`.
+Apply retries outside the transaction. With an isolation level configured,
+PostgreSQL reports serialization failures during statements and `COMMIT` as
+`Pg.Errors.SerializationFailureError`.
 
 ```ts
 import * as Effect from "effect/Effect"
@@ -82,6 +83,14 @@ work.pipe(
   })
 )
 ```
+
+MySQL executor queries report InnoDB deadlocks as `@mysql/server/lock-deadlock`.
+SQLite executor queries report `@sqlite/sqlite_busy` for lock contention and
+`@sqlite/sqlite_busy_snapshot` for stale WAL snapshots when the driver supplies
+the result code. With MySQL and SQLite, errors from `BEGIN` and `COMMIT` come
+from the underlying Effect SQL client.
+
+## PostgreSQL bulk inserts
 
 Use `Pg.Executor.insertMany(table, rows)` to split typed rows into statements
 under PostgreSQL's bind parameter limit. Batches execute in order inside one
