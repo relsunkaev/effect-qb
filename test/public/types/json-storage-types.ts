@@ -1,3 +1,4 @@
+import { Json as SqJson } from "effect-qb/sqlite"
 import * as Schema from "effect/Schema"
 import { Cast, Column, Json, Query, Scalar, Table, Type } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
@@ -18,6 +19,10 @@ const myLeaf = docs.my.stored_count
 const sqLeaf = docs.sq.stored_count
 const customLeaf = docs.custom.stored_count
 type RootDecoded = Expect<Equal<Scalar.RuntimeOf<typeof docs.pg>, { readonly count: number }>>
+type JsonbInsert = Expect<Equal<Table.InsertOf<typeof docs>["pg"], { readonly count: number }>>
+type JsonbUpdate = Expect<Equal<Table.UpdateOf<typeof docs>["pg"], { readonly count: number } | undefined>>
+type PortableJsonInsert = Expect<Equal<Table.InsertOf<typeof docs>["std"], { readonly count: number }>>
+type CustomJsonbInsert = Expect<Equal<Table.InsertOf<typeof docs>["custom"], { readonly count: number }>>
 type PgLeafStored = Expect<Equal<Scalar.RuntimeOf<typeof pgLeaf>, string>>
 type StdLeafStored = Expect<Equal<Scalar.RuntimeOf<typeof stdLeaf>, string>>
 type MyLeafStored = Expect<Equal<Scalar.RuntimeOf<typeof myLeaf>, string>>
@@ -65,6 +70,6 @@ type AfterDeleteStored = Expect<Equal<Scalar.RuntimeOf<typeof afterDelete>, stri
 const inserted = Json.insert(Json.toJson({}), Json.key("value"), stdLeaf)
 const afterInsert = Json.get(inserted, Json.key("value"))
 type AfterInsertStored = Expect<Equal<Scalar.RuntimeOf<typeof afterInsert>, string>>
-const merged = Json.merge(withSpare.payload, { added: true })
+const merged = SqJson.merge(withSpare.payload, { added: true })
 const afterMerge = Json.get(merged, Json.key("count"))
 type AfterMergeStored = Expect<Equal<Scalar.RuntimeOf<typeof afterMerge>, string>>

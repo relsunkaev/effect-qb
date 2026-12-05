@@ -7,14 +7,19 @@ export const renderCustomSql = (
   state: RenderState,
   dialect: SqlDialect,
   renderExpression: (expression: Expression.Any, state: RenderState, dialect: SqlDialect) => string
-): string => node.strings.map((part, index) => {
-  const value = node.values[index]
-  if (value === undefined) {
-    return part
+): string => {
+  if (node.dialect !== undefined && node.dialect !== dialect.name) {
+    throw new Error(`SQL expression requires the ${node.dialect} renderer`)
   }
-  return part + (
-    Expression.TypeId in value
-      ? renderExpression(value, state, dialect)
-      : value.parts.map((segment) => dialect.quoteIdentifier(segment)).join(".")
-  )
-}).join("")
+  return node.strings.map((part, index) => {
+    const value = node.values[index]
+    if (value === undefined) {
+      return part
+    }
+    return part + (
+      Expression.TypeId in value
+        ? renderExpression(value, state, dialect)
+        : value.parts.map((segment) => dialect.quoteIdentifier(segment)).join(".")
+    )
+  }).join("")
+}

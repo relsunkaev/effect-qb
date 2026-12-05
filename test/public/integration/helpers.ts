@@ -22,7 +22,9 @@ const mysqlLayer = MysqlClient.layer({
   port: 53306,
   database: "effect_qb_test",
   username: "effect_qb",
-  password: Redacted.make("effect_qb")
+  password: Redacted.make("effect_qb"),
+  // The local MySQL fixture generates its own certificate on startup.
+  poolConfig: { ssl: { rejectUnauthorized: false } }
 })
 
 const postgresLockPath = join(process.cwd(), "test", ".postgres-integration.lock")

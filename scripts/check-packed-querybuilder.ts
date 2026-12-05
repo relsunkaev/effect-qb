@@ -66,17 +66,7 @@ const run = async (
   }
 }
 
-const main = async () => {
-  const querybuilderPackage = JSON.parse(await Bun.file(join(querybuilderPackageDir, "package.json")).text()) as {
-    readonly peerDependencies?: { readonly effect?: string }
-  }
-  const effectVersion = querybuilderPackage.peerDependencies?.effect
-  if (effectVersion === undefined) {
-    throw new Error("effect-qb must declare an effect peer dependency")
-  }
-
-  const packedTarball = await querybuilderTarballPath()
-  const packedDatabaseTarball = await databaseTarballPath()
+const verifyConsumer = async (effectVersion: string, packedTarball: string, packedDatabaseTarball: string) => {
   const consumerDir = await mkdtemp(join(tmpdir(), "effect-qb-pack-smoke-"))
   const nodeOnlyBinDir = await mkdtemp(join(tmpdir(), "effect-db-node-bin-"))
 
@@ -88,6 +78,9 @@ const main = async () => {
       dependencies: {
         "effect": effectVersion,
         "@effect/sql-sqlite-node": effectVersion,
+        "@effect/sql-pg": effectVersion,
+        "@effect/platform-node": effectVersion,
+        "@effect/platform-node-shared": effectVersion,
         "effect-db": `file:${packedDatabaseTarball}`,
         "effect-qb": `file:${packedTarball}`
       },
@@ -141,11 +134,12 @@ const main = async () => {
       "  userId: Column.uuid(),",
       "  role: Column.text()",
       "}).pipe(",
+      '  Check.make("memberships_role_check", (table) => Query.neq(table.role, ""))',
+      ").pipe(",
       '  PrimaryKey.make((table) => table.id).pipe(PrimaryKey.named("memberships_pkey")),',
       '  Unique.make((table) => [table.userId, table.role]).pipe(Unique.named("memberships_user_role_key")),',
       '  Index.make((table) => table.role).pipe(Index.named("memberships_role_idx"), Pg.Index.using("btree")),',
-      '  ForeignKey.make((table) => table.userId, () => users.id).pipe(ForeignKey.onDelete("cascade")),',
-      '  Check.make("memberships_role_check", (table) => Query.neq(table.role, ""))',
+      '  ForeignKey.make((table) => table.userId, () => users.id).pipe(ForeignKey.onDelete("cascade"))',
       ")",
       "",
       "const plan = Query.select({ id: users.id }).pipe(Query.from(users))",
@@ -268,6 +262,7 @@ const main = async () => {
     // Bun warns on incompatible peers without failing the install.
     await run(["bunx", "npm", "ls", "effect", "--all"], consumerDir)
     await Bun.write(join(consumerDir, "node-sqlite.ts"), await Bun.file(join(cwd, "scripts", "fixtures", "node-sqlite.ts")).text())
+    console.log(`Checking packed consumers on Effect ${effectVersion}`)
     console.log(await verifyRuntimeBundles(join(consumerDir, "node_modules", "effect-qb")))
     await run([join(cwd, "node_modules", ".bin", "tsgo"), "-p", "tsconfig.json"], consumerDir)
 
@@ -358,6 +353,34 @@ if (await readFile(pulledPath, "utf8") !== "export {}\\n") throw new Error("fail
     }
 
     if (postgresUrl !== undefined) {
+      await Bun.write(join(consumerDir, "postgres-transaction.mjs"), `
+import * as Effect from "effect/Effect"
+import * as Redacted from "effect/Redacted"
+import * as Result from "effect/Result"
+import * as SqlClient from "effect/sql/SqlClient"
+import { PgClient } from "@effect/sql-pg"
+import { Errors, Executor } from "effect-qb/postgres"
+
+let bodySucceeded = false
+const result = await Effect.runPromise(Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  const rows = yield* sql.unsafe("show transaction_isolation")
+  if (rows[0]?.transaction_isolation !== "serializable") throw new Error("unexpected isolation level")
+  yield* sql.unsafe("create temporary table pack_commit_failure (id int) on commit drop")
+  yield* sql.unsafe("create function pg_temp.pack_commit_failure() returns trigger language plpgsql as $$ begin raise exception using errcode = '40001', message = 'pack commit test'; end $$")
+  yield* sql.unsafe("create constraint trigger pack_commit_failure after insert on pack_commit_failure deferrable initially deferred for each row execute function pg_temp.pack_commit_failure()")
+  yield* sql.unsafe("insert into pack_commit_failure values (1)")
+  bodySucceeded = true
+}).pipe(
+  Executor.withTransaction({ isolationLevel: "serializable" }),
+  Effect.result,
+  Effect.provide(PgClient.layer({ url: Redacted.make(${JSON.stringify(postgresUrl)}) }))
+))
+if (!bodySucceeded || !Result.isFailure(result) || !(result.failure instanceof Errors.SerializationFailureError)) {
+  throw new Error("packed transaction did not surface a typed COMMIT serialization failure")
+}
+`)
+      await run([nodePath, "postgres-transaction.mjs"], consumerDir)
       const liveWorkspace = join(consumerDir, "packed-cli-live")
       const schemaName = `pack_smoke_${crypto.randomUUID().replaceAll("-", "")}`
       await mkdir(liveWorkspace)
@@ -401,10 +424,17 @@ export { users }
   } finally {
     await rm(consumerDir, { recursive: true, force: true })
     await rm(nodeOnlyBinDir, { recursive: true, force: true })
-    await rm(packedTarball, { force: true })
-    await rm(packedDatabaseTarball, { force: true })
-    await rm(dirname(packedDatabaseTarball), { recursive: true, force: true })
   }
 }
 
-await main()
+const workspace = await Bun.file(join(cwd, "package.json")).json() as { devDependencies: Record<string, string> }
+const packedTarball = await querybuilderTarballPath()
+const packedDatabaseTarball = await databaseTarballPath()
+try {
+  for (const version of new Set([workspace.devDependencies.effect!, "4.0.0", "4.2.0"])) {
+    await verifyConsumer(version, packedTarball, packedDatabaseTarball)
+  }
+} finally {
+  await rm(packedTarball, { force: true })
+  await rm(dirname(packedDatabaseTarball), { recursive: true, force: true })
+}

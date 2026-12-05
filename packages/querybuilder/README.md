@@ -10,7 +10,7 @@ run those plans and decode the returned rows. This is a query builder, not an OR
 bun add effect-qb effect
 ```
 
-Requires stable Effect `>=4.0.0 <4.1.0`; Effect 4.1 is not supported yet. Install from the default npm channel;
+Requires stable Effect `>=4.0.0 <5.0.0`. Install from the default npm channel;
 the old beta and RC artifacts are superseded.
 
 ## Start here
@@ -64,3 +64,35 @@ column-only imports omit renderers, renderer-only imports omit error catalogs,
 and PostgreSQL runtime imports omit schema parsing. Explicit schema parsing
 still includes `pgsql-ast-parser`; MySQL executors retain the catalog required
 by their normalized error contract. No runtime-only entrypoint is needed.
+
+## Transaction errors and retries
+
+Apply retries outside the transaction. With an isolation level configured,
+PostgreSQL reports serialization failures during statements and `COMMIT` as
+`Pg.Errors.SerializationFailureError`.
+
+```ts
+import * as Effect from "effect/Effect"
+import * as Pg from "effect-qb/postgres"
+
+work.pipe(
+  Pg.Executor.withTransaction({ isolationLevel: "serializable" }),
+  Effect.retry({
+    times: 3,
+    while: (error) => error instanceof Pg.Errors.SerializationFailureError
+  })
+)
+```
+
+MySQL executor queries report InnoDB deadlocks as `@mysql/server/lock-deadlock`.
+SQLite executor queries report `@sqlite/sqlite_busy` for lock contention and
+`@sqlite/sqlite_busy_snapshot` for stale WAL snapshots when the driver supplies
+the result code. With MySQL and SQLite, errors from `BEGIN` and `COMMIT` come
+from the underlying Effect SQL client.
+
+## PostgreSQL bulk inserts
+
+Use `Pg.Executor.insertMany(table, rows)` to split typed rows into statements
+under PostgreSQL's bind parameter limit. Batches execute in order inside one
+transaction. Omitted fields keep their database defaults. Use
+`{ maxParameters: 10000 }` as the third argument for a smaller budget.

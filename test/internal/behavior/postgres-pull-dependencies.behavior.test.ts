@@ -4,7 +4,9 @@ import { join } from "node:path"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
+import * as Schema from "effect/Schema"
 import { Column, Table } from "#standard"
+import * as Pg from "#postgres"
 import { toTableModel, type TableModel } from "effect-qb/postgres/metadata"
 import { planPostgresPullEffect, summarizePullPlanEffect } from "../../../packages/database/src/postgres/pull.js"
 
@@ -27,6 +29,23 @@ const planFor = (tables: readonly TableModel[]) => Effect.runPromise(
 )
 
 const declarations = (source: string) => Array.from(source.matchAll(/(?:const|let) (\w+) = Table.make/g), (match) => match[1])
+
+test("pull preserves the pg_jsonschema function qualifier and schema document in a check", async () => {
+  const docs = toTableModel(Table.make("docs", {
+    payload: Pg.Column.jsonb(Schema.Unknown)
+  }))
+  const predicate = Pg.SchemaExpression.parseExpression(
+    `"DB""Extensions".jsonb_matches_schema('{"const":"O''Brien"}'::json, payload)`
+  )
+  const plan = await planFor([{
+    ...docs,
+    options: [{ kind: "check", name: "docs_payload_check", predicate }]
+  }])
+  const expression = Pg.SchemaExpression.render(predicate)
+  expect(plan.updates[0]!.after).toContain(
+    `Pg.SchemaExpression.fromSql(${JSON.stringify(expression)})`
+  )
+})
 
 test("pull preserves dependency waves and source order within each wave", async () => {
   const plan = await planFor([

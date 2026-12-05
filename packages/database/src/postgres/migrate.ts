@@ -1,5 +1,4 @@
-import * as Crypto from "effect/Crypto"
-import * as Hex from "effect/encoding/Hex"
+import { createHash } from "node:crypto"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as SqlSchema from "effect/sql/SqlSchema"
 import * as Effect from "effect/Effect"
@@ -10,7 +9,7 @@ import * as Schema from "effect/Schema"
 import { runNodePath, runNodePlatform, type PlatformServices } from "../internal/node-platform.js"
 import type { LoadedPostgresConfig } from "../internal/postgres-config.js"
 import { providePostgresUrl } from "../internal/postgres-runtime.js"
-import { executePostgresScript } from "../internal/postgres-script.js"
+import { executePostgresScript, postgresStatements } from "../internal/postgres-script.js"
 import type { SchemaChange } from "../internal/postgres-schema-diff.js"
 
 const MIGRATION_UP_MARKER = "-- effect-db:up"
@@ -100,14 +99,8 @@ const migrationTableSql = (tableName: string): string =>
 const normalizeMigrationContents = (contents: string): string =>
   contents.replaceAll("\r\n", "\n")
 
-const migrationChecksumOfEffect = (
-  contents: string
-): Effect.Effect<string, unknown, Crypto.Crypto> =>
-  Effect.flatMap(Crypto.Crypto, (crypto) =>
-    Effect.map(
-      crypto.digest("SHA-256", new TextEncoder().encode(normalizeMigrationContents(contents))),
-      (digest) => `${MIGRATION_CHECKSUM_PREFIX}:${Hex.encode(digest)}`
-    ))
+const migrationChecksum = (contents: string): string =>
+  `${MIGRATION_CHECKSUM_PREFIX}:${createHash("sha256").update(normalizeMigrationContents(contents), "utf8").digest("hex")}`
 
 export interface MigrationFile {
   readonly name: string
@@ -204,10 +197,10 @@ export const renderMigrationFile = (
   return sections.join("\n")
 }
 
-export const writeMigrationFileEffect = (
+const writeMigrationContentsEffect = (
   migrationsDir: string,
   name: string,
-  changes: readonly SchemaChange[]
+  contents: string
 ): Effect.Effect<string, unknown, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
@@ -222,8 +215,44 @@ export const writeMigrationFileEffect = (
       .reduce((max, current) => Math.max(max, current), 0) + 1
     const fileName = `${String(nextNumber).padStart(4, "0")}_${sanitizeName(name)}.sql`
     const filePath = paths.join(directory, fileName)
-    yield* fs.writeFileString(filePath, `${renderMigrationFile(changes)}\n`)
+    yield* fs.writeFileString(filePath, `${contents}\n`, { flag: "wx" })
     return filePath
+  })
+
+export const writeMigrationFileEffect = (
+  migrationsDir: string,
+  name: string,
+  changes: readonly SchemaChange[]
+): Effect.Effect<string, unknown, FileSystem.FileSystem | Path.Path> =>
+  writeMigrationContentsEffect(migrationsDir, name, renderMigrationFile(changes))
+
+export interface SqlMigration {
+  readonly up: string
+  readonly down?: string
+}
+
+const validateSqlMigrationSection = (sql: string, section: "up" | "down") =>
+  Effect.tryPromise(async () => {
+    if (normalizeMigrationContents(sql).split("\n").some((line) =>
+      line.trim() === MIGRATION_UP_MARKER || line.trim() === MIGRATION_DOWN_MARKER)) {
+      throw new Error(`The ${section} SQL contains a reserved effect-db migration marker`)
+    }
+    if ((await postgresStatements(sql, { rejectTransactionControl: true })).length === 0) {
+      throw new Error(`The ${section} SQL must contain a PostgreSQL statement`)
+    }
+    return normalizeMigrationContents(sql).trim()
+  })
+
+/** Adds authored SQL to the same numbered migration ledger as generated schema changes. */
+export const writeSqlMigrationFileEffect = (
+  migrationsDir: string,
+  name: string,
+  migration: SqlMigration
+): Effect.Effect<string, unknown, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const up = yield* validateSqlMigrationSection(migration.up, "up")
+    const down = migration.down === undefined ? [] : [MIGRATION_DOWN_MARKER, yield* validateSqlMigrationSection(migration.down, "down")]
+    return yield* writeMigrationContentsEffect(migrationsDir, name, [MIGRATION_UP_MARKER, up, ...down].join("\n"))
   })
 
 export const writeMigrationFile = (
@@ -248,7 +277,7 @@ export const applyStatements = (
 export const readPendingMigrationFilesEffect = (
   migrationsDir: string,
   appliedNames: ReadonlySet<string>
-): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, Crypto.Crypto | FileSystem.FileSystem | Path.Path> =>
+): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const paths = yield* Path.Path
@@ -271,7 +300,7 @@ export const readPendingMigrationFilesEffect = (
         path: filePath,
         sql: parsed.sql,
         downSql: parsed.downSql,
-        checksum: yield* migrationChecksumOfEffect(contents)
+        checksum: migrationChecksum(contents)
       })
     }
     return pending
@@ -285,7 +314,7 @@ export const readPendingMigrationFiles = (
 
 export const readMigrationFilesEffect = (
   migrationsDir: string
-): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, Crypto.Crypto | FileSystem.FileSystem | Path.Path> =>
+): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, FileSystem.FileSystem | Path.Path> =>
   readPendingMigrationFilesEffect(migrationsDir, new Set())
 
 export const readMigrationFiles = (

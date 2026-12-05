@@ -232,7 +232,7 @@ export const mergeAggregationManyRuntime = (
   )
 
 /** Merges expression nullability for null-propagating scalar operators. */
-const mergeNullabilityRuntime = (
+export const mergeNullabilityRuntime = (
   left: Expression.Nullability,
   right: Expression.Nullability = "never"
 ): Expression.Nullability =>
@@ -250,6 +250,12 @@ export const mergeNullabilityManyRuntime = (
     (current, value) => mergeNullabilityRuntime(current, value[Expression.TypeId].nullability),
     "never" as Expression.Nullability
   )
+
+export const booleanNullabilityRuntime = (values: readonly Expression.Any[]): Expression.Nullability => {
+  if (values.every((value) => value[Expression.TypeId].nullability === "never")) return "never"
+  if (values.every((value) => value[Expression.TypeId].nullability === "always")) return "always"
+  return "maybe"
+}
 
 /** Merges dependency maps across a variadic expression input list. */
 export const mergeManyDependencies = <Values extends readonly Expression.Any[]>(

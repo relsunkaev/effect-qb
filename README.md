@@ -33,6 +33,9 @@ you choose the joins, predicates, transaction boundaries, and database client.
 - [Dialects](#dialects)
   - [Portable Standard Surface](#portable-standard-surface)
   - [Postgres](#postgres)
+    - [jsonb and Table Extensions](#jsonb-and-table-extensions)
+    - [JSON Schema Checks](#json-schema-checks)
+    - [Schemas, Enums, and Sequences](#schemas-enums-and-sequences)
   - [MySQL](#mysql)
   - [SQLite](#sqlite)
 - [Recipes](#recipes)
@@ -65,7 +68,7 @@ bun add effect-qb effect
 
 Runtime requirements:
 
-- Node.js `>=22` and stable Effect `>=4.0.0 <4.1.0`
+- Node.js `>=22` and stable Effect `>=4.0.0 <5.0.0`
 - Bun `>=1.3.5` for this repository's development scripts
 
 Public query-builder import paths:
@@ -246,14 +249,14 @@ const memberships = Table.make("memberships", {
   userId: Column.uuid(),
   role: Column.text()
 }).pipe(
-  // (local columns on this table, referenced columns on the other table)
+  // A separate step gives the callback the concrete table type.
+  Check.make("memberships_role_check", (table) =>
+    Query.neq(table.role, ""))
+).pipe(
+  // Local columns and referenced columns.
   ForeignKey.make((table) => table.orgId, () => organizations.id),
   PrimaryKey.make((table) => [table.orgId, table.userId]),
   Unique.make((table) => [table.orgId, table.role]),
-  Check.make(
-    "memberships_role_check",
-    (table) => Query.neq(table.role, "")
-  ),
   Index.make((table) => table.userId)
 )
 
@@ -268,10 +271,10 @@ type MembershipPatch = Table.UpdateOf<typeof memberships>
 
 ```
 
-`PrimaryKey.make` and `Unique.make` group columns into one constraint. Marking
-two columns with `Column.unique` instead requires each column to be unique
-independently. `ForeignKey.make` is the table-level alternative to inline
-`Column.references` and also supports multi-column references.
+`PrimaryKey.make`, `Unique.make`, and `ForeignKey.make` support composite keys.
+In mixed, standalone, or long pipes, pass the table first to infer each selector,
+as in `table => PrimaryKey.make(table, row => row.id)`. The table-first form
+also works for `Index.make` and `Check.make`.
 
 These examples use the portable root API. Postgres also offers
 `Pg.Column.foreignKey(...)` for inline reference options and `Pg.Column.index(...)`
@@ -318,15 +321,15 @@ workflows. Prefer `Table.make` unless your codebase already uses class-style
 table definitions.
 
 ```ts
-import { Column, Index, Table } from "effect-qb"
+import { Column, Table } from "effect-qb"
 
 class Users extends Table.Class<Users>("users")({
   id: Column.uuid().pipe(Column.primaryKey),
   email: Column.text(),
   displayName: Column.text().pipe(Column.nullable)
 }) {
-  static readonly [Table.options] = [
-    Index.make((table) => table.email).pipe(Index.named("users_email_idx"))
+  static override readonly [Table.options] = [
+    Table.option({ kind: "index", columns: ["email"] as const, name: "users_email_idx" })
   ]
 }
 
@@ -1002,6 +1005,16 @@ Prefer `Executor.withTransaction` for scoped transaction composition. A nested
 `withTransaction` call uses the underlying transaction implementation's
 savepoint behavior.
 
+Concurrency failures use the dialect's error names.
+
+| Dialect | Typed errors from executor queries | Transaction setup and commit |
+| --- | --- | --- |
+| PostgreSQL | `Pg.Errors.SerializationFailureError` | Pass `{ isolationLevel: "serializable" }` to `Pg.Executor.withTransaction` to also receive the named error on a serialization failure during `COMMIT`. |
+| MySQL | `@mysql/server/lock-deadlock` for an InnoDB deadlock | The Effect SQL client owns errors from `BEGIN` and `COMMIT`. |
+| SQLite | `@sqlite/sqlite_busy` for lock contention or `@sqlite/sqlite_busy_snapshot` for a stale WAL snapshot, when the driver reports the result code | The Effect SQL client owns errors from `BEGIN` and `COMMIT`. |
+
+Apply retries outside the transaction so each attempt starts a new one.
+
 See [Rollback After a Failed Write](#rollback-after-a-failed-write) for a runnable
 example that checks the database after a rejected transaction.
 
@@ -1050,7 +1063,13 @@ const writeMembership = Effect.gen(function* () {
   yield* executor.execute(insertMembership)
   yield* writeAuditLog // nested transaction uses a savepoint
   return yield* executor.execute(readMembership)
-}).pipe(Pg.Executor.withTransaction)
+}).pipe(
+  Pg.Executor.withTransaction({ isolationLevel: "serializable" }),
+  Effect.retry({
+    times: 3,
+    while: (error) => error instanceof Pg.Errors.SerializationFailureError
+  })
+)
 ```
 
 Low-level transaction-control helpers build statements you issue through an
@@ -1750,10 +1769,10 @@ unchanged, whereas SQLite can create it. Array indexes replace rather than
 insert; negative and out-of-range indexes retain the selected engine's
 `set` behavior. No JavaScript read-modify-write or parent creation is added.
 
-**Merge/concat caveat:** these existing helpers inherit different native behavior
-for nested objects, arrays, and NULL across the three engines. Do not treat
-`Json.merge` or `Json.concat` as an identical cross-dialect deep merge. Use
-explicit path replacements when those semantics matter.
+Use `Pg.Jsonb.merge`, `Mysql.Json.merge`, or `Sqlite.Json.merge`. Each module also
+exports `concat` with the same semantics. PostgreSQL replaces duplicate keys at
+the top level and MySQL recursively preserves both values. SQLite recursively
+patches objects, deletes keys assigned JSON null, and replaces arrays and scalars.
 
 ### Casting and Type Comparison
 
@@ -2058,6 +2077,69 @@ const createdEvents = Query.select({
 
 const rendered = Pg.Renderer.make().render(createdEvents)
 // select "events"."id" as "id", ("events"."payload" ->> $1) as "kind" from "events" where (("events"."payload" ->> $2) = $3)
+```
+
+#### JSON Schema Checks
+
+Use `Pg.Column.checkJsonSchema` to have PostgreSQL validate stored JSON on
+writes, including writes from other clients. Enable
+[`pg_jsonschema`](https://github.com/supabase/pg_jsonschema) in a migration
+before creating the check.
+
+```ts
+import * as Schema from "effect/Schema"
+import { Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const payloadCodec = Schema.Struct({ quantity: Schema.NumberFromString })
+
+const events = Table.make("events", {
+  payload: Pg.Column.jsonb(payloadCodec).pipe(Pg.Column.checkJsonSchema())
+})
+```
+
+The modifier also works with `Column.json(...)`. It derives a Draft 2020-12
+JSON Schema from the column codec's encoded shape, so `quantity` in this
+example is checked as a JSON string. Effect's conversion is best-effort.
+Custom Effect filters can require additional application validation. To
+override the generated document, pass `{ schema: myJsonSchema }`.
+
+The default constraint name is `<column>_json_schema_check`. Pass `{ name }`
+to set it explicitly. Use `Column.nullable` to allow SQL `NULL`. A JSON `null`
+is still checked against the document.
+
+If the extension was installed in `extensions`, pass
+`{ extensionSchema: "extensions" }` to call `extensions.jsonb_matches_schema`.
+With the option omitted, PostgreSQL uses the migration connection's
+`search_path` to look up the function. Run `SHOW search_path` to see it.
+For table-level constraints, compose `Pg.Json.matchesSchema` or
+`Pg.Jsonb.matchesSchema` with `Check.make`.
+
+Use a PostgreSQL domain to share the rule across columns. Create the domain in
+your migration before creating tables that use it.
+
+```sql
+CREATE DOMAIN app.event_payload AS jsonb
+  CONSTRAINT event_payload_schema CHECK (
+    extensions.jsonb_matches_schema(
+      '{"type":"object","properties":{"quantity":{"type":"string"}},"required":["quantity"]}'::json,
+      VALUE
+    )
+  );
+```
+
+Use the same Effect codec when declaring columns of that domain.
+
+```ts
+import * as Schema from "effect/Schema"
+import { Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const payloadCodec = Schema.Struct({ quantity: Schema.NumberFromString })
+const payloadType = Pg.Type.domain("app.event_payload", Pg.Type.jsonb())
+const deliveries = Table.make("deliveries", {
+  payload: Pg.Column.custom(payloadCodec, payloadType)
+})
 ```
 
 #### Schemas, Enums, and Sequences

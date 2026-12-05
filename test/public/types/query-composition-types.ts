@@ -505,9 +505,27 @@ void windowPostCount
 void nullableWindowTitle
 void nullWindowRowNumber
 
+const valueWindowPlan = Q.select({
+  firstPostTitle: F.firstValue(posts.title, { orderBy: [{ value: users.id }] }),
+  firstUserEmail: F.firstValue(users.email, { orderBy: [{ value: posts.id }] })
+}).pipe(Q.from(users), Q.leftJoin(posts, Q.eq(users.id, posts.userId)))
+
+type ValueWindowRow = Q.ResultRow<typeof valueWindowPlan>
+const nullableFirstPostTitle: ValueWindowRow["firstPostTitle"] = null
+// @ts-expect-error an optional ordering column cannot make a required value nullable
+const nullableFirstUserEmail: ValueWindowRow["firstUserEmail"] = null
+void [nullableFirstPostTitle, nullableFirstUserEmail]
+
 type WindowRuntimeRow = Q.RuntimeResultRow<typeof windowPlan>
 const runtimeWindowTitle: WindowRuntimeRow["latestTitle"] = null
 void runtimeWindowTitle
+
+const groupedWindowPlan = Q.select({
+  email: users.email,
+  rowNumber: F.rowNumber({ orderBy: [{ value: users.email }] })
+}).pipe(Q.from(users), Q.groupBy(users.email))
+const completeGroupedWindow: Q.CompletePlan<typeof groupedWindowPlan> = groupedWindowPlan
+void completeGroupedWindow
 
 const invalidGroupedWindowPlan = Q.select({
   email: users.email,

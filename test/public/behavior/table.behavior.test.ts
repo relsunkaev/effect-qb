@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { pipe } from "effect/Function"
 import * as Schema from "effect/Schema"
 
 import * as Mysql from "#mysql"
@@ -8,8 +9,34 @@ import { Scalar as Expression, Function as F, Query as Q, Table } from "#standar
 import { Column as C } from "#postgres"
 import { unsafeAny, unsafeNever } from "../../helpers/unsafe.ts"
 import * as StdRoot from "#standard"
+import * as Casing from "../../../packages/querybuilder/src/casing.ts"
 
 describe("table behavior", () => {
+  test("renders table-first selectors through mixed standalone pipes", () => {
+    const organizations = Table.make("organizations", { id: StdRoot.Column.text().pipe(StdRoot.Column.primaryKey) })
+    const memberships = pipe(
+      Table.make("GroupMembers", {
+        orgId: StdRoot.Column.text(),
+        userId: StdRoot.Column.text(),
+        displayName: StdRoot.Column.text()
+      }),
+      (table) => StdRoot.PrimaryKey.make(table, (row) => [row.orgId, row.userId]),
+      Casing.withCasing("snake_case"),
+      (table) => StdRoot.Unique.make(table, [table.orgId, table.displayName]),
+      (table) => StdRoot.ForeignKey.make(table, table.orgId, () => organizations.id),
+      (table) => StdRoot.Index.make(table, (row) => row.userId),
+      (table) => StdRoot.Check.make(table, "display_name_present", (row) => Q.neq(row.displayName, ""))
+    )
+
+    const ddl = Postgres.Renderer.make().render(Q.createTable(memberships)).sql
+    expect(ddl).toContain('create table "group_members"')
+    expect(ddl).toContain('primary key ("org_id", "user_id")')
+    expect(ddl).toContain('unique ("org_id", "display_name")')
+    expect(ddl).toContain('foreign key ("org_id") references "organizations" ("id")')
+    expect(ddl).toContain(`check (("display_name" <> ''))`)
+    expect(memberships[Table.OptionsSymbol]).toContainEqual({ kind: "index", columns: ["userId"] })
+  })
+
   test("conflicting inline and table-level primary keys trust table-level declarations", () => {
     const memberships = StdRoot.Table.make("memberships", {
       orgId: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),
@@ -129,7 +156,7 @@ describe("table behavior", () => {
       bio: StdRoot.Column.text().pipe(StdRoot.Column.nullable),
       createdAt: StdRoot.Column.timestamp().pipe(StdRoot.Column.default(Postgres.Function.localTimestamp()))
     }) {
-      static readonly [StdRoot.Table.options] = [Table.index((table) => table.email)]
+      static override readonly [StdRoot.Table.options] = [Table.index((table) => table.email)]
     }
 
     const input = {

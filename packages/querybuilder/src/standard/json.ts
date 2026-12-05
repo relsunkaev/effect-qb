@@ -12,6 +12,7 @@ import type {
 } from "../internal/json/types.js"
 import type { LiteralStringInput } from "../internal/table-options.js"
 import type { JsonObjectKeyOf, WithJsonPathAccess } from "../internal/json/path-access.js"
+import type { MergeAggregation, MergeDialect, MergeNullabilityTuple } from "../internal/query/plan-types.js"
 import type { standardDatatypes } from "./datatypes/index.js"
 import { json as standardJson } from "./internal/dsl.js"
 
@@ -45,9 +46,6 @@ type JsonPathPredicateQueryInput<Query extends JsonPathPredicateQuery> =
   Query extends string ? LiteralStringInput<Query> : Query
 
 type JsonPathExistsQuery = JsonPathInput | JsonPathPredicateQuery
-
-type JsonPathExistsQueryInput<Query extends JsonPathExistsQuery> =
-  Query extends string ? LiteralStringInput<Query> : Query
 
 type SegmentTuple<Segments> = Segments extends readonly JsonPath.CanonicalSegment[]
   ? Segments
@@ -262,14 +260,15 @@ type JsonDeleteTerminalExpression<
 >>
 
 type JsonPredicateExpression<
-  Base extends Expression.Any
+  Base extends Expression.Any,
+  Query = undefined
 > = Expression.Scalar<
   boolean,
   BoolDb,
-  "never",
-  DialectOf<Base>,
-  JsonKindOf<Base>,
-  Expression.DependenciesOf<Base>
+  Query extends Expression.Any ? MergeNullabilityTuple<[Base, Query]> : Expression.NullabilityOf<Base>,
+  Query extends Expression.Any ? MergeDialect<DialectOf<Base>, DialectOf<Query>> : DialectOf<Base>,
+  Query extends Expression.Any ? MergeAggregation<JsonKindOf<Base>, JsonKindOf<Query>> : JsonKindOf<Base>,
+  Expression.DependenciesOf<Base> | (Query extends Expression.Any ? Expression.DependenciesOf<Query> : never)
 >
 
 type JsonAccessAst<Value> = Value extends {
@@ -866,8 +865,6 @@ export const insert = ((...args: readonly unknown[]) => {
   >
 }
 
-export const concat = standardJson.concat
-export const merge = standardJson.merge
 export const buildObject = standardJson.buildObject
 export const buildArray = standardJson.buildArray
 export const toJson = standardJson.toJson
@@ -875,6 +872,18 @@ export const toJsonb = standardJson.toJsonb
 export const typeOf = standardJson.typeOf
 export const length = standardJson.length
 export const keys = standardJson.keys
+
+type PathExistsArgs =
+  | readonly [access: JsonExpression<any> & JsonAccessExpression]
+  | readonly [query: JsonPathInput | string]
+  | readonly [base: JsonExpression<any>, query: JsonPathExistsQuery]
+
+type PathExistsResult<Args extends PathExistsArgs> =
+  Args extends readonly [infer Base extends JsonExpression<any>, infer Query]
+    ? JsonPredicateExpression<Base, Query>
+    : Args extends readonly [infer Access extends JsonExpression<any>]
+      ? JsonPredicateExpression<JsonAccessBase<Access>>
+      : <Base extends JsonExpression<any>>(base: Base) => JsonPredicateExpression<Base>
 
 export const pathExists = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
   if (args.length === 1) {
@@ -891,13 +900,6 @@ export const pathExists = ((...args: readonly [unknown] | readonly [unknown, unk
   }
   const [base, query] = args
   return standardJson.pathExists(base as never, isTarget(query) ? normalizeTargetPath(query) as never : query as never)
-}) as unknown as {
-  <Base extends JsonExpression<any>, Query extends JsonPathExistsQuery>(
-    base: Base,
-    query: JsonPathExistsQueryInput<Query>
-  ): JsonPredicateExpression<Base>
-  <Query extends JsonPathExistsQuery>(
-    query: JsonPathExistsQueryInput<Query>
-  ): <Base extends JsonExpression<any>>(base: Base) => JsonPredicateExpression<Base>
-  <Base extends JsonExpression<any>>(base: Base): JsonPredicateExpression<Base>
-}
+}) as unknown as <const Args extends PathExistsArgs>(
+  ...args: Args & { readonly [K in keyof Args]: Args[K] extends string ? LiteralStringInput<Args[K]> : Args[K] }
+) => PathExistsResult<Args>

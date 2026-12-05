@@ -21,20 +21,21 @@ const fields = {
 }
 
 // Several options in one pipe call, as the README declares tables.
-const memberships = Table.make("memberships", fields).pipe(
+const membershipsBase = Table.make("memberships", fields).pipe(
+  Check.make("memberships_role_check", (table) => Query.neq(table.role, ""))
+)
+const memberships = membershipsBase.pipe(
   ForeignKey.make((table) => table.orgId, () => organizations.id),
   PrimaryKey.make((table) => [table.orgId, table.userId]),
   Unique.make((table) => [table.orgId, table.role]),
-  Check.make("memberships_role_check", (table) => Query.neq(table.role, "")),
   Index.make((table) => table.userId)
 )
 
 // The same options, one per pipe call.
-const chainedMemberships = Table.make("memberships", fields)
+const chainedMemberships = membershipsBase
   .pipe(ForeignKey.make((table) => table.orgId, () => organizations.id))
   .pipe(PrimaryKey.make((table) => [table.orgId, table.userId]))
   .pipe(Unique.make((table) => [table.orgId, table.role]))
-  .pipe(Check.make("memberships_role_check", (table) => Query.neq(table.role, "")))
   .pipe(Index.make((table) => table.userId))
 
 // One pipe call with several options types the same as one call per option.

@@ -23,8 +23,9 @@ export type TableDefinition<
     PrimaryKeyColumns,
     Kind,
     SchemaName
-  >[typeof BaseTable.TypeId]["conflictArbiters"][number]
-> = BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters>
+  >[typeof BaseTable.TypeId]["conflictArbiters"][number],
+  CheckDialects extends string = string
+> = BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects>
 
 export type TableClassStatic<
   Name extends string,
@@ -54,9 +55,9 @@ type ConflictArbiterOfTable<Table extends BaseTable.AnyTable> = Table[typeof Bas
 
 export type TableOption = BaseTable.TableOption
 
-export const TypeId = BaseTable.TypeId
-export const OptionsSymbol = BaseTable.OptionsSymbol
-export const options = BaseTable.options
+export const TypeId: typeof BaseTable.TypeId = BaseTable.TypeId
+export const OptionsSymbol: typeof BaseTable.OptionsSymbol = BaseTable.OptionsSymbol
+export const options: typeof BaseTable.options = BaseTable.options
 export const option = BaseTable.option
 
 export function make<
@@ -65,7 +66,7 @@ export function make<
 >(
   name: BaseTable.NonEmptyStringInput<Name>,
   fields: Fields & BaseTable.NonEmptyFieldMap<Fields>
-): TableDefinition<Name, Fields, InlinePrimaryKeyKeys<Fields>, "schema", "public">
+): ReturnType<typeof BaseTable.make<Name, Fields, "public">>
 export function make<
   Name extends string,
   Fields extends DialectFieldMap,
@@ -74,7 +75,7 @@ export function make<
   name: BaseTable.NonEmptyStringInput<Name>,
   fields: Fields & BaseTable.NonEmptyFieldMap<Fields>,
   schemaName: BaseTable.NonEmptySchemaNameInput<SchemaName>
-): TableDefinition<Name, Fields, InlinePrimaryKeyKeys<Fields>, "schema", SchemaName>
+): ReturnType<typeof BaseTable.make<Name, Fields, SchemaName>>
 export function make(
   name: string,
   fields: DialectFieldMap,

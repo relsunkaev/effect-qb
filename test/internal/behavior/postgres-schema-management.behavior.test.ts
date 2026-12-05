@@ -110,6 +110,27 @@ describe("postgres schema management", () => {
     expect(Pg.SchemaExpression.normalizeDdlExpressionSql(check.predicate)).toBe("account_status = ('active')")
   })
 
+  test("JSON Schema checks preserve the extension schema and validation document in migrations", () => {
+    const source = (value: string) => fromDiscoveredValues([
+      Table.make("documents", {
+        body: Pg.Column.jsonb(Schema.Unknown)
+      }).pipe(
+        Check.make("body_json_schema_check", ({ body }) =>
+          Pg.Jsonb.matchesSchema(body, { const: value }, { extensionSchema: "extensions" }))
+      )
+    ])
+    const before = source("two  spaces")
+    const create = planPostgresSchemaDiff(before, { dialect: "postgres", enums: [], tables: [] })
+      .changes.find((change) => change.kind === "createTable")
+    expect(create?.sql).toContain(
+      `constraint "body_json_schema_check" check ("extensions"."jsonb_matches_schema"('{"const":"two  spaces"}'::json, "body"))`
+    )
+
+    const change = planPostgresSchemaDiff(source("two spaces"), before).changes
+    expect(change.map((entry) => entry.kind)).toEqual(["dropConstraint", "addConstraint"])
+    expect(change[1]?.sql).toContain(`'{"const":"two spaces"}'::json`)
+  })
+
   test("source table models reject invalid Date defaults before normalizing DDL expressions", () => {
     const events = StdRoot.Table.make("events", {
       happenedAt: StdRoot.Column.timestamp().pipe(

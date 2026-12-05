@@ -40,6 +40,17 @@ const at = (base: any, ...segments: readonly any[]) =>
   segments.reduce((value, segment) => value.pipe(segment), base)
 
 describe("json behavior", () => {
+  test("projection aliases retain stored JSON property access", () => {
+    const docs = makeJsonTable(StdRoot)
+    const aliased = docs.payload.pipe(StdRoot.Query.as("payload_alias"))
+    const query = StdRoot.Query.select({
+      city: aliased.profile.address.city.pipe(StdRoot.Json.text)
+    }).pipe(StdRoot.Query.from(docs))
+
+    expect(Postgres.Renderer.make().render(query).sql).toContain(
+      '("docs"."payload" #>> array[$1, $2, $3]) as "city"'
+    )
+  })
   const jsonDocId = "11111111-1111-4111-8111-111111111111"
 
   test("postgres renders the shared json surface for json columns", () => {
@@ -590,8 +601,8 @@ describe("json behavior", () => {
         at(docs.payload, StdRoot.Json.key("profile"), StdRoot.Json.key("address"), StdRoot.Json.key("suite")),
         "12A"
       ),
-      concatValue: StdRoot.Json.concat({ a: 1 }, { b: 2 }),
-      mergeValue: StdRoot.Json.merge({ a: 1 }, { b: 2 }),
+      concatValue: Mysql.Json.concat({ a: 1 }, { b: 2 }),
+      mergeValue: Mysql.Json.merge({ a: 1 }, { b: 2 }),
       builtObject: StdRoot.Json.buildObject({ a: 1, b: "x" }),
       builtArray: StdRoot.Json.buildArray(1, "x", true),
       toJson: StdRoot.Json.toJson(StdRoot.Query.literal(1)),
@@ -1047,7 +1058,7 @@ describe("json behavior", () => {
     })
 
     const updatePlan = StdRoot.Query.update(docs, {
-      payload: StdRoot.Json.merge(
+      payload: Mysql.Json.merge(
         docs.payload,
         StdRoot.Json.buildObject({
           profile: {

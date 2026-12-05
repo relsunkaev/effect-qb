@@ -387,13 +387,6 @@ export type JsonDeleteAtPath<
   Operation extends string = "json.delete"
 > = RecurseDelete<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Operation>
 
-type ArrayElement<Value> = Value extends readonly (infer Element)[] ? Element : never
-
-type MergeJsonObjects<
-  Left extends object,
-  Right extends object
-> = Omit<Left, keyof Right> & Right
-
 type StripNullsTuple<Values extends readonly unknown[]> =
   Values extends readonly []
     ? readonly []
@@ -422,25 +415,6 @@ export type JsonStripNullsResult<Value> =
     Value extends readonly unknown[] ? StripNullsTuple<Value> :
       Value extends object ? StripNullsObject<Value> :
         Value
-
-export type JsonConcatResult<
-  Left,
-  Right
-> = NormalizeJsonLiteral<Left> extends infer NormalizedLeft
-  ? NormalizeJsonLiteral<Right> extends infer NormalizedRight
-    ? NormalizedLeft extends readonly unknown[]
-      ? NormalizedRight extends readonly unknown[]
-        ? number extends NormalizedLeft["length"] | NormalizedRight["length"]
-          ? readonly (ArrayElement<NormalizedLeft> | ArrayElement<NormalizedRight>)[]
-          : readonly [...NormalizedLeft, ...NormalizedRight]
-        : unknown
-      : NormalizedLeft extends object
-        ? NormalizedRight extends object
-          ? MergeJsonObjects<NormalizedLeft, NormalizedRight>
-          : unknown
-        : unknown
-    : never
-    : never
 
 export type JsonBuildObject<
   Shape extends Record<string, unknown>

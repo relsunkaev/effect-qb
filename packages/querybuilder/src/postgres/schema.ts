@@ -33,9 +33,10 @@ type ApplySchemaTableOptions<
   infer AppliedPrimaryKeyColumns extends keyof Fields & string,
   "schema",
   any,
-  infer AppliedConflictArbiters extends BaseTable.ConflictArbiter
+  infer AppliedConflictArbiters extends BaseTable.ConflictArbiter,
+  infer AppliedCheckDialects
 >
-  ? BaseTable.TableDefinition<Name, Fields, AppliedPrimaryKeyColumns, "schema", SchemaName, AppliedConflictArbiters>
+  ? BaseTable.TableDefinition<Name, Fields, AppliedPrimaryKeyColumns, "schema", SchemaName, AppliedConflictArbiters, AppliedCheckDialects>
   : BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName>
 
 type ValidatePostgresSchemaTable<
@@ -76,7 +77,8 @@ export type SchemaNamespace<SchemaName extends string> = Pipeable & {
     Table[typeof BaseTable.TypeId]["primaryKey"][number],
     Table[typeof BaseTable.TypeId]["kind"],
     SchemaName,
-    Table[typeof BaseTable.TypeId]["conflictArbiters"][number]
+    Table[typeof BaseTable.TypeId]["conflictArbiters"][number],
+    BaseTable.CheckDialectsOf<Table>
   >
   readonly [Casing.TypeId]: Casing.State
   readonly withCasing: (options: Casing.Options) => SchemaNamespace<SchemaName>

@@ -48,6 +48,12 @@ export interface ColumnUniqueOptions {
   readonly initiallyDeferred?: boolean
 }
 
+/** Inline single-column check, resolved once the table supplies a column name. */
+export interface ColumnCheck {
+  readonly name: string | ((columnName: string) => string)
+  readonly predicate: (column: AnyBoundColumn) => DdlExpression
+}
+
 /** Complete static state tracked for a column definition. */
 export interface ColumnState<
   Select,
@@ -137,6 +143,7 @@ export interface ColumnDefinition<
     readonly brand?: true
     readonly index?: ColumnIndexOptions
     readonly uniqueConstraint?: ColumnUniqueOptions
+    readonly checks?: readonly ColumnCheck[]
     readonly defaultValue?: DdlExpression
     readonly generatedValue?: DdlExpression
     readonly ddlType?: string
@@ -249,8 +256,6 @@ const attachPipe = <Value extends object>(value: Value): Value => {
 /** Constructs a runtime column-definition object from schema and metadata. */
 export const makeColumnDefinition = <
   Select,
-  Insert,
-  Update,
   Db extends Expression.DbType.Any,
   Nullable extends boolean,
   HasDefault extends boolean,
@@ -258,6 +263,8 @@ export const makeColumnDefinition = <
   PrimaryKey extends boolean,
   Unique extends boolean,
   Ref,
+  Insert = Select,
+  Update = Select,
   Dependencies extends Expression.BindingId = never
 >(
   schema: Schema.Schema<NonNullable<Select>>,

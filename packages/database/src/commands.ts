@@ -1,5 +1,6 @@
 import { Command, Flag } from "effect/cli"
 import * as Effect from "effect/Effect"
+import * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
 import * as Terminal from "effect/Terminal"
 
@@ -22,7 +23,8 @@ import {
   readMigrationFilesEffect,
   rollbackMigrationFiles,
   withMigrationLock,
-  writeMigrationFileEffect
+  writeMigrationFileEffect,
+  writeSqlMigrationFileEffect
 } from "./postgres/migrate.js"
 import { planPostgresPullEffect, applyPullPlanEffect, summarizePullPlanEffect } from "./postgres/pull.js"
 import { providePostgresUrl } from "./internal/postgres-runtime.js"
@@ -212,6 +214,26 @@ export const migrateGenerate = Command.make(
     })
 )
 
+const migrateNew = Command.make(
+  "new",
+  {
+    config: configOption,
+    name: Flag.String("name").pipe(Flag.withDescription("Migration name")),
+    upFile: Flag.String("up-file").pipe(Flag.withDescription("SQL file to apply")),
+    downFile: Flag.String("down-file").pipe(Flag.optional, Flag.withDescription("SQL file to roll back"))
+  },
+  ({ config, name, upFile, downFile }) =>
+    Effect.gen(function*() {
+      const loaded = yield* loadConfig(config)
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* migrationDirFromConfigEffect(loaded.cwd, loaded.config.migrations.dir)
+      const up = yield* fs.readFileString(upFile)
+      const down = Option.isSome(downFile) ? yield* fs.readFileString(downFile.value) : undefined
+      const file = yield* writeSqlMigrationFileEffect(directory, name, { up, down })
+      yield* outputLines([file])
+    })
+)
+
 const migrateUp = Command.make(
   "up",
   {
@@ -376,7 +398,7 @@ export const migrateRepair = Command.make(
 )
 
 const migrate = Command.make("migrate", {}, () => Effect.void).pipe(
-  Command.withSubcommands([migrateGenerate, migrateStatus, migrateUp, migrateDown, migrateRepair])
+  Command.withSubcommands([migrateGenerate, migrateNew, migrateStatus, migrateUp, migrateDown, migrateRepair])
 )
 
 export const root = Command.make("effectdb", {}, () => Effect.void).pipe(

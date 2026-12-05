@@ -4,6 +4,35 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.25.0 - 2026-12-05
+
+### Breaking Changes
+
+- SQL predicate positions now require Boolean expressions with compatible query dependencies.
+- Table checks must be row-local Boolean expressions. Check dialects constrain the table creation plan. With `noImplicitOverride`, table classes that define options use `static override`.
+- Import JSON `merge` and `concat` from `Pg.Jsonb`, `Mysql.Json`, or `Sqlite.Json`. Their inputs and results follow the selected database's semantics.
+
+### Features
+
+- Add PostgreSQL JSON Schema predicates and column checks, including checks derived from the stored shape of Effect Schema codecs.
+- Set PostgreSQL transaction isolation and retry on `SerializationFailureError`, including serialization conflicts raised during commit.
+- Insert large PostgreSQL batches in one transaction with `insertMany`, which splits statements to stay within the bind parameter limit.
+- Import versioned PostgreSQL SQL migrations for views, grants, policies, triggers, functions, and extensions.
+
+### Fixes
+
+- Preserve PostgreSQL JSON Schema checks in schema pull and migrations.
+- Improve selector inference through table pipes and preserve decoded write types, JSON predicate metadata, and curried alias validation.
+- Preserve grouped and window expression nullability and constrain raw SQLSTATE errors to the fields available before normalization.
+
+### Compatibility
+
+- Both packages now accept Effect `>=4.0.0 <5.0.0`. Packed consumers are checked on Effect 4.0.0, 4.1.5, and 4.2.0.
+
+### Documentation
+
+- Document typed concurrency errors and transaction retry boundaries for PostgreSQL, MySQL, and SQLite.
+
 ## 0.24.2 - 2026-11-03
 
 ### Fixes

@@ -8,7 +8,9 @@
     "packages/**/*.ts",
     "test/public/types/**/*.ts",
     "test/internal/types/**/*.ts",
-    "test/public/integration/sqlite.integration.ts"
+    "test/public/integration/sqlite.integration.ts",
+    "test/public/integration/json-merge.integration.ts",
+    "test/public/integration/postgres-transaction-bulk.integration.ts"
   ],
   "exclude": [
     "packages/**/scripts/**/*.ts"

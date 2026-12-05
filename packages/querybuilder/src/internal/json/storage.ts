@@ -14,3 +14,9 @@ export type StoredOf<Value extends Expression.Any> =
   Expression.DbTypeOf<Value> extends { readonly [StoredShape]: infer Encoded }
     ? Encoded | (Expression.NullabilityOf<Value> extends "never" ? never : null)
     : Expression.RuntimeOf<Value>
+
+/** The encoded JSON value, without SQL nullability added by a column wrapper. */
+export type StoredJsonValueOf<Value extends Expression.Any> =
+  Expression.DbTypeOf<Value> extends { readonly [StoredShape]: infer Encoded }
+    ? Encoded
+    : Expression.RuntimeOf<Value>

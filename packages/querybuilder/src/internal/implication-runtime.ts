@@ -75,6 +75,7 @@ const directAbsentSourceNames = (
   const nullKeys = guaranteedNullKeys(assumptions)
   const absent = new Set<string>()
   for (const [name, source] of Object.entries(available)) {
+    if (source.mode === "required") continue
     if (source._presenceWitnesses?.some((key) => nullKeys.has(key))) {
       absent.add(name)
       continue

@@ -25,9 +25,10 @@ import * as ExpressionAst from "../../internal/expression-ast.js"
 import { presenceWitnessesOfSourceLike } from "../../internal/implication-runtime.js"
 import type { JsonNode } from "../../internal/json/ast.js"
 import type { JsonPathUsageError } from "../../internal/json/errors.js"
+import { withJsonPathAccess } from "../../internal/json/path-access.js"
 import * as JsonPath from "../../internal/json/path.js"
+import { makeJsonMerge } from "../../internal/json/merge.js"
 import type {
-  JsonConcatResult,
   JsonDeleteAtPath,
   JsonInsertAtPath,
   JsonKeysResult,
@@ -861,13 +862,13 @@ type VariadicBooleanExpression<
 > = AstBackedExpression<
   boolean,
   BoolDb,
-  CoreQuery.MergeNullabilityTuple<Values>,
+  CoreQuery.BooleanNullability<Values>,
   CoreQuery.TupleDialect<Values>,
-  "scalar",
+  MergeAggregationTuple<Values>,
   CoreQuery.TupleDependencies<Values>,
   ExpressionAst.VariadicNode<Kind, Values>
 > & {
-  pipe<More extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]>(
+  pipe<More extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]>(
     ...values: More
   ): VariadicBooleanExpression<
     Kind,
@@ -1517,9 +1518,9 @@ const profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, Timestamp
     const expression = CoreQuery.makeExpression({
       runtime: true as boolean,
       dbType: profile.boolDb as BoolDb,
-      nullability: CoreQuery.mergeNullabilityManyRuntime(expressions) as CoreQuery.MergeNullabilityTuple<Values>,
+      nullability: CoreQuery.booleanNullabilityRuntime(expressions) as CoreQuery.BooleanNullability<Values>,
       dialect: (expressions.find((value) => value[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect) as CoreQuery.TupleDialect<Values>,
-      kind: "scalar",
+      kind: CoreQuery.mergeAggregationManyRuntime(expressions),
 
       dependencies: CoreQuery.mergeManyDependencies(expressions)
     }, {
@@ -1624,7 +1625,10 @@ type BinaryPredicateExpression<
   Right extends CoreQuery.ExpressionInput,
   Kind extends ExpressionAst.BinaryKind,
   Nullability extends Expression.Nullability = "maybe",
-  Aggregation extends Expression.ScalarKind = "scalar"
+  Aggregation extends Expression.ScalarKind = CoreQuery.MergeAggregation<
+    Expression.KindOf<DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
+    Expression.KindOf<DialectAsExpression<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
+  >
 > = AstBackedExpression<
   boolean,
   BoolDb,
@@ -1665,7 +1669,7 @@ type BinaryPredicateExpression<
   BoolDb,
   "maybe",
   CoreQuery.TupleDialect<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-  "scalar",
+  MergeAggregationTuple<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
   CoreQuery.TupleDependencies<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
   ExpressionAst.VariadicNode<Kind, DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
 >
@@ -1681,7 +1685,7 @@ type BinaryPredicateExpression<
     right: Right,
     kind: Kind,
     nullability: Nullability = "maybe" as Nullability,
-    aggregation: Expression.ScalarKind = "scalar"
+    aggregation?: Expression.ScalarKind
   ): any => {
     const [leftExpression, rightExpression] = alignBinaryPredicateExpressions(
       toDialectExpression(left),
@@ -1692,7 +1696,7 @@ type BinaryPredicateExpression<
       dbType: profile.boolDb as BoolDb,
       nullability,
       dialect: (leftExpression[Expression.TypeId].dialect ?? rightExpression[Expression.TypeId].dialect) as DialectOfDialectInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> | DialectOfDialectInput<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      kind: aggregation,
+      kind: aggregation ?? CoreQuery.mergeAggregationManyRuntime([leftExpression, rightExpression]),
       dependencies: CoreQuery.mergeDependencies(
         leftExpression[Expression.TypeId].dependencies,
         rightExpression[Expression.TypeId].dependencies
@@ -1718,7 +1722,7 @@ type BinaryPredicateExpression<
       dbType: profile.boolDb as BoolDb,
       nullability: "maybe",
       dialect: (alignedExpressions.find((value) => value[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect) as Dialect,
-      kind: "scalar",
+      kind: CoreQuery.mergeAggregationManyRuntime(alignedExpressions),
 
       dependencies: CoreQuery.mergeManyDependencies(alignedExpressions)
     }, {
@@ -1888,7 +1892,7 @@ type BinaryPredicateExpression<
     BoolDb,
     "never",
     DialectOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    "scalar",
+    Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     DependenciesOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     ExpressionAst.UnaryNode<"isNull", DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   > => {
@@ -1898,7 +1902,7 @@ type BinaryPredicateExpression<
       dbType: profile.boolDb as BoolDb,
       nullability: "never",
       dialect: expression[Expression.TypeId].dialect,
-      kind: "scalar",
+      kind: expression[Expression.TypeId].kind as Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
 
       dependencies: expression[Expression.TypeId].dependencies
     }, {
@@ -1914,7 +1918,7 @@ type BinaryPredicateExpression<
     BoolDb,
     "never",
     DialectOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    "scalar",
+    Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     DependenciesOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     ExpressionAst.UnaryNode<"isNotNull", DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   > => {
@@ -1924,7 +1928,7 @@ type BinaryPredicateExpression<
       dbType: profile.boolDb as BoolDb,
       nullability: "never",
       dialect: expression[Expression.TypeId].dialect,
-      kind: "scalar",
+      kind: expression[Expression.TypeId].kind as Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
 
       dependencies: expression[Expression.TypeId].dependencies
     }, {
@@ -2192,13 +2196,6 @@ type BinaryPredicateExpression<
   const jsonDbTypeOf = <Base extends JsonExpressionLike<any>>(
     base: Base
   ): JsonDbOfExpression<Base> => base[Expression.TypeId].dbType as JsonDbOfExpression<Base>
-
-  const resolveJsonMergeDbType = (
-    ...values: readonly Expression.Any[]
-  ): Expression.DbType.Json<any, any> =>
-    values.some((value) => value[Expression.TypeId].dbType.kind === "jsonb")
-      ? jsonbDb
-      : jsonDb
 
   const makeJsonLiteralExpression = <Value extends JsonLiteralInput>(
     value: Value,
@@ -2690,80 +2687,9 @@ type BinaryPredicateExpression<
     >
   }
 
-  const jsonConcatAs = <
-    Db extends Expression.DbType.Json<any, any>
-  >(
-    dbType: Db
-  ) => <
-    Left extends JsonValueInput,
-    Right extends JsonValueInput
-  >(
-    left: Left,
-    right: Right
-  ): JsonExpression<
-    JsonConcatResult<JsonOutputOfInput<Left>, JsonOutputOfInput<Right>>,
-    Db,
-    "maybe",
-    Dialect,
-    Expression.ScalarKind,
-    never,
-    JsonNode
-  > => {
-    const leftExpression = toJsonValueExpression(left)
-    const rightExpression = toJsonValueExpression(right)
-    return buildJsonNodeExpression(
-      [leftExpression, rightExpression],
-      {
-        runtime: undefined as unknown as JsonConcatResult<JsonOutputOfInput<Left>, JsonOutputOfInput<Right>>,
-        dbType,
-        nullability: "maybe" as const
-      },
-      {
-        kind: "jsonConcat",
-        left: leftExpression,
-        right: rightExpression
-      }
-    ) as JsonExpression<
-      JsonConcatResult<JsonOutputOfInput<Left>, JsonOutputOfInput<Right>>,
-      Db,
-      "maybe",
-      Dialect,
-      Expression.ScalarKind,
-      never,
-      JsonNode
-    >
-  }
-
-  const jsonMergeAs = <
-    Db extends Expression.DbType.Json<any, any>
-  >(
-    dbType: Db
-  ) => <
-    Left extends JsonValueInput,
-    Right extends JsonValueInput
-  >(
-    left: Left,
-    right: Right
-  ) => {
-    const leftExpression = toJsonValueExpression(left)
-    const rightExpression = toJsonValueExpression(right)
-    return buildJsonNodeExpression(
-      [leftExpression, rightExpression],
-      {
-        runtime: undefined as unknown as JsonConcatResult<JsonOutputOfInput<Left>, JsonOutputOfInput<Right>>,
-        dbType,
-        nullability: "maybe" as const
-      },
-      {
-        kind: "jsonMerge",
-        left: leftExpression,
-        right: rightExpression
-      }
-    )
-  }
-
-  const jsonConcat = jsonConcatAs(resolveJsonMergeDbType())
-  const jsonMerge = jsonMergeAs(resolveJsonMergeDbType())
+  const jsonBinary = makeJsonMerge(profile.dialect, jsonDb, makeJsonLiteralExpression)
+  const jsonConcat = jsonBinary("jsonConcat")
+  const jsonMerge = jsonBinary("jsonMerge")
 
   const jsonKeyExists = <
     Base extends JsonExpressionLike<any>,
@@ -2841,29 +2767,28 @@ type BinaryPredicateExpression<
   const jsonbBuildObject = jsonBuildObjectAs(jsonbDb)
   const jsonbBuildArray = jsonBuildArrayAs(jsonbDb)
 
-  const jsonToJson = <Value extends JsonValueInput>(
-    value: Value
-  ) => toJsonValueExpression(value, "jsonToJson", jsonDb) as JsonExpression<
-    JsonOutputOfInput<Value>,
-    JsonDb<Dialect>,
-    JsonNullabilityOf<JsonOutputOfInput<Value>>,
-    string,
-    Expression.ScalarKind,
-    Expression.BindingId,
-    JsonNode
-  >
+  type JsonConversion<
+    Value extends JsonValueInput,
+    Db extends Expression.DbType.Json<any, any>,
+    Kind extends "jsonToJson" | "jsonToJsonb"
+  > = Value extends JsonExpressionLike<any> ? Value
+    : import("../../internal/json/path-access.js").WithJsonPathAccess<JsonExpression<
+      JsonOutputOfInput<Value>,
+      Db,
+      Value extends Expression.Any ? Expression.NullabilityOf<Value> : "never",
+      Value extends Expression.Any ? CoreQuery.DialectOf<Value> : Dialect,
+      Value extends Expression.Any ? CoreQuery.KindOf<Value> : "scalar",
+      Value extends Expression.Any ? CoreQuery.DependenciesOf<Value> : never,
+      Value extends Expression.Any ? ExpressionAst.JsonWrapNode<Kind, Value> : ExpressionAst.LiteralNode<Value>
+    >>
 
-  const jsonToJsonb = <Value extends JsonValueInput>(
+  const jsonToJson = <const Value extends JsonValueInput>(
     value: Value
-  ) => toJsonValueExpression(value, "jsonToJsonb", jsonbDb) as JsonExpression<
-    JsonOutputOfInput<Value>,
-    JsonDb<Dialect, JsonbKindForDialect<Dialect>>,
-    JsonNullabilityOf<JsonOutputOfInput<Value>>,
-    string,
-    Expression.ScalarKind,
-    Expression.BindingId,
-    JsonNode
-  >
+  ) => toJsonValueExpression(value, "jsonToJson", jsonDb) as JsonConversion<Value, typeof jsonDb, "jsonToJson">
+
+  const jsonToJsonb = <const Value extends JsonValueInput>(
+    value: Value
+  ) => toJsonValueExpression(value, "jsonToJsonb", jsonbDb) as JsonConversion<Value, typeof jsonbDb, "jsonToJsonb">
 
   const jsonTypeOf = <Base extends JsonExpressionLike<any>>(
     base: Base
@@ -2923,7 +2848,7 @@ type BinaryPredicateExpression<
         {
           runtime: true as boolean,
           dbType: profile.boolDb as BoolDb,
-          nullability: "never" as const,
+          nullability: base[Expression.TypeId].nullability,
         },
         {
           kind: "jsonPathExists",
@@ -2938,7 +2863,7 @@ type BinaryPredicateExpression<
       {
         runtime: true as boolean,
         dbType: profile.boolDb as BoolDb,
-        nullability: "never" as const,
+        nullability: CoreQuery.mergeNullabilityManyRuntime([base, queryExpression]),
       },
       {
         kind: "jsonPathExists",
@@ -3061,8 +2986,8 @@ type BinaryPredicateExpression<
     remove: jsonRemove,
     set: jsonSet,
     insert: jsonInsert,
-    concat: jsonConcatAs(jsonbDb),
-    merge: jsonMergeAs(jsonbDb),
+    concat: jsonConcat,
+    merge: jsonMerge,
     buildObject: jsonbBuildObject,
     buildArray: jsonbBuildArray,
     toJsonb: jsonToJsonb,
@@ -3075,7 +3000,7 @@ type BinaryPredicateExpression<
   }
 
   const and = <
-    const Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
+    const Values extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]
   >(
     ...values: Values
   ): VariadicBooleanExpression<
@@ -3094,7 +3019,7 @@ type BinaryPredicateExpression<
     )
 
   const or = <
-    const Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
+    const Values extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]
   >(
     ...values: Values
   ): VariadicBooleanExpression<
@@ -3112,7 +3037,7 @@ type BinaryPredicateExpression<
       values.map((value) => toDialectExpression(value)) as unknown as DialectExpressionArray<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
     )
 
-  const not = <Value extends CoreQuery.ExpressionInput>(
+  const not = <Value extends CoreQuery.BooleanExpressionInput>(
     value: Value
   ): AstBackedExpression<
     boolean,
@@ -3259,13 +3184,13 @@ type BinaryPredicateExpression<
   }
 
   const all_ = <
-    Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
+    const Values extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]
   >(
     ...values: Values
   ) => and(...values)
 
   const any_ = <
-    Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
+    const Values extends readonly [CoreQuery.BooleanExpressionInput, ...CoreQuery.BooleanExpressionInput[]]
   >(
     ...values: Values
   ) => or(...values)
@@ -5366,7 +5291,7 @@ type MergeRequiredFromPredicate<
 type AsCurriedInput<Dialect extends string> =
   | CoreQuery.ExpressionInput
   | CoreQuery.ValuesInput<any, any, Dialect>
-  | CoreQuery.CompletePlan<CoreQuery.Plan.Any>
+  | CoreQuery.Plan.Any
 
 type AsCurriedResult<
   Value,
@@ -5386,7 +5311,10 @@ type AsCurriedResult<
     : Value extends CoreQuery.Plan.Any
       ? CoreQuery.DerivedSource<Value, Alias>
       : Value extends CoreQuery.ExpressionInput
-        ? DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+        ? ProjectionAliasedExpression<
+          DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
+          Alias
+        >
         : never
 
   function as<
@@ -5394,7 +5322,7 @@ type AsCurriedResult<
   >(
     alias: LiteralStringInput<Alias>
   ): <Value extends AsCurriedInput<Dialect>>(
-    value: Value
+    value: Value & (Value extends CoreQuery.Plan.Any ? CoreQuery.DerivedTableCompatiblePlan<NoInfer<Value>> : unknown)
   ) => AsCurriedResult<Value, Alias, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
   function as<
     Value extends CoreQuery.ExpressionInput,
@@ -5452,7 +5380,7 @@ type AsCurriedResult<
       projected[ProjectionAlias.TypeId] = {
         alias: resolvedAlias
       } satisfies ProjectionAlias.State<string>
-      return projected
+      return withJsonPathAccess(projected)
     }
     if ("kind" in value && value.kind === "values" && !("name" in value)) {
       const valuesInput = value as CoreQuery.AnyValuesInput
@@ -6527,7 +6455,7 @@ type AsCurriedResult<
     {},
     never,
     {},
-    CoreQuery.TableDialectOf<Target>,
+    CoreQuery.NormalizeDialect<CoreQuery.TableDialectOf<Target> | Table.CheckDialectsOf<Target>>,
     never,
     never,
     never,

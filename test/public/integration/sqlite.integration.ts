@@ -7,7 +7,7 @@ import * as Stream from "effect/Stream"
 
 import { Cast, Column as C, Fragment, Json as J, Table, Type } from "#standard"
 import { Function as F, Query as Q } from "#standard"
-import { Executor, Function as SqFunction, Query as SqQuery, Renderer } from "#sqlite"
+import { Executor, Function as SqFunction, Json as SqJson, Query as SqQuery, Renderer } from "#sqlite"
 import {
   portableFunctionResults,
   portableScalarFunctions,
@@ -709,15 +709,29 @@ test("sqlite composed reads execute CTEs, derived aggregates, subqueries, window
       Q.with("active_posts")
     )
 
-    const counts = Q.as(Q.select({
+    const groupedWindows = yield* executor.execute(Q.select({
+      userId: activePosts.userId,
+      ranking: F.rowNumber({ orderBy: [{ value: activePosts.userId }] })
+    }).pipe(
+      Q.from(activePosts),
+      Q.groupBy(activePosts.userId),
+      Q.orderBy(activePosts.userId)
+    ))
+    expect(groupedWindows).toEqual<readonly { readonly userId: string; readonly ranking: string }[]>([
+      { userId: "user-1", ranking: "1" },
+      { userId: "user-2", ranking: "2" }
+    ])
+
+    const counts = Q.select({
       userId: activePosts.userId,
       postCount: F.count(activePosts.title),
       firstTitle: F.min(activePosts.title)
     }).pipe(
       Q.from(activePosts),
       Q.groupBy(activePosts.userId),
-      Q.having(Q.gt(F.count(activePosts.title), 0))
-    ), "post_counts")
+      Q.having(Q.gt(F.count(activePosts.title), 0)),
+      Q.as("post_counts")
+    )
 
     const latestTitle = Q.select({
       value: F.max(posts.title)
@@ -993,13 +1007,13 @@ test("sqlite JSON1 mutation and construction helpers execute against stored JSON
       keys: J.keys(docs.payload),
       hasProfile: J.hasKey(docs.payload, "profile"),
       hasAll: J.hasAllKeys(docs.payload, "profile", "note"),
-      pathExists: docs.payload.pipe(J.pathExists(J.focus().key("profile").key("address").key("city"))),
+      pathExists: cityPath.pipe(J.pathExists),
       city: cityPath.pipe(J.text),
       setPostcode: postcodePath.pipe(J.set("1000")),
       insertMetadata: metadataPath.pipe(J.insert({ imported: true })),
       deleteNote: docs.payload.note.pipe(J.delete),
       removeNote: docs.payload.note.pipe(J.remove),
-      merged: J.merge(docs.payload, {
+      merged: SqJson.merge(docs.payload, {
         profile: {
           active: true
         }
@@ -1007,8 +1021,7 @@ test("sqlite JSON1 mutation and construction helpers execute against stored JSON
     }).pipe(Q.from(docs)))
   }))
 
-  // This is a SQLite value oracle, including its native recursive merge behavior.
-  expect(result).toEqual<unknown>([
+  expect(result).toEqual([
     {
       builtObject: {
         source: "sqlite",

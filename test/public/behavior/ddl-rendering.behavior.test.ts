@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { describe, expect, test } from "bun:test"
+import * as Schema from "effect/Schema"
 
 import * as Mysql from "#mysql"
 import * as Postgres from "#postgres"
@@ -58,6 +59,99 @@ describe("ddl rendering behavior", () => {
       'create table "users" ("id" uuid not null, "email" text not null, primary key ("id"), constraint "email_not_empty" check (("email" <> \'\')))'
     )
     expect(rendered.params).toEqual([])
+  })
+
+  test("postgres column JSON Schema checks resolve their column, name, and storage type", () => {
+    const docs = StdRoot.Table.make("docs", {
+      textPayload: StdRoot.Column.json(Schema.Unknown).pipe(
+        Postgres.Column.checkJsonSchema({ schema: { type: "object" } }),
+        StdRoot.Column.nullable
+      ),
+      binaryPayload: Postgres.Column.jsonb(Schema.Unknown).pipe(
+        Postgres.Column.checkJsonSchema({
+          schema: false,
+          name: "ValidBinary",
+          extensionSchema: 'DB"Extensions'
+        })
+      )
+    }).pipe(Casing.withCasing({ columns: "snake_case", constraints: "snake_case" }))
+
+    const rendered = Postgres.Renderer.make().render(StdRoot.Query.createTable(docs))
+    expect(rendered.sql).toContain(
+      `constraint "text_payload_json_schema_check" check ("json_matches_schema"('{"type":"object"}'::json, "text_payload"))`
+    )
+    expect(rendered.sql).toContain(
+      `constraint "valid_binary" check ("DB""Extensions"."jsonb_matches_schema"('false'::json, "binary_payload"))`
+    )
+    expect(rendered.params).toEqual([])
+  })
+
+  test("postgres derives the JSON Schema check from the column codec's encoded shape", () => {
+    const label = Schema.String.annotate({ identifier: "Label" })
+    const codec = Schema.Struct({ label, quantity: Schema.NumberFromString }).pipe(
+      Schema.encodeKeys({ quantity: "stored_quantity" })
+    )
+    const docs = StdRoot.Table.make("docs", {
+      payload: Postgres.Column.jsonb(codec).pipe(Postgres.Column.checkJsonSchema({ extensionSchema: "extensions" }))
+    })
+
+    const rendered = Postgres.Renderer.make().render(StdRoot.Query.createTable(docs))
+    expect(rendered.sql).toContain(`check ("extensions"."jsonb_matches_schema"(`)
+    expect(rendered.sql).toContain(`"stored_quantity":{"type":"string"}`)
+    expect(rendered.sql).toContain(`"$ref":"#/$defs/Label"`)
+    expect(rendered.sql).toContain(`"$defs":{"Label":{"type":"string"}}`)
+    expect(rendered.sql).toContain(`"$schema":"https://json-schema.org/draft/2020-12/schema"`)
+    expect(rendered.params).toEqual([])
+  })
+
+  test("postgres JSON Schema checks inline escaped documents and quote extension identifiers", () => {
+    const schema = { const: "O'Brien\\archive" }
+    const docs = StdRoot.Table.make("docs", {
+      data: StdRoot.Column.json(Schema.Unknown),
+      binaryData: Postgres.Column.jsonb(Schema.Unknown).pipe(StdRoot.Column.nullable)
+    }).pipe(
+      Casing.withCasing({ columns: "snake_case" }),
+      StdRoot.Check.make("docs_data_schema", (table) => Postgres.Json.matchesSchema(table.data, schema)),
+      StdRoot.Check.make("docs_binary_data_schema", (table) =>
+        Postgres.Jsonb.matchesSchema(table.binaryData, schema, { extensionSchema: 'DB"Extensions' }))
+    )
+
+    const rendered = Postgres.Renderer.make().render(StdRoot.Query.createTable(docs))
+    const schemaSql = `'${JSON.stringify(schema).replace("'", "''")}'::json`
+    expect(rendered.sql).toContain(`check ("json_matches_schema"(${schemaSql}, "data"))`)
+    expect(rendered.sql).toContain(`check ("DB""Extensions"."jsonb_matches_schema"(${schemaSql}, "binary_data"))`)
+    expect(rendered.params).toEqual([])
+  })
+
+  test("postgres JSON Schema checks bind the document in queries and require the PostgreSQL renderer", () => {
+    const schema = { type: "object" }
+    const docs = StdRoot.Table.make("docs", {
+      data: StdRoot.Column.json(Schema.Unknown)
+    }).pipe(
+      StdRoot.Check.make("docs_data_schema", (table) => Postgres.Json.matchesSchema(table.data, schema))
+    )
+    const query = StdRoot.Query.select({ valid: Postgres.Json.matchesSchema(docs.data, schema) })
+      .pipe(StdRoot.Query.from(docs))
+    const pg = Postgres.Renderer.make().render(query)
+    expect(pg.sql).toBe('select "json_matches_schema"($1::json, "docs"."data") as "valid" from "docs"')
+    expect(pg.params).toEqual([JSON.stringify(schema)])
+    expect(() => Sqlite.Renderer.make().render(StdRoot.Query.createTable(docs))).toThrow(
+      "SQL expression requires the postgres renderer"
+    )
+  })
+
+  test("table checks reject predicates that refer to a different row source", () => {
+    const docs = StdRoot.Table.make("docs", { value: StdRoot.Column.text() })
+    const other = StdRoot.Table.make("other", { value: StdRoot.Column.text() })
+
+    expect(() => docs.pipe(StdRoot.Check.make("wrong_table", () => StdRoot.Query.eq(other.value, "ok"))))
+      .toThrow("CHECK 'wrong_table' on 'docs' requires a row-local predicate")
+    expect(() => docs.pipe(StdRoot.Check.make("subquery", StdRoot.Query.exists(
+      StdRoot.Query.select({ value: other.value }).pipe(StdRoot.Query.from(other))
+    )))).toThrow("CHECK 'subquery' on 'docs' requires a row-local predicate")
+    expect(() => docs.pipe(StdRoot.Check.make("aggregate", (table) =>
+      StdRoot.Query.gt(StdRoot.Function.count(table.value), 0))))
+      .toThrow("CHECK 'aggregate' on 'docs' requires a row-local predicate")
   })
 
   test("mysql check constraints render row-local column references", () => {

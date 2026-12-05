@@ -1,9 +1,11 @@
 import * as StdRoot from "effect-qb"
 import { expect, test } from "bun:test"
+import * as Effect from "effect/Effect"
+import * as SqlClient from "effect/sql/SqlClient"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
-import { execPostgres, withPostgresLock } from "./helpers.ts"
+import { execPostgres, runPostgres, withPostgresLock } from "./helpers.ts"
 
 const repoRoot = process.cwd()
 const cliEntry = join(repoRoot, "packages", "database", "dist", "cli.js")
@@ -59,6 +61,90 @@ SELECT 1 / 0;
       .toEqual([{ function: null }])
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
+test("postgres cli versions and rolls back SQL-managed views, grants, RLS, triggers and extensions", async () => {
+  const { workspace, schemaName } = await makeWorkspace()
+  const config = configFile(workspace)
+  const schema = `"${schemaName}"`
+  const role = `"${schemaName}_reader"`
+  const upFile = join(workspace, "objects.up.sql")
+  const downFile = join(workspace, "objects.down.sql")
+  try {
+    const invalid = join(workspace, "invalid.sql")
+    await writeFile(invalid, "BEGIN; SELECT 1; COMMIT;")
+    const invalidResult = await runCli("migrate", "new", "--config", config, "--name", "invalid", "--up-file", invalid)
+    expect(invalidResult.exitCode).not.toBe(0)
+
+    await writeFile(upFile, `
+CREATE SCHEMA ${schema};
+CREATE TABLE ${schema}.users (id text PRIMARY KEY, email text NOT NULL);
+CREATE ROLE ${role};
+GRANT USAGE ON SCHEMA ${schema} TO ${role};
+GRANT SELECT ON ${schema}.users TO ${role};
+ALTER TABLE ${schema}.users ENABLE ROW LEVEL SECURITY;
+CREATE POLICY visible_users ON ${schema}.users FOR SELECT TO ${role} USING (id <> 'private');
+CREATE FUNCTION ${schema}.normalize_email() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.email = lower(NEW.email);
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER normalize_email BEFORE INSERT ON ${schema}.users
+FOR EACH ROW EXECUTE FUNCTION ${schema}.normalize_email();
+CREATE VIEW ${schema}.user_directory WITH (security_invoker = true) AS SELECT email FROM ${schema}.users;
+GRANT SELECT ON ${schema}.user_directory TO ${role};
+CREATE EXTENSION hstore WITH SCHEMA ${schema};
+INSERT INTO ${schema}.users VALUES ('public', 'Reader@Example.com'), ('private', 'Private@Example.com');
+`)
+    await writeFile(downFile, `
+DROP VIEW ${schema}.user_directory;
+DROP TRIGGER normalize_email ON ${schema}.users;
+DROP FUNCTION ${schema}.normalize_email();
+DROP POLICY visible_users ON ${schema}.users;
+DROP TABLE ${schema}.users;
+DROP EXTENSION hstore;
+DROP SCHEMA ${schema} CASCADE;
+DROP ROLE ${role};
+`)
+    // Use the public ledger so rollback can remove the schema owned by the script.
+    await writeFile(config, renderSchemaSource(schemaName, { migrationsTable: `${schemaName}_ledger` }))
+    const created = await runCli("migrate", "new", "--config", config, "--name", "database objects", "--up-file", upFile, "--down-file", downFile)
+    expect(created.exitCode, created.stdout + created.stderr).toBe(0)
+    const migration = join(workspace, "migrations", "0001_database_objects.sql")
+    expect(await readFile(migration, "utf8")).toContain("-- effect-db:down\nDROP VIEW")
+
+    const applied = await runCli("migrate", "up", "--config", config)
+    expect(applied.exitCode, applied.stdout + applied.stderr).toBe(0)
+    expect(await execPostgres(`SELECT email FROM ${schema}.user_directory ORDER BY email`))
+      .toEqual([{ email: "private@example.com" }, { email: "reader@example.com" }])
+    const readerRows = await runPostgres(Effect.gen(function*() {
+      const sql = yield* SqlClient.SqlClient
+      return yield* sql.withTransaction(Effect.gen(function*() {
+        yield* sql.unsafe(`SET LOCAL ROLE ${role}`)
+        return yield* sql.unsafe(`SELECT email FROM ${schema}.user_directory`)
+      }))
+    }))
+    expect(readerRows).toEqual([{ email: "reader@example.com" }])
+    expect(await execPostgres(
+      "SELECT policyname, roles FROM pg_policies WHERE schemaname = $1",
+      [schemaName]
+    )).toEqual([{ policyname: "visible_users", roles: [`${schemaName}_reader`] }])
+    expect(await execPostgres("SELECT has_table_privilege($1, $2, 'SELECT') AS granted", [`${schemaName}_reader`, `${schemaName}.user_directory`]))
+      .toEqual([{ granted: true }])
+    expect(await execPostgres("SELECT extname FROM pg_extension WHERE extname = 'hstore'"))
+      .toEqual([{ extname: "hstore" }])
+
+    const reverted = await runCli("migrate", "down", "--config", config, "--steps", "1")
+    expect(reverted.exitCode, reverted.stdout + reverted.stderr).toBe(0)
+    expect(await execPostgres("SELECT to_regnamespace($1)::text AS schema", [schemaName])).toEqual([{ schema: null }])
+    expect(await execPostgres("SELECT rolname FROM pg_roles WHERE rolname = $1", [`${schemaName}_reader`])).toEqual([])
+    expect(await execPostgres("SELECT extname FROM pg_extension WHERE extname = 'hstore'")).toEqual([])
+  } finally {
+    await dropSchema(schemaName).catch(() => undefined)
+    await execPostgres(`DROP ROLE IF EXISTS ${role}; DROP TABLE IF EXISTS "${schemaName}_ledger"`).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })
   }
 }, 30000)
@@ -1708,7 +1794,7 @@ test("postgres cli pull renders collated check constraint expressions with the q
 
     const pulledSchema = await readSchema(workspace)
     expect(pulledSchema).toContain(`users_email_c_check`)
-    expect(pulledSchema).toContain(`StdRoot.Query.neq(StdRoot.Query.collate(t.email, "C"), StdRoot.Query.literal("").pipe(Cast.to(StdRoot.Type.text())))`)
+    expect(pulledSchema).toContain(`StdRoot.Query.neq(StdRoot.Query.collate(StdRoot.Query.column("email", StdRoot.Type.text()), "C"), StdRoot.Query.literal("").pipe(Cast.to(StdRoot.Type.text())))`)
 
     await assertIdempotentPullPush(config)
   } finally {

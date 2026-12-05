@@ -1,11 +1,9 @@
 import { NodePath, NodeServices } from "@effect/platform-node"
-import * as Crypto from "effect/Crypto"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 
 export type PlatformServices =
-  | Crypto.Crypto
   | FileSystem.FileSystem
   | Path.Path
 
