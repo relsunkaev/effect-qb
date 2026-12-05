@@ -8,46 +8,30 @@ All notable changes to this project are documented here.
 
 ### Breaking Changes
 
-- fix(types)!: enforce SQL boolean and dependency metadata
-- fix(check)!: validate table predicates and creation dialects
-- fix(json)!: type merge and concat for each SQL dialect
+- SQL predicate positions now require Boolean expressions with compatible query dependencies.
+- Table checks must be row-local Boolean expressions. Check dialects constrain the table creation plan. With `noImplicitOverride`, table classes that define options use `static override`.
+- Import JSON `merge` and `concat` from `Pg.Jsonb`, `Mysql.Json`, or `Sqlite.Json`. Their inputs and results follow the selected database's semantics.
 
 ### Features
 
-- feat(postgres): add JSON Schema predicates
-- feat(postgres): add column JSON Schema checks
-- feat(postgres): derive JSON Schema checks from column codecs
-- feat(table): infer selectors in table-first pipe steps
-- feat(postgres): add transaction isolation and typed commit failures
-- feat(postgres): add bind-budgeted bulk inserts
-- feat(migrate): import SQL-managed PostgreSQL objects
-- feat(postgres): expose the typed serialization failure
+- Add PostgreSQL JSON Schema predicates and column checks, including checks derived from the stored shape of Effect Schema codecs.
+- Set PostgreSQL transaction isolation and retry on `SerializationFailureError`, including serialization conflicts raised during commit.
+- Insert large PostgreSQL batches in one transaction with `insertMany`, which splits statements to stay within the bind parameter limit.
+- Import versioned PostgreSQL SQL migrations for views, grants, policies, triggers, functions, and extensions.
 
 ### Fixes
 
-- fix(database): preserve JSON Schema checks on pull
-- fix(postgres): preserve JSON Schema checks in migrations
-- fix(types): infer decoded values in table write aliases
-- fix(check): type table constraint callbacks
-- fix(postgres): enforce JSON Schema check dialect in types
-- fix(query): preserve validation and metadata for curried aliases
-- fix(json): preserve path predicate types across pipe calls
-- fix(query): infer grouped window compatibility and nullability
-- fix(deps): support Effect 4.1 and retain Effect 4.0 compatibility
-- fix(postgres): narrow raw SQLSTATE errors to their code
+- Preserve PostgreSQL JSON Schema checks in schema pull and migrations.
+- Improve selector inference through table pipes and preserve decoded write types, JSON predicate metadata, and curried alias validation.
+- Preserve grouped and window expression nullability and constrain raw SQLSTATE errors to the fields available before normalization.
 
-### Docs
+### Compatibility
 
-- docs(transactions): explain retry errors by dialect
+- Both packages now accept Effect `>=4.0.0 <5.0.0`. Packed consumers are checked on Effect 4.0.0, 4.1.5, and 4.2.0.
 
-### Tests
+### Documentation
 
-- test(mysql): use TLS for the integration fixture
-- test(pack): verify Effect 4.2 consumers
-
-### Chores
-
-- chore(beads): close the PostgreSQL compatibility follow-up
+- Document typed concurrency errors and transaction retry boundaries for PostgreSQL, MySQL, and SQLite.
 
 ## 0.24.2 - 2026-11-03
 
