@@ -515,42 +515,37 @@ export const migrationDirFromConfigEffect = (
 export const migrationDirFromConfig = (cwd: string, dir: string): string =>
   runNodePath(migrationDirFromConfigEffect(cwd, dir))
 
-export const loadPostgresMigrationStateEffect = (
-  loaded: LoadedPostgresConfig,
-  databaseUrl: string
-): Effect.Effect<{
+interface PostgresMigrationState {
   readonly files: ReadonlyArray<MigrationFile>
   readonly appliedRows: ReadonlyArray<AppliedMigrationRow>
   readonly appliedNames: ReadonlySet<string>
   readonly pending: ReadonlyArray<MigrationFile>
-}, unknown, PlatformServices> =>
-  Effect.gen(function*() {
-    const migrationsDir = yield* migrationDirFromConfigEffect(loaded.cwd, loaded.config.migrations.dir)
-    const files = yield* readMigrationFilesEffect(migrationsDir)
-    const appliedRows = yield* providePostgresUrl(
-      databaseUrl,
-      withMigrationLock(
-        loaded.config.migrations.table,
-        loadAppliedMigrationRows(loaded.config.migrations.table, files)
-      )
-    )
+}
+
+export const withPostgresMigrationState = <A, E, R>(
+  loaded: LoadedPostgresConfig,
+  databaseUrl: string,
+  use: (state: PostgresMigrationState) => Effect.Effect<A, E, R>
+) => {
+  const table = loaded.config.migrations.table
+  return providePostgresUrl(databaseUrl, withMigrationLock(table, Effect.gen(function*() {
+    const directory = yield* migrationDirFromConfigEffect(loaded.cwd, loaded.config.migrations.dir)
+    const files = yield* readMigrationFilesEffect(directory)
+    const appliedRows = yield* loadAppliedMigrationRows(table, files)
     const appliedNames = new Set(appliedRows.map((row) => row.name))
     const pending = files.filter((file) => !appliedNames.has(file.name))
-    return {
-      files,
-      appliedRows,
-      appliedNames,
-      pending
-    }
-  })
+    return yield* use({ files, appliedRows, appliedNames, pending })
+  })))
+}
+
+export const loadPostgresMigrationStateEffect = (
+  loaded: LoadedPostgresConfig,
+  databaseUrl: string
+): Effect.Effect<PostgresMigrationState, unknown, PlatformServices> =>
+  withPostgresMigrationState(loaded, databaseUrl, Effect.succeed)
 
 export const loadPostgresMigrationState = (
   loaded: LoadedPostgresConfig,
   databaseUrl: string
-): Promise<{
-  readonly files: ReadonlyArray<MigrationFile>
-  readonly appliedRows: ReadonlyArray<AppliedMigrationRow>
-  readonly appliedNames: ReadonlySet<string>
-  readonly pending: ReadonlyArray<MigrationFile>
-}> =>
+): Promise<PostgresMigrationState> =>
   runNodePlatform(loadPostgresMigrationStateEffect(loaded, databaseUrl))

@@ -914,6 +914,62 @@ test("postgres cli records and verifies migration checksums", async () => {
   }
 }, 30000)
 
+test("postgres cli selects each rollback under the migration lock", async () => {
+  const { workspace, schemaName } = await makeWorkspace()
+  let runningRollbacks: Promise<readonly Awaited<ReturnType<typeof runCliUnlocked>>[]> | undefined
+  try {
+    const config = configFile(workspace)
+    const push = await runCli("push", "--config", config)
+    expect(push.exitCode, push.stdout + push.stderr).toBe(0)
+    const directory = join(workspace, "migrations")
+    const ledger = `${schemaName}.effect_qb_migrations`
+    await mkdir(directory, { recursive: true })
+    for (const [index, column] of ["slug", "comment"].entries()) {
+      await Bun.write(join(directory, `000${index + 1}_add_${column}.sql`), `-- effect-db:up
+alter table "${schemaName}".users add column "${column}" text;
+-- effect-db:down
+alter table "${schemaName}".users drop column "${column}";
+`)
+    }
+    const up = await runCli("migrate", "up", "--config", config)
+    expect(up.exitCode, up.stdout + up.stderr).toBe(0)
+
+    const results = await runPostgres(Effect.gen(function*() {
+      const sql = yield* SqlClient.SqlClient
+      const { rollbacks } = yield* sql.withTransaction(Effect.gen(function*() {
+        yield* sql.unsafe("select pg_advisory_xact_lock(hashtext($1), 0)", [ledger])
+        const rollbacks = Promise.all([
+          runCliUnlocked("migrate", "down", "--config", config),
+          runCliUnlocked("migrate", "down", "--config", config)
+        ])
+        runningRollbacks = rollbacks
+        // Queue both commands before releasing the lock so both contend for the same ledger.
+        yield* Effect.gen(function*() {
+          while (true) {
+            const [waiting] = yield* sql.unsafe<{ count: number }>(`
+              select count(*)::int as count from pg_locks
+              where locktype = 'advisory' and classid = hashtext($1)::oid
+                and objid = 0 and objsubid = 2 and not granted
+            `, [ledger])
+            if (waiting?.count === 2) return
+            yield* Effect.sleep("50 millis")
+          }
+        }).pipe(Effect.timeout("15 seconds"))
+        return { rollbacks }
+      }))
+      return yield* Effect.promise(() => rollbacks)
+    }))
+
+    for (const result of results) expect(result.exitCode, result.stdout + result.stderr).toBe(0)
+    expect(await execPostgres(`select name from "${schemaName}".effect_qb_migrations`)).toEqual([])
+    expect(await listColumns(schemaName, "users")).toEqual([{ column_name: "id" }, { column_name: "email" }])
+  } finally {
+    await runningRollbacks?.catch(() => undefined)
+    await dropSchema(schemaName).catch(() => undefined)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
 test("postgres cli serializes concurrent migrate up runners", async () => {
   const { workspace, schemaName } = await makeWorkspace()
   try {
