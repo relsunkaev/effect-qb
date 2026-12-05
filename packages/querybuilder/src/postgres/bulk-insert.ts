@@ -46,6 +46,18 @@ const buildInsert = (table: TargetTable, rows: Rows): PostgresRenderResult => {
 const bulkError = (reason: BulkInsertError["reason"], maxParameters: number, rowIndex?: number, cause?: unknown): BulkInsertError =>
   ({ _tag: "BulkInsertError", reason, maxParameters, rowIndex, cause })
 
+const findInvalidRow = (table: TargetTable, rows: readonly Row[], offset: number): number | undefined => {
+  const index = rows.findIndex((row) => {
+    try {
+      buildInsert(table, [row])
+      return false
+    } catch {
+      return true
+    }
+  })
+  return index === -1 ? undefined : offset + index
+}
+
 const writeBatch = (
   sql: SqlClient.SqlClient,
   table: TargetTable,
@@ -58,7 +70,7 @@ const writeBatch = (
     if (first === undefined) return
     const query = yield* Effect.try({
       try: () => buildInsert(table, [first, ...rest]),
-      catch: (cause) => bulkError("invalid-row", maxParameters, offset, cause)
+      catch: (cause) => bulkError("invalid-row", maxParameters, findInvalidRow(table, rows, offset), cause)
     })
     if (query.params.length <= maxParameters) {
       yield* sql.unsafe(query.sql, [...query.params]).pipe(

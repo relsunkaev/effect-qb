@@ -99,6 +99,10 @@ test("postgres bulk inserts respect the bind budget and preserve writes and roll
     ], { maxParameters: 3 })
     const invalidBudget = yield* Effect.result(Pg.Executor.insertMany(docs, [{ id: 8, data: { amount: 8 } }], { maxParameters: 1 }))
     expect(Result.isFailure(invalidBudget) && invalidBudget.failure).toMatchObject({ reason: "parameter-limit-exceeded", rowIndex: 0 })
+    const invalidRow = yield* Effect.result(Pg.Executor.insertMany(docs, [
+      { id: 6, data: { amount: 60 } }, { id: 7.5, data: { amount: 70 } }
+    ]))
+    expect(Result.isFailure(invalidRow) && invalidRow.failure).toMatchObject({ reason: "invalid-row", rowIndex: 1 })
     const failed = yield* Effect.result(Pg.Executor.insertMany(docs, [
       { id: 5, data: { amount: 50 } }, { id: 1, data: { amount: 60 } }
     ], { maxParameters: 2 }))
