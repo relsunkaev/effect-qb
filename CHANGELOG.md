@@ -4,6 +4,51 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.25.0 - 2026-12-05
+
+### Breaking Changes
+
+- fix(types)!: enforce SQL boolean and dependency metadata
+- fix(check)!: validate table predicates and creation dialects
+- fix(json)!: type merge and concat for each SQL dialect
+
+### Features
+
+- feat(postgres): add JSON Schema predicates
+- feat(postgres): add column JSON Schema checks
+- feat(postgres): derive JSON Schema checks from column codecs
+- feat(table): infer selectors in table-first pipe steps
+- feat(postgres): add transaction isolation and typed commit failures
+- feat(postgres): add bind-budgeted bulk inserts
+- feat(migrate): import SQL-managed PostgreSQL objects
+- feat(postgres): expose the typed serialization failure
+
+### Fixes
+
+- fix(database): preserve JSON Schema checks on pull
+- fix(postgres): preserve JSON Schema checks in migrations
+- fix(types): infer decoded values in table write aliases
+- fix(check): type table constraint callbacks
+- fix(postgres): enforce JSON Schema check dialect in types
+- fix(query): preserve validation and metadata for curried aliases
+- fix(json): preserve path predicate types across pipe calls
+- fix(query): infer grouped window compatibility and nullability
+- fix(deps): support Effect 4.1 and retain Effect 4.0 compatibility
+- fix(postgres): narrow raw SQLSTATE errors to their code
+
+### Docs
+
+- docs(transactions): explain retry errors by dialect
+
+### Tests
+
+- test(mysql): use TLS for the integration fixture
+- test(pack): verify Effect 4.2 consumers
+
+### Chores
+
+- chore(beads): close the PostgreSQL compatibility follow-up
+
 ## 0.24.2 - 2026-11-03
 
 ### Fixes

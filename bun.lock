@@ -24,7 +24,7 @@
     },
     "packages/database": {
       "name": "effect-db",
-      "version": "0.24.2",
+      "version": "0.25.0",
       "bin": {
         "effectdb": "./dist/cli.js",
       },
@@ -42,7 +42,7 @@
     },
     "packages/querybuilder": {
       "name": "effect-qb",
-      "version": "0.24.2",
+      "version": "0.25.0",
       "dependencies": {
         "pgsql-ast-parser": "^12.0.2",
       },
