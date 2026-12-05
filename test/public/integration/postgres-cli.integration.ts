@@ -52,6 +52,18 @@ SELECT 1 / 0;
       .toEqual([{ id: "first" }, { id: "second" }])
     expect(await execPostgres(`select name from "${schemaName}".effect_qb_migrations order by id`))
       .toEqual([{ name: "0001_procedural.sql" }])
+
+    await writeFile(join(directory, "0002_failure.sql"), `
+CREATE TABLE "${schemaName}".must_rollback (id integer);
+COMMIT;
+SELECT 1 / 0;
+`)
+    const rejectedBoundary = await runCli("migrate", "up", "--config", config)
+    expect(rejectedBoundary.exitCode).not.toBe(0)
+    expect(await execPostgres(`select to_regclass($1) as relation`, [`${schemaName}.must_rollback`]))
+      .toEqual([{ relation: null }])
+    expect(rejectedBoundary.stderr).toContain("manage transaction boundaries")
+
     await rm(join(directory, "0002_failure.sql"))
     const down = await runCli("migrate", "down", "--config", config, "--steps", "1")
     expect(down.exitCode, down.stdout + down.stderr).toBe(0)
@@ -59,6 +71,24 @@ SELECT 1 / 0;
     expect(await execPostgres(`select name from "${schemaName}".effect_qb_migrations`)).toEqual([])
     expect(await execPostgres(`select to_regprocedure($1)::text as function`, [`${schemaName}.label()`]))
       .toEqual([{ function: null }])
+    await rm(join(directory, "0001_procedural.sql"))
+
+    await writeFile(join(directory, "0002_unsafe_down.sql"), `-- effect-db:up
+CREATE TABLE "${schemaName}".must_remain (id integer);
+-- effect-db:down
+DROP TABLE "${schemaName}".must_remain;
+COMMIT;
+SELECT 1 / 0;
+`)
+    const upWithInvalidDown = await runCli("migrate", "up", "--config", config)
+    expect(upWithInvalidDown.exitCode, upWithInvalidDown.stdout + upWithInvalidDown.stderr).toBe(0)
+    const blockedDown = await runCli("migrate", "down", "--config", config)
+    expect(blockedDown.exitCode).not.toBe(0)
+    expect(blockedDown.stderr).toContain("manage transaction boundaries")
+    expect(await execPostgres("select to_regclass($1) is not null as present", [`${schemaName}.must_remain`]))
+      .toEqual([{ present: true }])
+    expect(await execPostgres(`select name from "${schemaName}".effect_qb_migrations`))
+      .toEqual([{ name: "0002_unsafe_down.sql" }])
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })

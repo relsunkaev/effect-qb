@@ -22,7 +22,7 @@ export const postgresStatements = async (script: string, options: { readonly rej
 /** Executes inside the caller's existing transaction; never splits SQL itself. */
 export const executePostgresScript = (script: string): Effect.Effect<void, unknown, SqlClient.SqlClient> =>
   Effect.gen(function*() {
-    const statements = yield* Effect.tryPromise(() => postgresStatements(script))
+    const statements = yield* Effect.tryPromise(() => postgresStatements(script, { rejectTransactionControl: true }))
     const sql = yield* SqlClient.SqlClient
     yield* Effect.forEach(statements, (statement) => sql.unsafe(statement), { discard: true })
   })
