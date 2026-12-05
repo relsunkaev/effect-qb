@@ -25,6 +25,14 @@ if (Postgres.Errors.hasSqlState(normalized, "23505")) {
   void constraint
 }
 
+declare const rawError: unknown
+if (Postgres.Errors.hasSqlState(rawError, "40001")) {
+  const code: "40001" = rawError.code
+  // @ts-expect-error the driver error must be normalized before accessing its tag
+  void rawError._tag
+  void code
+}
+
 const users = Std.Table.make("users", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey)
 })

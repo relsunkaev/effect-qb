@@ -392,5 +392,8 @@ describe("postgres errors", () => {
     }
     expect(error._tag).toBe("@postgres/integrity-constraint-violation/unique-violation")
     expect(error.constraintName).toBe("users_email_key")
+    expect(Postgres.Errors.hasSqlState({ code: "40001" }, "40001")).toBe(true)
+    expect(Postgres.Errors.hasSqlState("40001", "40001")).toBe(false)
+    expect(Postgres.Errors.hasSqlState(null, "40001")).toBe(false)
   })
 })

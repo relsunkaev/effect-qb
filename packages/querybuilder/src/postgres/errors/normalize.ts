@@ -182,9 +182,15 @@ export const normalizePostgresDriverError = (
   } as UnknownPostgresDriverError
 }
 
-/** Type guard for a specific SQLSTATE code. */
-export const hasSqlState = <Code extends PostgresSqlStateCode>(
+/** Type guard for a specific SQLSTATE code. Raw errors narrow to their code. */
+export function hasSqlState<Code extends PostgresSqlStateCode>(
+  error: PostgresDriverError,
+  code: Code
+): error is KnownPostgresErrorByCode<Code>
+export function hasSqlState<Code extends PostgresSqlStateCode>(
   error: unknown,
   code: Code
-): error is KnownPostgresErrorByCode<Code> =>
-  isRecord(error) && error.code === code
+): error is { readonly code: Code }
+export function hasSqlState(error: unknown, code: PostgresSqlStateCode): boolean {
+  return isRecord(error) && error.code === code
+}
