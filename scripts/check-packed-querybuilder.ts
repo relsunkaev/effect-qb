@@ -431,7 +431,7 @@ const workspace = await Bun.file(join(cwd, "package.json")).json() as { devDepen
 const packedTarball = await querybuilderTarballPath()
 const packedDatabaseTarball = await databaseTarballPath()
 try {
-  for (const version of new Set([workspace.devDependencies.effect!, "4.0.0"])) {
+  for (const version of new Set([workspace.devDependencies.effect!, "4.0.0", "4.2.0"])) {
     await verifyConsumer(version, packedTarball, packedDatabaseTarball)
   }
 } finally {
