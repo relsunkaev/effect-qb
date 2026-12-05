@@ -271,10 +271,10 @@ type MembershipPatch = Table.UpdateOf<typeof memberships>
 
 ```
 
-`PrimaryKey.make` and `Unique.make` group columns into a composite constraint.
-`Column.unique` enforces uniqueness for one column. `ForeignKey.make` supports
-references across multiple columns. Give a `Check.make` callback its own pipe
-step for inference, or annotate it with `typeof table` when declared separately.
+`PrimaryKey.make`, `Unique.make`, and `ForeignKey.make` support composite keys.
+In mixed, standalone, or long pipes, pass the table first to infer each selector,
+as in `table => PrimaryKey.make(table, row => row.id)`. The table-first form
+also works for `Index.make` and `Check.make`.
 
 These examples use the portable root API. Postgres also offers
 `Pg.Column.foreignKey(...)` for inline reference options and `Pg.Column.index(...)`

@@ -88,9 +88,8 @@ type ColumnSelectionNames<Selection> =
 export type TableColumnSelection<Table extends SchemaTableDefinition> =
   TableColumn<Table> | readonly [TableColumn<Table>, ...TableColumn<Table>[]]
 export type TableColumn<Table extends SchemaTableDefinition> =
-  SchemaTableDefinition extends Table ? AnyBoundColumn : Table extends TableDefinition<infer Name, infer Fields, any, "schema", any>
-    ? BoundColumns<Name, Fields>[Extract<keyof Fields, string>]
-    : never
+  SchemaTableDefinition extends Table ? AnyBoundColumn
+    : Table["columns"][Extract<keyof Table[typeof TypeId]["fields"], string>]
 export type AnyColumnSelection = AnyBoundColumn | readonly [AnyBoundColumn, ...AnyBoundColumn[]]
 export type SelectedColumns<Selection extends AnyColumnSelection> = ColumnSelectionNames<Selection>
 type MatchingSelectionArityInput<
@@ -1411,37 +1410,55 @@ const referenceFromSelection = <Selection extends AnyColumnSelection>(selection:
   }
 }
 
+type SelectionSpec<Kind extends "primaryKey" | "unique" | "index", Selection extends AnyColumnSelection> = {
+  readonly kind: Kind
+  readonly columns: SelectedColumns<Selection>
+}
+
+type SelectionInput = AnyColumnSelection | ((table: SchemaTableDefinition) => AnyColumnSelection)
+
+const resolveSelection = (table: SchemaTableDefinition, selection: SelectionInput): AnyColumnSelection =>
+  typeof selection === "function" ? selection(table) : selection
+
+const selectionOption = (
+  kind: "primaryKey" | "unique" | "index",
+  columns: SelectionInput
+) => makeResolvedOption({
+  kind,
+  columns: [] as unknown as ColumnList
+}, (table) => ({
+  kind,
+  columns: selectedColumnList(resolveSelection(table, columns))
+}))
+
 /** Declares a table-level primary key. */
 export function primaryKey<
   Table extends SchemaTableDefinition,
   Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<{
-  readonly kind: "primaryKey"
-  readonly columns: SelectedColumns<Selection>
-}, Table>
+): TableOption<SelectionSpec<"primaryKey", Selection>, Table>
 export function primaryKey<
   Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
-): TableOption<{
-  readonly kind: "primaryKey"
-  readonly columns: SelectedColumns<Selection>
-}>
+): TableOption<SelectionSpec<"primaryKey", Selection>>
+export function primaryKey<
+  Table extends SchemaTableDefinition,
+  const Selection extends TableColumnSelection<NoInfer<Table>>
+>(
+  table: Table,
+  columns: Selection | ((table: NoInfer<Table>) => Selection),
+  ...validation: OptionValidationArgs<NoInfer<Table>, SelectionSpec<"primaryKey", Selection>>
+): ApplyOption<Table, SelectionSpec<"primaryKey", Selection>>
 export function primaryKey(
-  columns: (table: any) => AnyColumnSelection
-): TableOption<{
-  readonly kind: "primaryKey"
-  readonly columns: readonly [string, ...string[]]
-}> {
-  return makeResolvedOption({
-    kind: "primaryKey",
-    columns: [] as unknown as readonly [string, ...string[]]
-  }, (table) => ({
-    kind: "primaryKey",
-    columns: selectedColumnList(columns(table))
-  }))
+  tableOrColumns: SchemaTableDefinition | ((table: SchemaTableDefinition) => AnyColumnSelection),
+  columns?: SelectionInput,
+  ..._validation: readonly unknown[]
+): unknown {
+  return typeof tableOrColumns === "function"
+    ? selectionOption("primaryKey", tableOrColumns)
+    : selectionOption("primaryKey", columns!)(tableOrColumns)
 }
 
 /** Declares a table-level unique constraint. */
@@ -1450,31 +1467,28 @@ export function unique<
   Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<{
-  readonly kind: "unique"
-  readonly columns: SelectedColumns<Selection>
-}, Table>
+): TableOption<SelectionSpec<"unique", Selection>, Table>
 export function unique<
   Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
-): TableOption<{
-  readonly kind: "unique"
-  readonly columns: SelectedColumns<Selection>
-}>
+): TableOption<SelectionSpec<"unique", Selection>>
+export function unique<
+  Table extends SchemaTableDefinition,
+  const Selection extends TableColumnSelection<NoInfer<Table>>
+>(
+  table: Table,
+  columns: Selection | ((table: NoInfer<Table>) => Selection),
+  ...validation: OptionValidationArgs<NoInfer<Table>, SelectionSpec<"unique", Selection>>
+): ApplyOption<Table, SelectionSpec<"unique", Selection>>
 export function unique(
-  columns: (table: any) => AnyColumnSelection
-): TableOption<{
-  readonly kind: "unique"
-  readonly columns: readonly [string, ...string[]]
-}> {
-  return makeResolvedOption({
-    kind: "unique",
-    columns: [] as unknown as readonly [string, ...string[]]
-  }, (table) => ({
-    kind: "unique",
-    columns: selectedColumnList(columns(table))
-  }))
+  tableOrColumns: SchemaTableDefinition | ((table: SchemaTableDefinition) => AnyColumnSelection),
+  columns?: SelectionInput,
+  ..._validation: readonly unknown[]
+): unknown {
+  return typeof tableOrColumns === "function"
+    ? selectionOption("unique", tableOrColumns)
+    : selectionOption("unique", columns!)(tableOrColumns)
 }
 
 /** Declares a table-level index. */
@@ -1483,31 +1497,39 @@ export function index<
   Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<{
-  readonly kind: "index"
-  readonly columns: SelectedColumns<Selection>
-}, Table>
+): TableOption<SelectionSpec<"index", Selection>, Table>
 export function index<
   Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
-): TableOption<{
-  readonly kind: "index"
-  readonly columns: SelectedColumns<Selection>
-}>
+): TableOption<SelectionSpec<"index", Selection>>
+export function index<
+  Table extends SchemaTableDefinition,
+  const Selection extends TableColumnSelection<NoInfer<Table>>
+>(
+  table: Table,
+  columns: Selection | ((table: NoInfer<Table>) => Selection),
+  ...validation: OptionValidationArgs<NoInfer<Table>, SelectionSpec<"index", Selection>>
+): ApplyOption<Table, SelectionSpec<"index", Selection>>
 export function index(
-  columns: (table: any) => AnyColumnSelection
-): TableOption<{
-  readonly kind: "index"
-  readonly columns: readonly [string, ...string[]]
-}> {
-  return makeResolvedOption({
-    kind: "index",
-    columns: [] as unknown as readonly [string, ...string[]]
-  }, (table) => ({
-    kind: "index",
-    columns: selectedColumnList(columns(table))
-  }))
+  tableOrColumns: SchemaTableDefinition | ((table: SchemaTableDefinition) => AnyColumnSelection),
+  columns?: SelectionInput,
+  ..._validation: readonly unknown[]
+): unknown {
+  return typeof tableOrColumns === "function"
+    ? selectionOption("index", tableOrColumns)
+    : selectionOption("index", columns!)(tableOrColumns)
+}
+
+type ForeignKeySelectionSpec<LocalSelection extends AnyColumnSelection, TargetSelection extends AnyColumnSelection> = {
+  readonly kind: "foreignKey"
+  readonly columns: SelectedColumns<LocalSelection>
+  readonly references: () => {
+    readonly tableName: string
+    readonly schemaName?: string
+    readonly casing?: Casing.Options
+    readonly columns: SelectedColumns<TargetSelection>
+  }
 }
 
 /** Declares a table-level foreign key. */
@@ -1518,54 +1540,43 @@ export function foreignKey<
 >(
   columns: ConcreteSelector<Table, LocalSelection>,
   target: () => TargetSelection & MatchingSelectionArityInput<LocalSelection, TargetSelection>
-): TableOption<{
-  readonly kind: "foreignKey"
-  readonly columns: SelectedColumns<LocalSelection>
-  readonly references: () => {
-    readonly tableName: string
-    readonly schemaName?: string
-    readonly casing?: Casing.Options
-    readonly columns: SelectedColumns<TargetSelection>
-  }
-}, Table>
+): TableOption<ForeignKeySelectionSpec<LocalSelection, TargetSelection>, Table>
 export function foreignKey<
   LocalSelection extends AnyColumnSelection,
   TargetSelection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => LocalSelection,
   target: () => TargetSelection
-): TableOption<{
-  readonly kind: "foreignKey"
-  readonly columns: SelectedColumns<LocalSelection>
-  readonly references: () => {
-    readonly tableName: string
-    readonly schemaName?: string
-    readonly casing?: Casing.Options
-    readonly columns: SelectedColumns<TargetSelection>
-  }
-}>
+): TableOption<ForeignKeySelectionSpec<LocalSelection, TargetSelection>>
+export function foreignKey<
+  Table extends SchemaTableDefinition,
+  const LocalSelection extends TableColumnSelection<NoInfer<Table>>,
+  const TargetSelection extends AnyColumnSelection
+>(
+  table: Table,
+  columns: LocalSelection | ((table: NoInfer<Table>) => LocalSelection),
+  target: () => TargetSelection,
+  ...validation: NoInfer<MatchingSelectionArityInput<LocalSelection, TargetSelection> extends never ? [never] : []>
+): ApplyOption<Table, ForeignKeySelectionSpec<LocalSelection, TargetSelection>>
 export function foreignKey(
-  columns: (table: any) => AnyColumnSelection,
-  target: () => AnyColumnSelection
-): TableOption<{
-  readonly kind: "foreignKey"
-  readonly columns: readonly [string, ...string[]]
-  readonly references: () => {
-    readonly tableName: string
-    readonly schemaName?: string
-    readonly casing?: Casing.Options
-    readonly columns: readonly [string, ...string[]]
-  }
-}> {
-  return makeResolvedOption({
+  tableOrColumns: SchemaTableDefinition | ((table: SchemaTableDefinition) => AnyColumnSelection),
+  columnsOrTarget: SelectionInput | (() => AnyColumnSelection),
+  target?: () => AnyColumnSelection,
+  ..._validation: readonly unknown[]
+): unknown {
+  const table = typeof tableOrColumns === "function" ? undefined : tableOrColumns
+  const columns = typeof tableOrColumns === "function" ? tableOrColumns : columnsOrTarget
+  const reference = target ?? (columnsOrTarget as () => AnyColumnSelection)
+  const option = makeResolvedOption({
     kind: "foreignKey",
-    columns: [] as unknown as readonly [string, ...string[]],
-    references: () => referenceFromSelection(target())
+    columns: [] as unknown as ColumnList,
+    references: () => referenceFromSelection(reference())
   }, (table) => ({
     kind: "foreignKey",
-    columns: selectedColumnList(columns(table)),
-    references: () => referenceFromSelection(target())
+    columns: selectedColumnList(resolveSelection(table, columns)),
+    references: () => referenceFromSelection(reference())
   }))
+  return table === undefined ? option : option(table)
 }
 
 /** Declares a check constraint expression. */
@@ -1583,19 +1594,38 @@ export function check<
   predicate: (table: SchemaTableDefinition extends Table ? unknown : Table) => Predicate & CheckSubqueryGuard<Predicate>
 ): TableOption<CheckSpec<Name, Predicate>, Table> &
   ((table: Table & CheckTarget<CheckSpec<Name, Predicate>>, ...validation: OptionValidationArgs<Table, CheckSpec<Name, Predicate>>) => ApplyOption<Table, CheckSpec<Name, Predicate>>)
+export function check<
+  Table extends SchemaTableDefinition,
+  const Name extends string,
+  Predicate extends CheckExpression
+>(
+  table: Table,
+  name: NonEmptyStringInput<Name>,
+  predicate: (table: NoInfer<Table>) => Predicate & CheckSubqueryGuard<Predicate>,
+  ...validation: OptionValidationArgs<NoInfer<Table>, CheckSpec<Name, Predicate>>
+): ApplyOption<Table, CheckSpec<Name, Predicate>>
 export function check(
-  name: string,
-  predicate: DdlExpressionLike | ((table: never) => DdlExpressionLike)
+  tableOrName: SchemaTableDefinition | string,
+  nameOrPredicate: string | DdlExpressionLike | ((table: never) => DdlExpressionLike),
+  predicate?: (table: SchemaTableDefinition) => DdlExpressionLike,
+  ..._validation: readonly unknown[]
 ): unknown {
+  if (typeof tableOrName !== "string") {
+    return appendOption(tableOrName, {
+      kind: "check",
+      name: nameOrPredicate as string,
+      predicate: predicate!(tableOrName)
+    })
+  }
   const spec = {
     kind: "check",
-    name,
-    predicate: predicate as DdlExpressionLike
+    name: tableOrName,
+    predicate: nameOrPredicate as DdlExpressionLike
   } as const
-  return typeof predicate === "function"
+  return typeof nameOrPredicate === "function"
     ? makeResolvedOption(spec, (table) => ({
         ...spec,
-        predicate: (predicate as (table: SchemaTableDefinition) => DdlExpressionLike)(table)
+        predicate: (nameOrPredicate as (table: SchemaTableDefinition) => DdlExpressionLike)(table)
       }))
     : makeOption(spec)
 }
