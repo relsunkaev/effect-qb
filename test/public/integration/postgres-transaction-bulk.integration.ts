@@ -25,7 +25,7 @@ test("postgres sets isolation on the ambient connection and rejects changes at a
   })
 })
 
-test("postgres exposes a serializable COMMIT conflict as a typed 40001 failure", async () => {
+test("postgres exposes a COMMIT conflict as a SerializationFailureError", async () => {
   await runPostgres(Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     yield* sql.unsafe("create table qb_serializable_commit (id int primary key, active boolean not null)")
@@ -58,7 +58,7 @@ test("postgres exposes a serializable COMMIT conflict as a typed 40001 failure",
     const [committed, aborted] = yield* Effect.all([first, second], { concurrency: "unbounded" })
     expect(Result.isSuccess(committed)).toBe(true)
     expect(secondBodyCompleted).toBe(true)
-    expect(Result.isFailure(aborted) && Pg.Errors.hasSqlState(aborted.failure, "40001")).toBe(true)
+    expect(Result.isFailure(aborted) && aborted.failure).toBeInstanceOf(Pg.Errors.SerializationFailureError)
     const rows = yield* sql.unsafe("select id, active from qb_serializable_commit order by id")
     expect(rows).toEqual([{ id: 1, active: false }, { id: 2, active: true }])
   }).pipe(Effect.ensuring(Effect.gen(function*() {
@@ -67,7 +67,7 @@ test("postgres exposes a serializable COMMIT conflict as a typed 40001 failure",
   }))))
 })
 
-test("postgres retries the entire transaction after a typed 40001", async () => {
+test("postgres retries the entire transaction after a SerializationFailureError", async () => {
   let attempts = 0
   const result = await runPostgres(Effect.gen(function*() {
     const executor = Pg.Executor.make()
@@ -77,7 +77,7 @@ test("postgres retries the entire transaction after a typed 40001", async () => 
       yield* sql.unsafe("do $$ begin raise exception using errcode = '40001', message = 'retry test'; end $$")
     }
     return yield* executor.execute(Query.select({ value: Query.literal("retried") }))
-  }).pipe(serializable, Effect.retry({ times: 1, while: (error) => Pg.Errors.hasSqlState(error, "40001") })))
+  }).pipe(serializable, Effect.retry({ times: 1, while: (error) => error instanceof Pg.Errors.SerializationFailureError })))
   expect(result).toEqual([{ value: "retried" }])
   expect(attempts).toBe(2)
 })

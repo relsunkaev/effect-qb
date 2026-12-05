@@ -376,7 +376,7 @@ const result = await Effect.runPromise(Effect.gen(function*() {
   Effect.result,
   Effect.provide(PgClient.layer({ url: Redacted.make(${JSON.stringify(postgresUrl)}) }))
 ))
-if (!bodySucceeded || !Result.isFailure(result) || !Errors.hasSqlState(result.failure, "40001")) {
+if (!bodySucceeded || !Result.isFailure(result) || !(result.failure instanceof Errors.SerializationFailureError)) {
   throw new Error("packed transaction did not surface a typed COMMIT serialization failure")
 }
 `)

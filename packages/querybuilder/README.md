@@ -67,10 +67,21 @@ by their normalized error contract. No runtime-only entrypoint is needed.
 
 ## PostgreSQL transactions and bulk inserts
 
-Use `effect.pipe(Pg.Executor.withTransaction({ isolationLevel: "serializable" }))`
-to set isolation for the outer transaction. Retry the whole transaction with
-`Effect.retry({ times: 3, while: error => Pg.Errors.hasSqlState(error, "40001") })`.
-The typed SQLSTATE includes serialization failures raised during `COMMIT`.
+Set isolation on the outer transaction and retry it on a
+`Pg.Errors.SerializationFailureError`, including failures during `COMMIT`.
+
+```ts
+import * as Effect from "effect/Effect"
+import * as Pg from "effect-qb/postgres"
+
+work.pipe(
+  Pg.Executor.withTransaction({ isolationLevel: "serializable" }),
+  Effect.retry({
+    times: 3,
+    while: (error) => error instanceof Pg.Errors.SerializationFailureError
+  })
+)
+```
 
 Use `Pg.Executor.insertMany(table, rows)` to split typed rows into statements
 under PostgreSQL's bind parameter limit. Batches execute in order inside one

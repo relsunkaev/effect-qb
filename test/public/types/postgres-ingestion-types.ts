@@ -10,7 +10,11 @@ const events = Table.make("ingest_events", {
 
 const write = Pg.Executor.insertMany(events, [{ id: 1, payload: { count: 42 } }])
 const transaction = write.pipe(Pg.Executor.withTransaction({ isolationLevel: "serializable" }))
-transaction.pipe(Effect.retry({ times: 2, while: (error) => Pg.Errors.hasSqlState(error, "40001") }))
+transaction.pipe(Effect.retry({ times: 2, while: (error) => error instanceof Pg.Errors.SerializationFailureError }))
+transaction.pipe(Effect.catchTag("@postgres/transaction-rollback/serialization-failure", (error) => {
+  const serializationFailure: Pg.Errors.SerializationFailureError = error
+  return Effect.succeed(serializationFailure.condition)
+}))
 Pg.Executor.withTransaction(write, { isolationLevel: "repeatable read" })
 
 // @ts-expect-error bulk rows use the table's decoded insert shape
