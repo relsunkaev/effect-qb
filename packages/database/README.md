@@ -97,8 +97,18 @@ compatibility.
 - If the database schema drifted outside of migrations, reconcile the drift first, then regenerate or repair migration state.
 - After a bad deployment, restore the database, then bring the migration history back in sync before resuming normal deploys.
 
-### Unsupported Postgres Features
+### SQL-managed PostgreSQL Objects
 
-- `effectdb` does not own views, triggers, stored procedures, functions, policies, grants, extensions, or other database-local objects.
-- Keep those objects in separate migrations or manage them outside the `effectdb` pull/push loop.
-- If you rely on server-side behavior that is not represented as table or enum declarations, do not expect `pull` to round-trip it.
+Put views, roles and grants, row-level security policies, triggers, functions,
+and extensions in versioned SQL migrations. Import the scripts with:
+
+```sh
+effectdb migrate new --name ledger_security --up-file ledger.up.sql --down-file ledger.down.sql
+effectdb migrate up
+```
+
+The command validates PostgreSQL syntax and creates the next numbered migration
+without connecting to the database. Use `effectdb migrate down --steps 1` if you
+provided a down script. The migration runner commits the SQL and its ledger
+entry in the same transaction. Use migration files for these objects because
+`pull`, `push`, and `migrate generate` diff canonical schema declarations.

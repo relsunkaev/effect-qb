@@ -2,10 +2,13 @@ import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
 
 /** PostgreSQL owns statement boundaries, including quoted and procedural bodies. */
-export const postgresStatements = async (script: string): Promise<readonly string[]> => {
+export const postgresStatements = async (script: string, options: { readonly rejectTransactionControl?: boolean } = {}): Promise<readonly string[]> => {
   if (script.includes("\0")) throw new Error("PostgreSQL scripts cannot contain NUL")
   const { parse } = await import("libpg-query")
   const parsed = await parse(script)
+  if (options.rejectTransactionControl && parsed.stmts?.some(({ stmt }) => stmt && "TransactionStmt" in stmt)) {
+    throw new Error("Migration scripts must let effect-db manage transaction boundaries")
+  }
   const bytes = new TextEncoder().encode(script)
   const decoder = new TextDecoder()
   return (parsed.stmts ?? []).map((statement) => {
