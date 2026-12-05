@@ -1,5 +1,4 @@
-import * as Crypto from "effect/Crypto"
-import * as Hex from "effect/encoding/Hex"
+import { createHash } from "node:crypto"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as SqlSchema from "effect/sql/SqlSchema"
 import * as Effect from "effect/Effect"
@@ -100,14 +99,8 @@ const migrationTableSql = (tableName: string): string =>
 const normalizeMigrationContents = (contents: string): string =>
   contents.replaceAll("\r\n", "\n")
 
-const migrationChecksumOfEffect = (
-  contents: string
-): Effect.Effect<string, unknown, Crypto.Crypto> =>
-  Effect.flatMap(Crypto.Crypto, (crypto) =>
-    Effect.map(
-      crypto.digest("SHA-256", new TextEncoder().encode(normalizeMigrationContents(contents))),
-      (digest) => `${MIGRATION_CHECKSUM_PREFIX}:${Hex.encode(digest)}`
-    ))
+const migrationChecksum = (contents: string): string =>
+  `${MIGRATION_CHECKSUM_PREFIX}:${createHash("sha256").update(normalizeMigrationContents(contents), "utf8").digest("hex")}`
 
 export interface MigrationFile {
   readonly name: string
@@ -248,7 +241,7 @@ export const applyStatements = (
 export const readPendingMigrationFilesEffect = (
   migrationsDir: string,
   appliedNames: ReadonlySet<string>
-): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, Crypto.Crypto | FileSystem.FileSystem | Path.Path> =>
+): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const paths = yield* Path.Path
@@ -271,7 +264,7 @@ export const readPendingMigrationFilesEffect = (
         path: filePath,
         sql: parsed.sql,
         downSql: parsed.downSql,
-        checksum: yield* migrationChecksumOfEffect(contents)
+        checksum: migrationChecksum(contents)
       })
     }
     return pending
@@ -285,7 +278,7 @@ export const readPendingMigrationFiles = (
 
 export const readMigrationFilesEffect = (
   migrationsDir: string
-): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, Crypto.Crypto | FileSystem.FileSystem | Path.Path> =>
+): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, FileSystem.FileSystem | Path.Path> =>
   readPendingMigrationFilesEffect(migrationsDir, new Set())
 
 export const readMigrationFiles = (

@@ -8,8 +8,8 @@
 bun add effect-db effect
 ```
 
-Requires stable Effect `>=4.0.0 <4.1.0`; Effect 4.1 moved `effect/Crypto`, which `effect-db` still imports. Install from the default npm channel;
-the old beta and RC artifacts are superseded.
+Requires stable Effect `>=4.0.0 <5.0.0`. Match `@effect/platform-node`,
+`@effect/platform-node-shared`, and `@effect/sql-pg` to your Effect version.
 
 PostgreSQL migration scripts use `libpg-query` to find statement boundaries,
 including quoted semicolons and procedural bodies. It is an internal runtime

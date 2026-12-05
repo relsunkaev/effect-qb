@@ -3,7 +3,6 @@ import { join } from "node:path"
 
 import * as SqlClient from "effect/sql/SqlClient"
 import { describe, expect, test } from "bun:test"
-import * as Crypto from "effect/Crypto"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
@@ -23,11 +22,7 @@ describe("postgres migrations", () => {
           readDirectory: () => Effect.succeed(["0001_init.sql"]),
           readFileString: () => Effect.succeed("create table users (id integer);\n")
         })),
-        Effect.provide(Path.layer),
-        Effect.provideService(Crypto.Crypto, Crypto.make({
-          randomBytes: (size) => new Uint8Array(size),
-          digest: () => Effect.succeed(Uint8Array.from([1, 2, 255]))
-        }))
+        Effect.provide(Path.layer)
       )
     )
 
@@ -35,7 +30,7 @@ describe("postgres migrations", () => {
       name: "0001_init.sql",
       path: "/migrations/0001_init.sql",
       sql: "create table users (id integer);",
-      checksum: "sha256:0102ff"
+      checksum: "sha256:968a887aca174ac5ff7677ad6717511dff395f1c528856c0c34d6e0cb08e4a9a"
     }])
   })
 

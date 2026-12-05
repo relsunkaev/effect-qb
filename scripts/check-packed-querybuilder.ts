@@ -66,17 +66,7 @@ const run = async (
   }
 }
 
-const main = async () => {
-  const querybuilderPackage = JSON.parse(await Bun.file(join(querybuilderPackageDir, "package.json")).text()) as {
-    readonly peerDependencies?: { readonly effect?: string }
-  }
-  const effectVersion = querybuilderPackage.peerDependencies?.effect
-  if (effectVersion === undefined) {
-    throw new Error("effect-qb must declare an effect peer dependency")
-  }
-
-  const packedTarball = await querybuilderTarballPath()
-  const packedDatabaseTarball = await databaseTarballPath()
+const verifyConsumer = async (effectVersion: string, packedTarball: string, packedDatabaseTarball: string) => {
   const consumerDir = await mkdtemp(join(tmpdir(), "effect-qb-pack-smoke-"))
   const nodeOnlyBinDir = await mkdtemp(join(tmpdir(), "effect-db-node-bin-"))
 
@@ -88,6 +78,9 @@ const main = async () => {
       dependencies: {
         "effect": effectVersion,
         "@effect/sql-sqlite-node": effectVersion,
+        "@effect/sql-pg": effectVersion,
+        "@effect/platform-node": effectVersion,
+        "@effect/platform-node-shared": effectVersion,
         "effect-db": `file:${packedDatabaseTarball}`,
         "effect-qb": `file:${packedTarball}`
       },
@@ -269,6 +262,7 @@ const main = async () => {
     // Bun warns on incompatible peers without failing the install.
     await run(["bunx", "npm", "ls", "effect", "--all"], consumerDir)
     await Bun.write(join(consumerDir, "node-sqlite.ts"), await Bun.file(join(cwd, "scripts", "fixtures", "node-sqlite.ts")).text())
+    console.log(`Checking packed consumers on Effect ${effectVersion}`)
     console.log(await verifyRuntimeBundles(join(consumerDir, "node_modules", "effect-qb")))
     await run([join(cwd, "node_modules", ".bin", "tsgo"), "-p", "tsconfig.json"], consumerDir)
 
@@ -402,10 +396,17 @@ export { users }
   } finally {
     await rm(consumerDir, { recursive: true, force: true })
     await rm(nodeOnlyBinDir, { recursive: true, force: true })
-    await rm(packedTarball, { force: true })
-    await rm(packedDatabaseTarball, { force: true })
-    await rm(dirname(packedDatabaseTarball), { recursive: true, force: true })
   }
 }
 
-await main()
+const workspace = await Bun.file(join(cwd, "package.json")).json() as { devDependencies: Record<string, string> }
+const packedTarball = await querybuilderTarballPath()
+const packedDatabaseTarball = await databaseTarballPath()
+try {
+  for (const version of new Set([workspace.devDependencies.effect!, "4.0.0"])) {
+    await verifyConsumer(version, packedTarball, packedDatabaseTarball)
+  }
+} finally {
+  await rm(packedTarball, { force: true })
+  await rm(dirname(packedDatabaseTarball), { recursive: true, force: true })
+}
