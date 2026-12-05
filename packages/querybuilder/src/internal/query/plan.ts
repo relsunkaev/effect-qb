@@ -232,7 +232,7 @@ export const mergeAggregationManyRuntime = (
   )
 
 /** Merges expression nullability for null-propagating scalar operators. */
-const mergeNullabilityRuntime = (
+export const mergeNullabilityRuntime = (
   left: Expression.Nullability,
   right: Expression.Nullability = "never"
 ): Expression.Nullability =>

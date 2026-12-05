@@ -297,7 +297,7 @@ describe("sqlite behavior", () => {
 
   test("renders sqlite JSON merge operands as JSON instead of raw driver objects", () => {
     const rendered = render(StdRoot.Query.select({
-      merged: StdRoot.Json.merge(
+      merged: Sqlite.Json.merge(
         { nested: { left: true } },
         { tags: ["sqlite"] }
       )

@@ -17,6 +17,7 @@ import type * as Renderer from "./renderer.js"
 import * as Plan from "./row-set.js"
 import { columnPredicateKey } from "./predicate/runtime.js"
 import { isJsonValue } from "./runtime/normalize.js"
+import { jsonMergeOperandNullability } from "./json/merge.js"
 
 /** Flat database row keyed by rendered projection aliases. */
 export type FlatRow = Readonly<Record<string, unknown>>
@@ -227,6 +228,16 @@ const effectiveRuntimeNullability = (
 ): Expression.Nullability => {
   const nullability = expression[Expression.TypeId].nullability
   const ast = (expression as AstBackedExpression)[ExpressionAst.TypeId]
+  if (ast.kind === "jsonMerge" || ast.kind === "jsonConcat") {
+    const dialect = expression[Expression.TypeId].dialect
+    if ((dialect === "postgres" || dialect === "mysql" || dialect === "sqlite") &&
+      ast.left !== undefined && ast.right !== undefined) {
+      const operandNullability = (value: Expression.Any) => jsonMergeOperandNullability(
+        dialect, value, (input) => effectiveRuntimeNullability(input, scope)
+      )
+      return Query.mergeNullabilityRuntime(operandNullability(ast.left), operandNullability(ast.right))
+    }
+  }
   if (nullability === "always") {
     return "always"
   }

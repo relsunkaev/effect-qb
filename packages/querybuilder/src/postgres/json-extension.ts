@@ -7,3 +7,5 @@ export const stripNulls = json.stripNulls
 
 /** Evaluates a Postgres SQL/JSON path predicate with the @@ operator. */
 export const pathMatch = json.pathMatch
+
+export { concat, merge } from "./jsonb.js"

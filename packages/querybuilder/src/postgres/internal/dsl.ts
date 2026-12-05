@@ -28,8 +28,8 @@ import type { JsonNode } from "../../internal/json/ast.js"
 import type { JsonPathUsageError } from "../../internal/json/errors.js"
 import { withJsonPathAccess } from "../../internal/json/path-access.js"
 import * as JsonPath from "../../internal/json/path.js"
+import { makeJsonMerge } from "../../internal/json/merge.js"
 import type {
-  JsonConcatResult,
   JsonDeleteAtPath,
   JsonInsertAtPath,
   JsonKeysResult,
@@ -2225,10 +2225,6 @@ type BinaryPredicateExpression<
     base: Base
   ): JsonDbOfExpression<Base> => base[Expression.TypeId].dbType as JsonDbOfExpression<Base>
 
-  const resolveJsonMergeDbType = (
-    ..._values: readonly Expression.Any[]
-  ): Expression.DbType.Json<any, any> => jsonbDb
-
   const makeJsonLiteralExpression = <Value extends JsonLiteralInput>(
     value: Value,
     dbType: Expression.DbType.Json<any, any> = jsonDb
@@ -2718,80 +2714,9 @@ type BinaryPredicateExpression<
     >
   }
 
-  const jsonConcatAs = <
-    Db extends Expression.DbType.Json<any, any>
-  >(
-    dbType: Db
-  ) => <
-    Left extends JsonValueInput,
-    Right extends JsonValueInput
-  >(
-    left: Left,
-    right: Right
-  ): JsonExpression<
-    JsonConcatResult<JsonOutputOfInput<Left>, JsonOutputOfInput<Right>>,
-    Db,
-    "maybe",
-    Dialect,
-    Expression.ScalarKind,
-    never,
-    JsonNode
-  > => {
-    const leftExpression = toJsonValueExpression(left)
-    const rightExpression = toJsonValueExpression(right)
-    return buildJsonNodeExpression(
-      [leftExpression, rightExpression],
-      {
-        runtime: undefined as unknown as JsonConcatResult<JsonOutputOfInput<Left>, JsonOutputOfInput<Right>>,
-        dbType,
-        nullability: "maybe" as const
-      },
-      {
-        kind: "jsonConcat",
-        left: leftExpression,
-        right: rightExpression
-      }
-    ) as JsonExpression<
-      JsonConcatResult<JsonOutputOfInput<Left>, JsonOutputOfInput<Right>>,
-      Db,
-      "maybe",
-      Dialect,
-      Expression.ScalarKind,
-      never,
-      JsonNode
-    >
-  }
-
-  const jsonMergeAs = <
-    Db extends Expression.DbType.Json<any, any>
-  >(
-    dbType: Db
-  ) => <
-    Left extends JsonValueInput,
-    Right extends JsonValueInput
-  >(
-    left: Left,
-    right: Right
-  ) => {
-    const leftExpression = toJsonValueExpression(left)
-    const rightExpression = toJsonValueExpression(right)
-    return buildJsonNodeExpression(
-      [leftExpression, rightExpression],
-      {
-        runtime: undefined as unknown as JsonConcatResult<JsonOutputOfInput<Left>, JsonOutputOfInput<Right>>,
-        dbType,
-        nullability: "maybe" as const
-      },
-      {
-        kind: "jsonMerge",
-        left: leftExpression,
-        right: rightExpression
-      }
-    )
-  }
-
-  const jsonConcat = jsonConcatAs(resolveJsonMergeDbType())
-  const jsonMerge = jsonMergeAs(resolveJsonMergeDbType())
+  const jsonBinary = makeJsonMerge(profile.dialect, jsonbDb, makeJsonLiteralExpression)
+  const jsonConcat = jsonBinary("jsonConcat")
+  const jsonMerge = jsonBinary("jsonMerge")
 
   const jsonKeyExists = <
     Base extends JsonExpressionLike<any>,
@@ -2869,29 +2794,28 @@ type BinaryPredicateExpression<
   const jsonbBuildObject = jsonBuildObjectAs(jsonbDb)
   const jsonbBuildArray = jsonBuildArrayAs(jsonbDb)
 
-  const jsonToJson = <Value extends JsonValueInput>(
-    value: Value
-  ) => toJsonValueExpression(value, "jsonToJson", jsonDb) as JsonExpression<
-    JsonOutputOfInput<Value>,
-    JsonDb<Dialect>,
-    JsonNullabilityOf<JsonOutputOfInput<Value>>,
-    string,
-    Expression.ScalarKind,
-    Expression.BindingId,
-    JsonNode
-  >
+  type JsonConversion<
+    Value extends JsonValueInput,
+    Db extends Expression.DbType.Json<any, any>,
+    Kind extends "jsonToJson" | "jsonToJsonb"
+  > = Value extends JsonExpressionLike<any> ? Value
+    : import("../../internal/json/path-access.js").WithJsonPathAccess<JsonExpression<
+      JsonOutputOfInput<Value>,
+      Db,
+      Value extends Expression.Any ? Expression.NullabilityOf<Value> : "never",
+      Value extends Expression.Any ? CoreQuery.DialectOf<Value> : Dialect,
+      Value extends Expression.Any ? CoreQuery.KindOf<Value> : "scalar",
+      Value extends Expression.Any ? CoreQuery.DependenciesOf<Value> : never,
+      Value extends Expression.Any ? ExpressionAst.JsonWrapNode<Kind, Value> : ExpressionAst.LiteralNode<Value>
+    >>
 
-  const jsonToJsonb = <Value extends JsonValueInput>(
+  const jsonToJson = <const Value extends JsonValueInput>(
     value: Value
-  ) => toJsonValueExpression(value, "jsonToJsonb", jsonbDb) as JsonExpression<
-    JsonOutputOfInput<Value>,
-    JsonDb<Dialect, JsonbKindForDialect<Dialect>>,
-    JsonNullabilityOf<JsonOutputOfInput<Value>>,
-    string,
-    Expression.ScalarKind,
-    Expression.BindingId,
-    JsonNode
-  >
+  ) => toJsonValueExpression(value, "jsonToJson", jsonDb) as JsonConversion<Value, typeof jsonDb, "jsonToJson">
+
+  const jsonToJsonb = <const Value extends JsonValueInput>(
+    value: Value
+  ) => toJsonValueExpression(value, "jsonToJsonb", jsonbDb) as JsonConversion<Value, typeof jsonbDb, "jsonToJsonb">
 
   const jsonTypeOf = <Base extends JsonExpressionLike<any>>(
     base: Base
@@ -3091,8 +3015,8 @@ type BinaryPredicateExpression<
     remove: jsonRemove,
     set: jsonSet,
     insert: jsonInsert,
-    concat: jsonConcatAs(jsonbDb),
-    merge: jsonMergeAs(jsonbDb),
+    concat: jsonConcat,
+    merge: jsonMerge,
     buildObject: jsonbBuildObject,
     buildArray: jsonbBuildArray,
     toJsonb: jsonToJsonb,

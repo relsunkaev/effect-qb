@@ -7,7 +7,7 @@ import * as Stream from "effect/Stream"
 
 import { Cast, Column as C, Fragment, Json as J, Table, Type } from "#standard"
 import { Function as F, Query as Q } from "#standard"
-import { Executor, Function as SqFunction, Query as SqQuery, Renderer } from "#sqlite"
+import { Executor, Function as SqFunction, Json as SqJson, Query as SqQuery, Renderer } from "#sqlite"
 import {
   portableFunctionResults,
   portableScalarFunctions,
@@ -1013,7 +1013,7 @@ test("sqlite JSON1 mutation and construction helpers execute against stored JSON
       insertMetadata: metadataPath.pipe(J.insert({ imported: true })),
       deleteNote: docs.payload.note.pipe(J.delete),
       removeNote: docs.payload.note.pipe(J.remove),
-      merged: J.merge(docs.payload, {
+      merged: SqJson.merge(docs.payload, {
         profile: {
           active: true
         }
@@ -1021,8 +1021,7 @@ test("sqlite JSON1 mutation and construction helpers execute against stored JSON
     }).pipe(Q.from(docs)))
   }))
 
-  // This is a SQLite value oracle, including its native recursive merge behavior.
-  expect(result).toEqual<unknown>([
+  expect(result).toEqual([
     {
       builtObject: {
         source: "sqlite",

@@ -96,7 +96,6 @@ for (const dialect of ["postgres", "mysql", "sqlite"] as const) {
             array: Json.buildArray(docs.payload.value),
             afterDelete: Json.get(Json.delete_(docs.payload.spare), Json.key("value")),
             afterInsert: Json.get(Json.insert(Json.toJson({}), Json.key("value"), value), Json.key("value")),
-            afterMerge: Json.get(Json.merge(docs.payload, { added: 1 }), Json.key("value")),
             afterReplace: Json.get(docs.payload.pipe(Json.replace(Json.focus().key("value"), value)), Json.key("value"))
           }).pipe(Query.from(docs)))
           const derived = Query.select({ payload: docs.payload }).pipe(Query.from(docs), Query.as("derived_docs"))
@@ -113,7 +112,7 @@ for (const dialect of ["postgres", "mysql", "sqlite"] as const) {
       expect(result).toEqual({
         row: {
           root: { value, spare: "remove" }, path: value, object: { value }, array: [value],
-          afterDelete: value, afterInsert: value, afterMerge: value, afterReplace: value
+          afterDelete: value, afterInsert: value, afterReplace: value
         },
         derivedRow: { value }
       })

@@ -1,3 +1,4 @@
+import { Json as SqJson } from "effect-qb/sqlite"
 import * as Schema from "effect/Schema"
 import { Cast, Column, Json, Query, Scalar, Table, Type } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
@@ -69,6 +70,6 @@ type AfterDeleteStored = Expect<Equal<Scalar.RuntimeOf<typeof afterDelete>, stri
 const inserted = Json.insert(Json.toJson({}), Json.key("value"), stdLeaf)
 const afterInsert = Json.get(inserted, Json.key("value"))
 type AfterInsertStored = Expect<Equal<Scalar.RuntimeOf<typeof afterInsert>, string>>
-const merged = Json.merge(withSpare.payload, { added: true })
+const merged = SqJson.merge(withSpare.payload, { added: true })
 const afterMerge = Json.get(merged, Json.key("count"))
 type AfterMergeStored = Expect<Equal<Scalar.RuntimeOf<typeof afterMerge>, string>>

@@ -647,6 +647,10 @@ const renderJsonExpression = (
     }
     case "jsonConcat":
     case "jsonMerge": {
+      const required = expression[Expression.TypeId].dialect
+      if (required !== dialect.name) {
+        throw new Error(`JSON merge and concat require the ${required} renderer`)
+      }
       if (!isExpression(ast.left) || !isExpression(ast.right)) {
         return undefined
       }

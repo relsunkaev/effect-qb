@@ -164,15 +164,15 @@ export type JsonObjectKeyOf<Value extends Expression.Any> =
       : never
 
 type JsonPathAccessors<Base extends AnyJsonExpression> =
-  IsAny<StoredOf<Base>> extends true
-    ? {}
-    : Exclude<StoredOf<Base>, null> extends infer Runtime
-      ? Runtime extends readonly unknown[]
-        ? JsonArrayAccessors<Base, Runtime>
-        : Runtime extends object
-          ? JsonObjectAccessors<Base, Runtime>
-          : {}
-      : {}
+  IsAny<StoredOf<Base>> extends true ? {}
+    : [Exclude<StoredOf<Base>, null>] extends [never] ? {}
+      : Exclude<StoredOf<Base>, null> extends infer Runtime
+        ? Runtime extends readonly unknown[]
+          ? JsonArrayAccessors<Base, Runtime>
+          : Runtime extends object
+            ? JsonObjectAccessors<Base, Runtime>
+            : {}
+        : {}
 
 export type WithJsonPathAccess<Value> = Value extends AnyJsonExpression
   ? Value & JsonPathAccessors<Value>

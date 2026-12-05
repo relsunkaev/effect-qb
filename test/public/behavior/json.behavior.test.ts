@@ -601,8 +601,8 @@ describe("json behavior", () => {
         at(docs.payload, StdRoot.Json.key("profile"), StdRoot.Json.key("address"), StdRoot.Json.key("suite")),
         "12A"
       ),
-      concatValue: StdRoot.Json.concat({ a: 1 }, { b: 2 }),
-      mergeValue: StdRoot.Json.merge({ a: 1 }, { b: 2 }),
+      concatValue: Mysql.Json.concat({ a: 1 }, { b: 2 }),
+      mergeValue: Mysql.Json.merge({ a: 1 }, { b: 2 }),
       builtObject: StdRoot.Json.buildObject({ a: 1, b: "x" }),
       builtArray: StdRoot.Json.buildArray(1, "x", true),
       toJson: StdRoot.Json.toJson(StdRoot.Query.literal(1)),
@@ -1058,7 +1058,7 @@ describe("json behavior", () => {
     })
 
     const updatePlan = StdRoot.Query.update(docs, {
-      payload: StdRoot.Json.merge(
+      payload: Mysql.Json.merge(
         docs.payload,
         StdRoot.Json.buildObject({
           profile: {

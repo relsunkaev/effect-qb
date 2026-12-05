@@ -865,8 +865,6 @@ export const insert = ((...args: readonly unknown[]) => {
   >
 }
 
-export const concat = standardJson.concat
-export const merge = standardJson.merge
 export const buildObject = standardJson.buildObject
 export const buildArray = standardJson.buildArray
 export const toJson = standardJson.toJson

@@ -1753,10 +1753,10 @@ unchanged, whereas SQLite can create it. Array indexes replace rather than
 insert; negative and out-of-range indexes retain the selected engine's
 `set` behavior. No JavaScript read-modify-write or parent creation is added.
 
-**Merge/concat caveat:** these existing helpers inherit different native behavior
-for nested objects, arrays, and NULL across the three engines. Do not treat
-`Json.merge` or `Json.concat` as an identical cross-dialect deep merge. Use
-explicit path replacements when those semantics matter.
+Use `Pg.Jsonb.merge`, `Mysql.Json.merge`, or `Sqlite.Json.merge`. Each module also
+exports `concat` with the same semantics. PostgreSQL replaces duplicate keys at
+the top level and MySQL recursively preserves both values. SQLite recursively
+patches objects, deletes keys assigned JSON null, and replaces arrays and scalars.
 
 ### Casting and Type Comparison
 

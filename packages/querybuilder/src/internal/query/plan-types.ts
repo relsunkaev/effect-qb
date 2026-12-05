@@ -7,6 +7,7 @@ import type * as ExpressionAst from "../expression-ast.js"
 import type * as QueryAst from "./ast.js"
 import type * as ProjectionAlias from "../projection-alias.js"
 import type { JsonNode } from "../json/ast.js"
+import type { IsJsonNullConversion, JsonConversionInput, JsonMergeDialect, JsonMergeNode, JsonMergeValue } from "../json/merge.js"
 import type * as JsonPath from "../json/path.js"
 import type { QueryCapability } from "./requirements.js"
 import type { CaseBranchAssumeFalse, CaseBranchAssumeTrue, CaseBranchDecision } from "../case-analysis.js"
@@ -1863,6 +1864,16 @@ type CaseOutputOf<
     : never
   : ExpressionOutput<Else, EffectiveAvailable<Available, Assumptions, Facts>, Assumptions, Facts>
 
+type JsonMergeOperandNullability<
+  Dialect extends JsonMergeDialect,
+  Value extends Expression.Any,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext
+> = AstOf<Value> extends ExpressionAst.LiteralNode<any> ? "never"
+  : IsJsonNullConversion<Dialect, Value> extends true ? "never"
+    : EffectiveNullability<Value, Available, Assumptions, Facts>
+
 /** Effective nullability of an expression after source-scope nullability is applied. */
 type EffectiveNullabilityOfAst<
   Value extends Expression.Any,
@@ -1892,17 +1903,22 @@ type EffectiveNullabilityOfAst<
           ? EffectiveNullability<Left, Available, Assumptions, Facts> extends "never"
             ? EffectiveNullability<Right, Available, Assumptions, Facts> extends "never" ? "never" : "maybe"
             : "maybe"
-          : Ast extends ExpressionAst.VariadicNode<infer Kind, infer Values extends readonly Expression.Any[]>
-            ? Kind extends "coalesce"
-              ? CoalesceEffectiveNullability<Values, Available, Assumptions, Facts>
-              : Kind extends "and" | "or"
-                ? BooleanOperandNullability<EffectiveNullability<Values[number], Available, Assumptions, Facts>>
-                : Kind extends "concat"
-                  ? FoldEffectiveNullability<Values, Available, Assumptions, Facts>
-                  : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
-            : Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
-              ? NullabilityOfOutput<CaseOutputOf<Branches, Else, Available, Assumptions, Facts>>
-            : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+          : Ast extends JsonMergeNode<infer Dialect, infer Left, infer Right>
+            ? MergeNullability<
+                JsonMergeOperandNullability<Dialect, Left, Available, Assumptions, Facts>,
+                JsonMergeOperandNullability<Dialect, Right, Available, Assumptions, Facts>
+              >
+            : Ast extends ExpressionAst.VariadicNode<infer Kind, infer Values extends readonly Expression.Any[]>
+              ? Kind extends "coalesce"
+                ? CoalesceEffectiveNullability<Values, Available, Assumptions, Facts>
+                : Kind extends "and" | "or"
+                  ? BooleanOperandNullability<EffectiveNullability<Values[number], Available, Assumptions, Facts>>
+                  : Kind extends "concat"
+                    ? FoldEffectiveNullability<Values, Available, Assumptions, Facts>
+                    : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+              : Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
+                ? NullabilityOfOutput<CaseOutputOf<Branches, Else, Available, Assumptions, Facts>>
+              : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
 
 export type EffectiveNullability<
   Value extends Expression.Any,
@@ -2076,6 +2092,14 @@ type ExpressionOutputWithNullability<
   ? Expression.NullabilityOf<Value> extends "never" ? Runtime : NonNullable<Runtime>
   : Nullability extends "always" ? null : Runtime | null
 
+type InputNullabilityOfJsonConversion<
+  Value extends Expression.Any,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext
+> = [JsonConversionInput<Value>] extends [never] ? "never"
+  : EffectiveNullability<JsonConversionInput<Value>, Available, Assumptions, Facts>
+
 /** Result runtime type of an expression after effective nullability is resolved. */
 export type ExpressionOutput<
   Value extends Expression.Any,
@@ -2091,11 +2115,22 @@ export type ExpressionOutput<
   : AstOf<Value> extends infer Ast extends ExpressionAst.Any
     ? Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
       ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts>
-      : ExpressionOutputWithNullability<
-          Value,
-          EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts>,
-          AssumptionRefinedRuntime<Ast, Expression.RuntimeOf<Value>, Facts>
-        >
+      : Ast extends JsonMergeNode<infer Dialect, infer Left, infer Right>
+        ? EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts> extends infer Nullability
+          ? Nullability extends "always" ? null
+            : JsonMergeValue<
+                Dialect,
+                Left,
+                Right,
+                InputNullabilityOfJsonConversion<Left, Available, Assumptions, Facts>,
+                InputNullabilityOfJsonConversion<Right, Available, Assumptions, Facts>
+              > | (Nullability extends "never" ? never : null)
+          : never
+        : ExpressionOutputWithNullability<
+            Value,
+            EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts>,
+            AssumptionRefinedRuntime<Ast, Expression.RuntimeOf<Value>, Facts>
+          >
     : never
 
 /** Result runtime type of a nested selection after source-scope nullability is resolved. */
@@ -2383,7 +2418,6 @@ export type {
 } from "../json/errors.js"
 
 export type {
-  JsonConcatResult,
   JsonDeleteAtPath,
   JsonInsertAtPath,
   JsonKeysResult,

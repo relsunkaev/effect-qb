@@ -3,7 +3,6 @@ import type { JsonPathUsageError } from "./errors.js"
 import type {
   JsonBuildArray as JsonBuildArrayResult,
   JsonBuildObject as JsonBuildObjectResult,
-  JsonConcatResult,
   JsonDeleteAtPath,
   JsonInsertAtPath,
   JsonLiteralInput,
@@ -195,11 +194,6 @@ export type JsonPathDelete<
   PathValue extends Path<any>,
   Operation extends string = "json.delete"
 > = JsonDeleteAtPath<Root, PathValue, Operation>
-
-export type JsonConcat<
-  Left,
-  Right
-> = JsonConcatResult<Left, Right>
 
 export type JsonBuildObject<
   Shape extends Record<string, JsonInput>
