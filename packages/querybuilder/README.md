@@ -64,3 +64,15 @@ column-only imports omit renderers, renderer-only imports omit error catalogs,
 and PostgreSQL runtime imports omit schema parsing. Explicit schema parsing
 still includes `pgsql-ast-parser`; MySQL executors retain the catalog required
 by their normalized error contract. No runtime-only entrypoint is needed.
+
+## PostgreSQL transactions and bulk inserts
+
+Use `effect.pipe(Pg.Executor.withTransaction({ isolationLevel: "serializable" }))`
+to set isolation for the outer transaction. Retry the whole transaction with
+`Effect.retry({ times: 3, while: error => Pg.Errors.hasSqlState(error, "40001") })`.
+The typed SQLSTATE includes serialization failures raised during `COMMIT`.
+
+Use `Pg.Executor.insertMany(table, rows)` to split typed rows into statements
+under PostgreSQL's bind parameter limit. Batches execute in order inside one
+transaction. Omitted fields keep their database defaults. Use
+`{ maxParameters: 10000 }` as the third argument for a smaller budget.
