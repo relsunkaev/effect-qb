@@ -184,10 +184,7 @@ export const normalizePostgresDriverError = (
 
 /** Type guard for a specific SQLSTATE code. */
 export const hasSqlState = <Code extends PostgresSqlStateCode>(
-  error: PostgresDriverError | { readonly code?: string },
+  error: unknown,
   code: Code
 ): error is KnownPostgresErrorByCode<Code> =>
-  (typeof error === "object" &&
-    error !== null &&
-    error instanceof postgresKnownErrorClassesByCode[code]) ||
-  ("code" in error && error.code === code)
+  isRecord(error) && error.code === code

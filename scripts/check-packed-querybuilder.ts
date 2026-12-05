@@ -353,6 +353,34 @@ if (await readFile(pulledPath, "utf8") !== "export {}\\n") throw new Error("fail
     }
 
     if (postgresUrl !== undefined) {
+      await Bun.write(join(consumerDir, "postgres-transaction.mjs"), `
+import * as Effect from "effect/Effect"
+import * as Redacted from "effect/Redacted"
+import * as Result from "effect/Result"
+import * as SqlClient from "effect/sql/SqlClient"
+import { PgClient } from "@effect/sql-pg"
+import { Errors, Executor } from "effect-qb/postgres"
+
+let bodySucceeded = false
+const result = await Effect.runPromise(Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  const rows = yield* sql.unsafe("show transaction_isolation")
+  if (rows[0]?.transaction_isolation !== "serializable") throw new Error("unexpected isolation level")
+  yield* sql.unsafe("create temporary table pack_commit_failure (id int) on commit drop")
+  yield* sql.unsafe("create function pg_temp.pack_commit_failure() returns trigger language plpgsql as $$ begin raise exception using errcode = '40001', message = 'pack commit test'; end $$")
+  yield* sql.unsafe("create constraint trigger pack_commit_failure after insert on pack_commit_failure deferrable initially deferred for each row execute function pg_temp.pack_commit_failure()")
+  yield* sql.unsafe("insert into pack_commit_failure values (1)")
+  bodySucceeded = true
+}).pipe(
+  Executor.withTransaction({ isolationLevel: "serializable" }),
+  Effect.result,
+  Effect.provide(PgClient.layer({ url: Redacted.make(${JSON.stringify(postgresUrl)}) }))
+))
+if (!bodySucceeded || !Result.isFailure(result) || !Errors.hasSqlState(result.failure, "40001")) {
+  throw new Error("packed transaction did not surface a typed COMMIT serialization failure")
+}
+`)
+      await run([nodePath, "postgres-transaction.mjs"], consumerDir)
       const liveWorkspace = join(consumerDir, "packed-cli-live")
       const schemaName = `pack_smoke_${crypto.randomUUID().replaceAll("-", "")}`
       await mkdir(liveWorkspace)
