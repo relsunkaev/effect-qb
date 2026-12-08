@@ -430,12 +430,12 @@ test("sqlite values and unnest sources execute as derived rows", async () => {
   const result = await runSqlite(Effect.gen(function*() {
     const executor = Executor.make()
     const valuesSource = Q.values([
-      { id: Q.cast(Q.literal(1), Type.int()), label: Q.cast(Q.literal("one"), Type.text()) },
-      { id: Q.cast(Q.literal(2), Type.int()), label: Q.cast(Q.literal("two"), Type.text()) }
+      { id: 1, label: null },
+      { id: 2, label: "two" }
     ] as const).pipe(Q.as("seed"))
     const unnestSource = Q.unnest({
-      id: [Q.cast(Q.literal(3), Type.int()), Q.cast(Q.literal(4), Type.int())] as const,
-      label: [Q.cast(Q.literal("three"), Type.text()), Q.cast(Q.literal("four"), Type.text())] as const
+      id: [3, 4] as const,
+      label: ["three", null] as const
     }, "seed_rows")
 
     const valuesRows = yield* executor.execute(Q.select({
@@ -454,12 +454,12 @@ test("sqlite values and unnest sources execute as derived rows", async () => {
   }))
 
   expect(result.valuesRows).toEqual([
-    { id: 1, label: "one" },
+    { id: 1, label: null },
     { id: 2, label: "two" }
   ])
   expect(result.unnestRows).toEqual([
     { id: 3, label: "three" },
-    { id: 4, label: "four" }
+    { id: 4, label: null }
   ])
 })
 

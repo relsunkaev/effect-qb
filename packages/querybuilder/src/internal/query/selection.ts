@@ -1,5 +1,7 @@
+import * as Schema from "effect/Schema"
+import * as ExpressionAst from "../expression-ast.js"
 import { dedupeGroupedExpressions } from "../grouping-key.js"
-import { makeRuntimePlan, getAst, updatePlan, extractRequiredRuntime } from "./plan.js"
+import { makeExpression, makeRuntimePlan, getAst, updatePlan, extractRequiredRuntime } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 
@@ -28,6 +30,21 @@ export const returning = (selection: Query.SelectionShape) =>
     additionalRequired: extractRequiredRuntime(selection)
   })
 
+const sourceColumnMetadata = (values: readonly Expression.Any[]): Expression.Any => {
+  const firstNonNull = values.find((value) => value[Expression.TypeId].nullability !== "always")
+  const representative = firstNonNull ?? values[0]!
+  const isAlwaysNull = firstNonNull === undefined
+  const isNullable = values.some((value) => value[Expression.TypeId].nullability !== "never")
+  const schemas = new Set(values.filter((value) => value[Expression.TypeId].nullability !== "always")
+    .map((value) => value[Expression.TypeId].runtimeSchema))
+  const schemaUnion = schemas.has(undefined) ? [] : [...schemas] as Schema.Top[]
+  return makeExpression({
+    ...representative[Expression.TypeId],
+    runtimeSchema: schemaUnion.length > 1 ? Schema.Union(schemaUnion) : schemaUnion[0],
+    nullability: isAlwaysNull ? "always" : isNullable ? "maybe" : "never"
+  }, (representative as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId])
+}
+
 export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
   const values = (rows: readonly [Record<string, any>, ...Record<string, any>[]]) => {
     const [first, ...rest] = rows
@@ -42,11 +59,18 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       !columnNames.every((name) => Object.hasOwn(row, name)))) {
       throw new Error("values rows must project the same columns")
     }
-    return Object.assign(Object.create(ctx.ValuesInputProto), {
+    const source = Object.assign(Object.create(ctx.ValuesInputProto), {
       kind: "values",
       dialect: ctx.profile.dialect,
-      rows: normalizedRows,
-      selection: normalizedRows[0]!
+      rows: normalizedRows
+    })
+    // Inserts consume the rows directly. Derive result schemas only when the selection is read.
+    let selection: Record<string, Expression.Any> | undefined
+    return Object.defineProperty(source, "selection", {
+      enumerable: true,
+      get: () => selection ??= Object.fromEntries(columnNames.map((name) => [
+        name, sourceColumnMetadata(normalizedRows.map((row) => row[name]!))
+      ]))
     })
   }
 
@@ -62,10 +86,10 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
     }
     const normalizedColumns = ctx.normalizeUnnestColumns(columns)
     const columnNames = Object.keys(normalizedColumns)
-    const firstRow = Object.fromEntries(
-      columnNames.map((columnName) => [columnName, normalizedColumns[columnName]![0]!])
+    const selection = Object.fromEntries(
+      columnNames.map((columnName) => [columnName, sourceColumnMetadata(normalizedColumns[columnName]!)])
     ) as Record<string, Expression.Any>
-    const columnsSelection = ctx.makeColumnReferenceSelection(alias, firstRow)
+    const columnsSelection = ctx.makeColumnReferenceSelection(alias, selection)
     const source = {
       kind: "unnest",
       name: alias,
