@@ -22,23 +22,23 @@
   ],
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
     "./postgres": {
-      "types": "./src/postgres.ts",
+      "types": "./dist/postgres.d.ts",
       "import": "./dist/postgres.js"
     },
     "./postgres/metadata": {
-      "types": "./src/postgres/metadata.ts",
+      "types": "./dist/postgres/metadata.d.ts",
       "import": "./dist/postgres/metadata.js"
     },
     "./mysql": {
-      "types": "./src/mysql.ts",
+      "types": "./dist/mysql.d.ts",
       "import": "./dist/mysql.js"
     },
     "./sqlite": {
-      "types": "./src/sqlite.ts",
+      "types": "./dist/sqlite.d.ts",
       "import": "./dist/sqlite.js"
     },
     "./package.json": "./package.json"

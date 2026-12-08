@@ -8,7 +8,7 @@ export type { WindowSpec } from "../../internal/analytics.js"
 export { over, rowNumber, rank, denseRank } from "../internal/dsl.js"
 
 /** First value in a PostgreSQL window frame. */
-export const firstValue = makeDialectFirstValue("postgres")
+export const firstValue: ReturnType<typeof makeDialectFirstValue<"postgres">> = makeDialectFirstValue("postgres")
 
 /** Last value in a PostgreSQL window frame. */
-export const lastValue = makeDialectLastValue("postgres")
+export const lastValue: ReturnType<typeof makeDialectLastValue<"postgres">> = makeDialectLastValue("postgres")

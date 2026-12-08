@@ -672,12 +672,12 @@ export const delete_ = (((...args: readonly [unknown] | readonly [unknown, unkno
 
 export { delete_ as delete }
 
-export const access = standardJson.access
-export const traverse = standardJson.traverse
-export const accessText = standardJson.accessText
-export const traverseText = standardJson.traverseText
-export const contains = standardJson.contains
-export const containedBy = standardJson.containedBy
+export const access: typeof standardJson.access = standardJson.access
+export const traverse: typeof standardJson.traverse = standardJson.traverse
+export const accessText: typeof standardJson.accessText = standardJson.accessText
+export const traverseText: typeof standardJson.traverseText = standardJson.traverseText
+export const contains: typeof standardJson.contains = standardJson.contains
+export const containedBy: typeof standardJson.containedBy = standardJson.containedBy
 
 export const hasKey = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
   if (args.length === 1) {
@@ -865,13 +865,13 @@ export const insert = ((...args: readonly unknown[]) => {
   >
 }
 
-export const buildObject = standardJson.buildObject
-export const buildArray = standardJson.buildArray
-export const toJson = standardJson.toJson
-export const toJsonb = standardJson.toJsonb
-export const typeOf = standardJson.typeOf
-export const length = standardJson.length
-export const keys = standardJson.keys
+export const buildObject: typeof standardJson.buildObject = standardJson.buildObject
+export const buildArray: typeof standardJson.buildArray = standardJson.buildArray
+export const toJson: typeof standardJson.toJson = standardJson.toJson
+export const toJsonb: typeof standardJson.toJsonb = standardJson.toJsonb
+export const typeOf: typeof standardJson.typeOf = standardJson.typeOf
+export const length: typeof standardJson.length = standardJson.length
+export const keys: typeof standardJson.keys = standardJson.keys
 
 type PathExistsArgs =
   | readonly [access: JsonExpression<any> & JsonAccessExpression]

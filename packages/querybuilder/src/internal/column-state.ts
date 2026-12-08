@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema"
 import * as Expression from "./scalar.js"
 import * as ExpressionAst from "./expression-ast.js"
 import { withJsonPathAccess, type WithJsonPathAccess } from "./json/path-access.js"
+import type { WithStoredJson } from "./json/storage.js"
 import type * as Casing from "./casing.js"
 import type * as SchemaExpression from "./schema-expression.js"
 
@@ -158,6 +159,19 @@ export interface ColumnDefinition<
     }
   }
 }
+
+type JsonColumnBase<Codec extends Schema.Top, Db extends Expression.DbType.Any> = ColumnDefinition<
+  Schema.Schema.Type<Codec>,
+  Schema.Schema.Type<Codec>,
+  Schema.Schema.Type<Codec>,
+  WithStoredJson<Db, Schema.Codec.Encoded<Codec>>,
+  false, false, false, false, false, undefined
+>
+
+/** A JSON column with decoded values and paths into its encoded representation. */
+export type JsonColumnDefinition<Codec extends Schema.Top, Db extends Expression.DbType.Any> =
+  // Keep this alias nameable after the conditional path type resolves.
+  JsonColumnBase<Codec, Db> & WithJsonPathAccess<JsonColumnBase<Codec, Db>>
 
 /** Column definition bound to a concrete table and column name. */
 export interface BoundColumn<

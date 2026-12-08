@@ -14,6 +14,15 @@
     "verbatimModuleSyntax": true,
     "noEmit": true,
 
+    // Share symbol-backed types between workspace sources and public imports.
+    "paths": {
+      "effect-qb": ["./packages/querybuilder/src/index.ts"],
+      "effect-qb/postgres": ["./packages/querybuilder/src/postgres.ts"],
+      "effect-qb/postgres/metadata": ["./packages/querybuilder/src/postgres/metadata.ts"],
+      "effect-qb/mysql": ["./packages/querybuilder/src/mysql.ts"],
+      "effect-qb/sqlite": ["./packages/querybuilder/src/sqlite.ts"]
+    },
+
     // Best practices
     "strict": true,
     "skipLibCheck": true,

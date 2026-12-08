@@ -2,7 +2,7 @@ import type { WithStoredJson } from "../internal/json/storage.js"
 import * as Schema from "effect/Schema"
 
 import * as BaseColumn from "../internal/column.js"
-import { makeColumnDefinition, type ColumnDefinition } from "../internal/column-state.js"
+import { makeColumnDefinition, type ColumnDefinition, type JsonColumnDefinition } from "../internal/column-state.js"
 import type * as Expression from "../internal/scalar.js"
 import { enrichDbType } from "../internal/datatypes/enrich.js"
 import {
@@ -130,7 +130,9 @@ export const varchar = (length?: number) =>
     ddlType: length === undefined ? "varchar" : `varchar(${length})`,
     identity: undefined
   })
-export const json = <SchemaType extends Schema.Top>(schema: SchemaType) =>
+export const json = <SchemaType extends Schema.Top>(
+  schema: SchemaType
+): JsonColumnDefinition<SchemaType, Expression.DbType.Json<"postgres", "json">> =>
   makeColumnDefinition(schema as unknown as Schema.Schema<NonNullable<Schema.Schema.Type<SchemaType>>>, {
     dbType: postgresDatatypes.json() as WithStoredJson<ReturnType<typeof postgresDatatypes.json>, Schema.Codec.Encoded<SchemaType>>,
     nullable: false,
@@ -142,7 +144,9 @@ export const json = <SchemaType extends Schema.Top>(schema: SchemaType) =>
     ddlType: undefined,
     identity: undefined
   })
-export const jsonb = <SchemaType extends Schema.Top>(schema: SchemaType) =>
+export const jsonb = <SchemaType extends Schema.Top>(
+  schema: SchemaType
+): JsonColumnDefinition<SchemaType, ReturnType<typeof postgresDatatypes.jsonb>> =>
   makeColumnDefinition(schema as unknown as Schema.Schema<NonNullable<Schema.Schema.Type<SchemaType>>>, {
     dbType: postgresDatatypes.jsonb() as WithStoredJson<ReturnType<typeof postgresDatatypes.jsonb>, Schema.Codec.Encoded<SchemaType>>,
     nullable: false,

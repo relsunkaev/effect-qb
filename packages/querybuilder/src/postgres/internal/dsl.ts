@@ -28,7 +28,7 @@ import type { JsonNode } from "../../internal/json/ast.js"
 import type { JsonPathUsageError } from "../../internal/json/errors.js"
 import { withJsonPathAccess } from "../../internal/json/path-access.js"
 import * as JsonPath from "../../internal/json/path.js"
-import { makeJsonMerge } from "../../internal/json/merge.js"
+import { makeJsonMerge, type JsonMergeOperator } from "../../internal/json/merge.js"
 import type {
   JsonDeleteAtPath,
   JsonInsertAtPath,
@@ -2715,8 +2715,8 @@ type BinaryPredicateExpression<
   }
 
   const jsonBinary = makeJsonMerge(profile.dialect, jsonbDb, makeJsonLiteralExpression)
-  const jsonConcat = jsonBinary("jsonConcat")
-  const jsonMerge = jsonBinary("jsonMerge")
+  const jsonConcat: JsonMergeOperator<Dialect, typeof jsonbDb> = jsonBinary("jsonConcat")
+  const jsonMerge: JsonMergeOperator<Dialect, typeof jsonbDb> = jsonBinary("jsonMerge")
 
   const jsonKeyExists = <
     Base extends JsonExpressionLike<any>,

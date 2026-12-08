@@ -45903,7 +45903,8 @@ export const mysqlErrorCatalogBySymbol = {
   },
 } as const
 
-export const mysqlErrorCatalogByNumber = {
+// Keep the descriptor tuples nameable in generated TypeScript declarations.
+const numericErrorEntries1 = {
   "1": [mysqlErrorCatalogBySymbol["EE_CANTCREATEFILE"]!],
   "10": [mysqlErrorCatalogBySymbol["EE_CANTLOCK"]!],
   "1002": [mysqlErrorCatalogBySymbol["ER_NO"]!],
@@ -46404,6 +46405,9 @@ export const mysqlErrorCatalogByNumber = {
   "1557": [mysqlErrorCatalogBySymbol["ER_FOREIGN_DUPLICATE_KEY_OLD_UNUSED"]!],
   "1558": [mysqlErrorCatalogBySymbol["ER_COL_COUNT_DOESNT_MATCH_PLEASE_UPDATE"]!],
   "1560": [mysqlErrorCatalogBySymbol["ER_STORED_FUNCTION_PREVENTS_SWITCH_BINLOG_FORMAT"]!],
+} as const
+
+const numericErrorEntries2 = {
   "1562": [mysqlErrorCatalogBySymbol["ER_PARTITION_NO_TEMPORARY"]!],
   "1563": [mysqlErrorCatalogBySymbol["ER_PARTITION_CONST_DOMAIN_ERROR"]!],
   "1564": [mysqlErrorCatalogBySymbol["ER_PARTITION_FUNCTION_IS_NOT_ALLOWED"]!],
@@ -46904,6 +46908,9 @@ export const mysqlErrorCatalogByNumber = {
   "3122": [mysqlErrorCatalogBySymbol["ER_BOOST_GEOMETRY_INCONSISTENT_TURNS_EXCEPTION"]!],
   "3123": [mysqlErrorCatalogBySymbol["ER_WARN_OPTIMIZER_HINT_SYNTAX_ERROR"]!],
   "3124": [mysqlErrorCatalogBySymbol["ER_WARN_BAD_MAX_EXECUTION_TIME"]!],
+} as const
+
+const numericErrorEntries3 = {
   "3125": [mysqlErrorCatalogBySymbol["ER_WARN_UNSUPPORTED_MAX_EXECUTION_TIME"]!],
   "3126": [mysqlErrorCatalogBySymbol["ER_WARN_CONFLICTING_HINT"]!],
   "3127": [mysqlErrorCatalogBySymbol["ER_WARN_UNKNOWN_QB_NAME"]!],
@@ -47404,6 +47411,9 @@ export const mysqlErrorCatalogByNumber = {
   "3912": [mysqlErrorCatalogBySymbol["ER_GROUPING_ON_TIMESTAMP_IN_DST"]!],
   "3913": [mysqlErrorCatalogBySymbol["ER_TABLE_NAME_CAUSES_TOO_LONG_PATH"]!],
   "3914": [mysqlErrorCatalogBySymbol["ER_AUDIT_LOG_INSUFFICIENT_PRIVILEGE"]!],
+} as const
+
+const numericErrorEntries4 = {
   "3916": [mysqlErrorCatalogBySymbol["ER_DA_GRP_RPL_STARTED_AUTO_REJOIN"]!],
   "3917": [mysqlErrorCatalogBySymbol["ER_SYSVAR_CHANGE_DURING_QUERY"]!],
   "3918": [mysqlErrorCatalogBySymbol["ER_GLOBSTAT_CHANGE_DURING_QUERY"]!],
@@ -47849,6 +47859,9 @@ export const mysqlErrorCatalogByNumber = {
   "91": [mysqlErrorCatalogBySymbol["EE_FAILED_TO_RESET_BEFORE_SECONDARY_IGNORABLE_CHAR"]!],
   "92": [mysqlErrorCatalogBySymbol["EE_FAILED_PROCESSING_DIRECTIVE"]!],
   "93": [mysqlErrorCatalogBySymbol["EE_PTHREAD_KILL_FAILED"]!],
+} as const
+
+const serverErrorEntries1 = {
   "MY-010000": [mysqlErrorCatalogBySymbol["ER_PARSER_TRACE"]!],
   "MY-010001": [mysqlErrorCatalogBySymbol["ER_BOOTSTRAP_CANT_THREAD"]!],
   "MY-010002": [mysqlErrorCatalogBySymbol["ER_TRIGGER_INVALID_VALUE"]!],
@@ -48349,6 +48362,9 @@ export const mysqlErrorCatalogByNumber = {
   "MY-010577": [mysqlErrorCatalogBySymbol["ER_RPL_REPLICA_WORKER_THREAD_CREATION_FAILED"]!],
   "MY-010578": [mysqlErrorCatalogBySymbol["ER_RPL_REPLICA_WORKER_THREAD_CREATION_FAILED_WITH_ERRNO"]!],
   "MY-010579": [mysqlErrorCatalogBySymbol["ER_RPL_REPLICA_FAILED_TO_INIT_PARTITIONS_HASH"]!],
+} as const
+
+const serverErrorEntries2 = {
   "MY-010581": [mysqlErrorCatalogBySymbol["ER_RPL_REPLICA_SQL_THREAD_STARTING"]!],
   "MY-010582": [mysqlErrorCatalogBySymbol["ER_RPL_REPLICA_SKIP_COUNTER_EXECUTED"]!],
   "MY-010583": [mysqlErrorCatalogBySymbol["ER_RPL_REPLICA_ADDITIONAL_ERROR_INFO_FROM_DA"]!],
@@ -48849,6 +48865,9 @@ export const mysqlErrorCatalogByNumber = {
   "MY-011215": [mysqlErrorCatalogBySymbol["ER_AUDIT_LOG_JSON_READER_FAILED_TO_OPEN_FILE"]!],
   "MY-011216": [mysqlErrorCatalogBySymbol["ER_AUDIT_LOG_JSON_READER_FILE_PARSING_ERROR"]!],
   "MY-011219": [mysqlErrorCatalogBySymbol["ER_AUDIT_LOG_FILTER_FAILED_TO_STORE_TABLE_FLDS"]!],
+} as const
+
+const serverErrorEntries3 = {
   "MY-011220": [mysqlErrorCatalogBySymbol["ER_AUDIT_LOG_FILTER_FAILED_TO_UPDATE_TABLE"]!],
   "MY-011221": [mysqlErrorCatalogBySymbol["ER_AUDIT_LOG_FILTER_FAILED_TO_INSERT_INTO_TABLE"]!],
   "MY-011222": [mysqlErrorCatalogBySymbol["ER_AUDIT_LOG_FILTER_FAILED_TO_DELETE_FROM_TABLE"]!],
@@ -49349,6 +49368,9 @@ export const mysqlErrorCatalogByNumber = {
   "MY-011789": [mysqlErrorCatalogBySymbol["ER_LDAP_AUTH_CREATE_CONNECTION_KEY"]!],
   "MY-011790": [mysqlErrorCatalogBySymbol["ER_LDAP_AUTH_COMMUNICATION_HOST_INFO"]!],
   "MY-011791": [mysqlErrorCatalogBySymbol["ER_LDAP_AUTH_METHOD_TO_CLIENT"]!],
+} as const
+
+const serverErrorEntries4 = {
   "MY-011792": [mysqlErrorCatalogBySymbol["ER_LDAP_AUTH_SASL_REQUEST_FROM_CLIENT"]!],
   "MY-011793": [mysqlErrorCatalogBySymbol["ER_LDAP_AUTH_SASL_PROCESS_SASL"]!],
   "MY-011794": [mysqlErrorCatalogBySymbol["ER_LDAP_AUTH_SASL_BIND_SUCCESS_INFO"]!],
@@ -49849,6 +49871,9 @@ export const mysqlErrorCatalogByNumber = {
   "MY-012321": [mysqlErrorCatalogBySymbol["ER_IB_MSG_496"]!],
   "MY-012322": [mysqlErrorCatalogBySymbol["ER_IB_MSG_497"]!],
   "MY-012323": [mysqlErrorCatalogBySymbol["ER_IB_MSG_498"]!],
+} as const
+
+const serverErrorEntries5 = {
   "MY-012324": [mysqlErrorCatalogBySymbol["ER_IB_MSG_499"]!],
   "MY-012325": [mysqlErrorCatalogBySymbol["ER_IB_MSG_500"]!],
   "MY-012326": [mysqlErrorCatalogBySymbol["ER_IB_MSG_501"]!],
@@ -50349,6 +50374,9 @@ export const mysqlErrorCatalogByNumber = {
   "MY-012870": [mysqlErrorCatalogBySymbol["ER_IB_MSG_1045"]!],
   "MY-012871": [mysqlErrorCatalogBySymbol["ER_IB_MSG_1046"]!],
   "MY-012872": [mysqlErrorCatalogBySymbol["ER_IB_MSG_1047"]!],
+} as const
+
+const serverErrorEntries6 = {
   "MY-012873": [mysqlErrorCatalogBySymbol["ER_IB_MSG_1048"]!],
   "MY-012874": [mysqlErrorCatalogBySymbol["ER_IB_MSG_1049"]!],
   "MY-012876": [mysqlErrorCatalogBySymbol["ER_IB_MSG_1051"]!],
@@ -50849,6 +50877,9 @@ export const mysqlErrorCatalogByNumber = {
   "MY-013420": [mysqlErrorCatalogBySymbol["ER_IB_MSG_CLOCK_GETTIME_FAILED"]!],
   "MY-013421": [mysqlErrorCatalogBySymbol["ER_PLUGIN_NOT_EARLY_DUP"]!],
   "MY-013422": [mysqlErrorCatalogBySymbol["ER_PLUGIN_NO_INSTALL_DUP"]!],
+} as const
+
+const serverErrorEntries7 = {
   "MY-013425": [mysqlErrorCatalogBySymbol["ER_BINLOG_UNSAFE_DEFAULT_EXPRESSION_IN_SUBSTATEMENT"]!],
   "MY-013426": [mysqlErrorCatalogBySymbol["ER_GRP_RPL_MEMBER_VER_READ_COMPATIBLE"]!],
   "MY-013427": [mysqlErrorCatalogBySymbol["ER_LOCK_ORDER_INIT_FAILED"]!],
@@ -51349,6 +51380,9 @@ export const mysqlErrorCatalogByNumber = {
   "MY-013951": [mysqlErrorCatalogBySymbol["ER_STACK_BACKTRACE"]!],
   "MY-013952": [mysqlErrorCatalogBySymbol["ER_IB_MSG_BUF_POOL_RESIZE_COMPLETE_CUR_CODE"]!],
   "MY-013953": [mysqlErrorCatalogBySymbol["ER_IB_MSG_BUF_POOL_RESIZE_PROGRESS_UPDATE"]!],
+} as const
+
+const serverErrorEntries8 = {
   "MY-013954": [mysqlErrorCatalogBySymbol["ER_IB_MSG_BUF_POOL_RESIZE_CODE_STATUS"]!],
   "MY-013955": [mysqlErrorCatalogBySymbol["ER_THREAD_POOL_QUERY_THREADS_PER_GROUP_INVALID"]!],
   "MY-013956": [mysqlErrorCatalogBySymbol["ER_THREAD_POOL_QUERY_THRS_PER_GRP_EXCEEDS_TXN_THR_LIMIT"]!],
@@ -51635,6 +51669,33 @@ export const mysqlErrorCatalogByNumber = {
   "MY-015152": [mysqlErrorCatalogBySymbol["ER_AUDIT_LOG_JSON_INVALID_FILTER_CANNOT_BE_USED"]!],
   "MY-015153": [mysqlErrorCatalogBySymbol["ER_WARN_AUDIT_LOG_FILTER_RECOVERY_LOGGING_DISABLED_LOG"]!],
 } as const
+
+export const mysqlErrorCatalogByNumber:
+  typeof numericErrorEntries1 &
+  typeof numericErrorEntries2 &
+  typeof numericErrorEntries3 &
+  typeof numericErrorEntries4 &
+  typeof serverErrorEntries1 &
+  typeof serverErrorEntries2 &
+  typeof serverErrorEntries3 &
+  typeof serverErrorEntries4 &
+  typeof serverErrorEntries5 &
+  typeof serverErrorEntries6 &
+  typeof serverErrorEntries7 &
+  typeof serverErrorEntries8 = {
+  ...numericErrorEntries1,
+  ...numericErrorEntries2,
+  ...numericErrorEntries3,
+  ...numericErrorEntries4,
+  ...serverErrorEntries1,
+  ...serverErrorEntries2,
+  ...serverErrorEntries3,
+  ...serverErrorEntries4,
+  ...serverErrorEntries5,
+  ...serverErrorEntries6,
+  ...serverErrorEntries7,
+  ...serverErrorEntries8
+}
 
 export type MysqlErrorSymbol = keyof typeof mysqlErrorCatalogBySymbol
 export type MysqlErrorDescriptor<Symbol extends MysqlErrorSymbol = MysqlErrorSymbol> = (typeof mysqlErrorCatalogBySymbol)[Symbol]

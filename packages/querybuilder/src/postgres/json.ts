@@ -672,7 +672,17 @@ const jsonbSegmentOperation = <Segment extends JsonPath.CanonicalSegment>(
     segment
   )
 
-const json = {
+const jsonFunctions: Pick<typeof postgresJson, "buildObject" | "buildArray" | "toJson" | "typeOf" | "length" | "keys" | "stripNulls"> = {
+  buildObject: postgresJson.buildObject,
+  buildArray: postgresJson.buildArray,
+  toJson: postgresJson.toJson,
+  typeOf: postgresJson.typeOf,
+  length: postgresJson.length,
+  keys: postgresJson.keys,
+  stripNulls: postgresJson.stripNulls
+}
+
+const jsonPathAccess = {
   get: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
     if (args.length === 1) {
       const [first] = args
@@ -698,14 +708,14 @@ const json = {
   >(
     base: Base,
     target: Target & ExactJsonPathGuard<Target> & JsonValuePathGuard<StoredOf<Base>, Target, "json.access">
-  ) => postgresJson.access(base, normalizeTarget(target)),
+  ): ReturnType<typeof postgresJson.access<Base, Target>> => postgresJson.access<Base, Target>(base, normalizeTarget(target)),
   traverse: <
     Base extends PostgresJsonExpression<any>,
     Target extends ExactJsonPathInput
   >(
     base: Base,
     target: Target & ExactJsonPathGuard<Target> & JsonValuePathGuard<StoredOf<Base>, Target, "json.traverse">
-  ) => postgresJson.traverse(base, normalizeTarget(target)),
+  ): ReturnType<typeof postgresJson.traverse<Base, Target>> => postgresJson.traverse<Base, Target>(base, normalizeTarget(target)),
   text: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
     if (args.length === 1) {
       const [first] = args
@@ -725,21 +735,17 @@ const json = {
   >(
     base: Base,
     target: Target & ExactJsonPathGuard<Target> & JsonValuePathGuard<StoredOf<Base>, Target, "json.accessText">
-  ) => postgresJson.accessText(base, normalizeTarget(target)),
+  ): ReturnType<typeof postgresJson.accessText<Base, Target>> => postgresJson.accessText<Base, Target>(base, normalizeTarget(target)),
   traverseText: <
     Base extends PostgresJsonExpression<any>,
     Target extends ExactJsonPathInput
   >(
     base: Base,
     target: Target & ExactJsonPathGuard<Target> & JsonValuePathGuard<StoredOf<Base>, Target, "json.traverseText">
-  ) => postgresJson.traverseText(base, normalizeTarget(target)),
-  buildObject: postgresJson.buildObject,
-  buildArray: postgresJson.buildArray,
-  toJson: postgresJson.toJson,
-  typeOf: postgresJson.typeOf,
-  length: postgresJson.length,
-  keys: postgresJson.keys,
-  stripNulls: postgresJson.stripNulls,
+  ): ReturnType<typeof postgresJson.traverseText<Base, Target>> => postgresJson.traverseText<Base, Target>(base, normalizeTarget(target))
+}
+
+const jsonPathOperators = {
   pathMatch: <
     Base extends PostgresJsonExpression<any>,
     Query extends JsonPathPredicateQuery
@@ -775,7 +781,21 @@ const json = {
   >
 }
 
-const jsonb = {
+const json: typeof jsonPathAccess & typeof jsonFunctions & typeof jsonPathOperators = {
+  ...jsonPathAccess,
+  ...jsonFunctions,
+  ...jsonPathOperators
+}
+
+const jsonbFunctions: Pick<typeof postgresJsonb, "concat" | "merge" | "buildObject" | "buildArray" | "toJsonb"> = {
+  concat: postgresJsonb.concat,
+  merge: postgresJsonb.merge,
+  buildObject: postgresJsonb.buildObject,
+  buildArray: postgresJsonb.buildArray,
+  toJsonb: postgresJsonb.toJsonb
+}
+
+const jsonbPaths = {
   focus: JsonPath.focus,
   replace: <
     Target extends JsonPath.NonEmptyFocus,
@@ -840,14 +860,14 @@ const jsonb = {
   >(
     base: Base & JsonbBaseGuard<Base, "jsonb.access">,
     target: Target & JsonValuePathGuard<StoredOf<Base>, Target, "json.access">
-  ) => postgresJsonb.access(base as Base, normalizeTarget(target)),
+  ): ReturnType<typeof postgresJsonb.access<Base, Target>> => postgresJsonb.access<Base, Target>(base as Base, normalizeTarget(target)),
   traverse: <
     Base extends PostgresJsonExpression<any>,
     Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
   >(
     base: Base & JsonbBaseGuard<Base, "jsonb.traverse">,
     target: Target & JsonValuePathGuard<StoredOf<Base>, Target, "json.traverse">
-  ) => postgresJsonb.traverse(base as Base, normalizeTarget(target)),
+  ): ReturnType<typeof postgresJsonb.traverse<Base, Target>> => postgresJsonb.traverse<Base, Target>(base as Base, normalizeTarget(target)),
   text: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
     if (args.length === 1) {
       const [first] = args
@@ -867,14 +887,17 @@ const jsonb = {
   >(
     base: Base & JsonbBaseGuard<Base, "jsonb.accessText">,
     target: Target & JsonValuePathGuard<StoredOf<Base>, Target, "json.accessText">
-  ) => postgresJsonb.accessText(base as Base, normalizeTarget(target)),
+  ): ReturnType<typeof postgresJsonb.accessText<Base, Target>> => postgresJsonb.accessText<Base, Target>(base as Base, normalizeTarget(target)),
   traverseText: <
     Base extends PostgresJsonExpression<any>,
     Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
   >(
     base: Base & JsonbBaseGuard<Base, "jsonb.traverseText">,
     target: Target & JsonValuePathGuard<StoredOf<Base>, Target, "json.traverseText">
-  ) => postgresJsonb.traverseText(base as Base, normalizeTarget(target)),
+  ): ReturnType<typeof postgresJsonb.traverseText<Base, Target>> => postgresJsonb.traverseText<Base, Target>(base as Base, normalizeTarget(target))
+}
+
+const jsonbPredicates = {
   contains: <
     Left extends PostgresJsonExpression<any>,
     Right extends Parameters<typeof postgresJsonb.contains>[1]
@@ -938,7 +961,10 @@ const jsonb = {
       base: Base & JsonbBaseGuard<Base, "jsonb.hasAllKeys">,
       ...keys: Keys
     ): JsonPredicateExpression<Base>
-  },
+  }
+}
+
+const jsonbMutations = {
   delete: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
     if (args.length === 1) {
       const [first] = args
@@ -1074,12 +1100,10 @@ const jsonb = {
       never,
       DialectOf<Base>
     >
-  },
-  concat: postgresJsonb.concat,
-  merge: postgresJsonb.merge,
-  buildObject: postgresJsonb.buildObject,
-  buildArray: postgresJsonb.buildArray,
-  toJsonb: postgresJsonb.toJsonb,
+  }
+}
+
+const jsonbPathFunctions = {
   typeOf: <
     Base extends PostgresJsonExpression<any>
   >(
@@ -1099,7 +1123,7 @@ const jsonb = {
     Base extends PostgresJsonExpression<any>
   >(
     base: Base & JsonbBaseGuard<Base, "jsonb.stripNulls">
-  ) => postgresJsonb.stripNulls(base as Base),
+  ): ReturnType<typeof postgresJsonb.stripNulls<Base>> => postgresJsonb.stripNulls(base as Base),
   pathExists: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
     if (args.length === 1) {
       const [first] = args
@@ -1126,24 +1150,32 @@ const jsonb = {
   ) => postgresJsonb.pathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe">
 }
 
+const jsonb: typeof jsonbPaths & typeof jsonbPredicates & typeof jsonbMutations & typeof jsonbFunctions & typeof jsonbPathFunctions = {
+  ...jsonbPaths,
+  ...jsonbPredicates,
+  ...jsonbMutations,
+  ...jsonbFunctions,
+  ...jsonbPathFunctions
+}
+
 /** Postgres shared JSON helpers for exact paths and functions that work on both json and jsonb. */
 export { json }
-export const get = json.get
-export const access = json.access
-export const traverse = json.traverse
-export const text = json.text
-export const accessText = json.accessText
-export const traverseText = json.traverseText
-export const buildObject = json.buildObject
-export const buildArray = json.buildArray
-export const toJson = json.toJson
-export const typeOf = json.typeOf
-export const length = json.length
-export const keys = json.keys
-export const stripNulls = json.stripNulls
-export const pathMatch = json.pathMatch
-export const delete_ = json.delete
+export const get: typeof json.get = json.get
+export const access: typeof json.access = json.access
+export const traverse: typeof json.traverse = json.traverse
+export const text: typeof json.text = json.text
+export const accessText: typeof json.accessText = json.accessText
+export const traverseText: typeof json.traverseText = json.traverseText
+export const buildObject: typeof json.buildObject = json.buildObject
+export const buildArray: typeof json.buildArray = json.buildArray
+export const toJson: typeof json.toJson = json.toJson
+export const typeOf: typeof json.typeOf = json.typeOf
+export const length: typeof json.length = json.length
+export const keys: typeof json.keys = json.keys
+export const stripNulls: typeof json.stripNulls = json.stripNulls
+export const pathMatch: typeof json.pathMatch = json.pathMatch
+export const delete_: typeof json.delete = json.delete
 export { delete_ as delete }
-export const remove = json.remove
+export const remove: typeof json.remove = json.remove
 /** Postgres jsonb-only helpers for containment, mutation, wildcard paths, and SQL/JSON path predicates. */
 export { jsonb }

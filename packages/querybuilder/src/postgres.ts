@@ -1,5 +1,6 @@
 /** Postgres-specific column extensions. Portable columns are exported from `effect-qb`. */
 export * as Column from "./postgres/column-extension.js"
+export type { PostgresCheckedColumn } from "./postgres/internal/json-schema.js"
 /** Postgres datatype witnesses and coercion families. */
 export * as Datatypes from "./postgres/datatypes/index.js"
 /** Postgres SQLSTATE catalog and error normalization helpers. */
