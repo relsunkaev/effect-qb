@@ -28,6 +28,9 @@ type TargetTable = Table.AnyTable<"postgres" | "standard"> & {
 
 type Row = Record<string, unknown>
 type Rows = readonly [Row, ...Row[]]
+type ExactInsertRow<Target extends TargetTable, Input> = Input extends unknown
+  ? Input & Record<Exclude<keyof Input, keyof Table.InsertOf<Target>>, never>
+  : never
 
 const renderInsert = renderPostgresPlan as (plan: Plan.Plan.Any) => PostgresRenderResult
 const insertSource = Query.values as (rows: Rows) => Plan.AnyValuesInput
@@ -89,7 +92,7 @@ const writeBatch = (
 /** Inserts rows in order within one transaction. Omitted columns use their defaults. */
 export const insertMany = <Target extends TargetTable, Input extends Table.InsertOf<NoInfer<Target>>>(
   table: Target,
-  rows: readonly (Input & Record<Exclude<keyof Input, keyof Table.InsertOf<NoInfer<Target>>>, never>)[],
+  rows: readonly (Input & ExactInsertRow<NoInfer<Target>, Input>)[],
   options: InsertManyOptions = {}
 ): Effect.Effect<void, BulkInsertError | PostgresDriverError, SqlClient.SqlClient> => {
   const maxParameters = options.maxParameters ?? postgresParameterLimit
