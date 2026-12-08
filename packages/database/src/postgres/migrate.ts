@@ -146,44 +146,57 @@ const renderStatements = (statements: readonly string[]): string =>
     .map((statement) => statement.endsWith(";") ? statement : `${statement};`)
     .join("\n")
 
-const parseMigrationSections = (
+const migrationMarkers = async (sql: string, bytes: Uint8Array) => {
+  if (!sql.includes(MIGRATION_UP_MARKER) && !sql.includes(MIGRATION_DOWN_MARKER)) return []
+  const { scan } = await import("libpg-query")
+  const { tokens } = await scan(sql)
+  const decoder = new TextDecoder()
+  // Scanner positions refer to UTF-8 bytes.
+  const newline = 0x0a
+  const markers: { readonly section: "up" | "down"; readonly start: number; readonly end: number }[] = []
+  for (const token of tokens) {
+    if (token.tokenName !== "SQL_COMMENT") continue
+    const comment = token.text.trimEnd()
+    if (comment !== MIGRATION_UP_MARKER && comment !== MIGRATION_DOWN_MARKER) continue
+    const start = token.start === 0 ? 0 : bytes.lastIndexOf(newline, token.start - 1) + 1
+    if (decoder.decode(bytes.subarray(start, token.start)).trim() !== "") continue
+    markers.push({
+      section: comment === MIGRATION_UP_MARKER ? "up" : "down",
+      start,
+      end: bytes[token.end] === newline ? token.end + 1 : token.end
+    })
+  }
+  return markers
+}
+
+const parseMigrationSections = async (
   contents: string
-): {
+): Promise<{
   readonly sql: string
   readonly downSql?: string
-} => {
-  const normalized = contents.replaceAll("\r\n", "\n")
+}> => {
+  const normalized = normalizeMigrationContents(contents)
   if (!normalized.includes(MIGRATION_UP_MARKER)) {
-    const sql = normalized.trim()
-    return {
-      sql
-    }
+    return { sql: normalized.trim() }
   }
-
-  const lines = normalized.split("\n")
-  let section: "up" | "down" | undefined
-  const upLines: string[] = []
-  const downLines: string[] = []
-  for (const line of lines) {
-    const marker = line.trim()
-    if (marker === MIGRATION_UP_MARKER) {
-      section = "up"
-      continue
-    }
-    if (marker === MIGRATION_DOWN_MARKER) {
-      section = "down"
-      continue
-    }
-    if (section === "down") {
-      downLines.push(line)
-    } else {
-      upLines.push(line)
-    }
+  const bytes = new TextEncoder().encode(normalized)
+  const markers = await migrationMarkers(normalized, bytes)
+  if (!markers.some(({ section }) => section === "up")) {
+    return { sql: normalized.trim() }
   }
-  const sql = upLines.join("\n").trim()
-  const downSql = downLines.join("\n").trim()
+  const decoder = new TextDecoder()
+  const sections = { up: "", down: "" }
+  let section: "up" | "down" = "up"
+  let start = 0
+  for (const marker of markers) {
+    sections[section] += decoder.decode(bytes.subarray(start, marker.start))
+    section = marker.section
+    start = marker.end
+  }
+  sections[section] += decoder.decode(bytes.subarray(start))
+  const downSql = sections.down.trim()
   return {
-    sql,
+    sql: sections.up.trim(),
     downSql: downSql.length > 0 ? downSql : undefined
   }
 }
@@ -246,14 +259,14 @@ export interface SqlMigration {
 
 const validateSqlMigrationSection = (sql: string, section: "up" | "down") =>
   Effect.tryPromise(async () => {
-    if (normalizeMigrationContents(sql).split("\n").some((line) =>
-      line.trim() === MIGRATION_UP_MARKER || line.trim() === MIGRATION_DOWN_MARKER)) {
+    const normalized = normalizeMigrationContents(sql)
+    if ((await migrationMarkers(normalized, new TextEncoder().encode(normalized))).length > 0) {
       throw new Error(`The ${section} SQL contains a reserved effect-db migration marker`)
     }
     if ((await postgresStatements(sql, { rejectTransactionControl: true })).length === 0) {
       throw new Error(`The ${section} SQL must contain a PostgreSQL statement`)
     }
-    return normalizeMigrationContents(sql).trim()
+    return normalized.trim()
   })
 
 /** Adds authored SQL to the same numbered migration ledger as generated schema changes. */
@@ -304,7 +317,7 @@ export const readPendingMigrationFilesEffect = (
       }
       const filePath = paths.join(directory, name)
       const contents = yield* fs.readFileString(filePath)
-      const parsed = parseMigrationSections(contents)
+      const parsed = yield* Effect.tryPromise(() => parseMigrationSections(contents))
       pending.push({
         name,
         path: filePath,

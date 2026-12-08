@@ -104,6 +104,20 @@ describe("postgres migrations", () => {
     }
   })
 
+  test("preserves marker text in unsectioned SQL strings and block comments", async () => {
+    const sql = `/* é😀\n-- effect-db:up\n*/\nselect $$\n-- effect-db:down\n$$;`
+    const [file] = await Effect.runPromise(readMigrationFilesEffect("/migrations").pipe(
+      Effect.provide(FileSystem.layerNoop({
+        makeDirectory: () => Effect.void,
+        readDirectory: () => Effect.succeed(["0001_plain.sql"]),
+        readFileString: () => Effect.succeed(sql)
+      })),
+      Effect.provide(Path.layer)
+    ))
+    expect(file?.sql).toBe(sql)
+    expect(file?.downSql).toBeUndefined()
+  })
+
   test("renders quoted qualified migration table identifiers", async () => {
     const statements: string[] = []
     const sql = {

@@ -26,6 +26,7 @@ test("postgres cli migrates procedural scripts atomically and rolls back every s
     await writeFile(join(directory, "0001_procedural.sql"), `-- effect-db:up
 -- é😀; byte offsets must not become JavaScript indexes
 DO $body$ BEGIN
+  -- effect-db:down
   INSERT INTO "${schemaName}".users (id, email) VALUES ('first', 'é😀;quoted');
 END $body$;
 CREATE FUNCTION "${schemaName}".label() RETURNS text LANGUAGE SQL
@@ -107,6 +108,10 @@ test("postgres cli versions and rolls back SQL-managed views, grants, RLS, trigg
     await writeFile(invalid, "BEGIN; SELECT 1; COMMIT;")
     const invalidResult = await runCli("migrate", "new", "--config", config, "--name", "invalid", "--up-file", invalid)
     expect(invalidResult.exitCode).not.toBe(0)
+    await writeFile(invalid, "-- effect-db:down\nSELECT 1;")
+    const reservedMarker = await runCli("migrate", "new", "--config", config, "--name", "invalid", "--up-file", invalid)
+    expect(reservedMarker.exitCode).not.toBe(0)
+    expect(reservedMarker.stderr).toContain("reserved effect-db migration marker")
 
     await writeFile(upFile, `
 CREATE SCHEMA ${schema};
@@ -118,6 +123,7 @@ ALTER TABLE ${schema}.users ENABLE ROW LEVEL SECURITY;
 CREATE POLICY visible_users ON ${schema}.users FOR SELECT TO ${role} USING (id <> 'private');
 CREATE FUNCTION ${schema}.normalize_email() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  -- effect-db:up
   NEW.email = lower(NEW.email);
   RETURN NEW;
 END
