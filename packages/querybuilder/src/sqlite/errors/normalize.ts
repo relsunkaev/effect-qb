@@ -212,17 +212,30 @@ export const normalizeSqliteDriverError = (
   } as UnknownSqliteDriverError
 }
 
-/** Type guard for a specific SQLite catalog symbol. */
-export const hasSymbol = <Symbol extends SqliteErrorSymbol>(
-  error: SqliteDriverError | { readonly symbol?: string },
+/** Type guard for a SQLite catalog symbol. Raw errors narrow to their symbol. */
+export function hasSymbol<Symbol extends SqliteErrorSymbol>(
+  error: SqliteDriverError,
   symbol: Symbol
-): error is KnownSqliteErrorBySymbol<Symbol> =>
-  "symbol" in error && error.symbol === symbol
+): error is KnownSqliteErrorBySymbol<Symbol>
+export function hasSymbol<Symbol extends SqliteErrorSymbol>(error: unknown, symbol: Symbol): error is { readonly symbol: Symbol }
+export function hasSymbol(error: unknown, symbol: SqliteErrorSymbol): boolean {
+  return isRecord(error) && error.symbol === symbol
+}
 
-/** Type guard for a specific documented SQLite error number. */
-export const hasNumber = <Number extends SqliteErrorNumber>(
-  error: SqliteDriverError | { readonly number?: string; readonly errno?: string | number },
+type RawErrno<Number extends string> = Number | (Number extends `${infer Value extends number}` ? Value : never)
+
+/** Matches the catalog number of a normalized SQLite error or the number reported by a raw error. */
+export function hasNumber<Number extends SqliteErrorNumber>(
+  error: SqliteDriverError,
   number: Number
-): error is KnownSqliteError & { readonly number: Number } =>
-  ("number" in error && error.number === number) ||
-  ("errno" in error && String(error.errno) === number)
+): error is KnownSqliteError & { readonly number: Number }
+export function hasNumber<Number extends SqliteErrorNumber>(
+  error: unknown,
+  number: Number
+): error is { readonly number: Number } | { readonly errno: RawErrno<Number> }
+export function hasNumber(error: unknown, number: SqliteErrorNumber): boolean {
+  if (!isRecord(error)) return false
+  if (typeof error.number === "string") return error.number === number
+  if (error._tag === "@sqlite/unknown/code" || error._tag === "@sqlite/unknown/driver") return false
+  return error.errno === number || (typeof error.errno === "number" && String(error.errno) === number)
+}

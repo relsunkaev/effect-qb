@@ -214,20 +214,30 @@ export const normalizeMysqlDriverError = (
   } as UnknownMysqlDriverError
 }
 
-/** Type guard for a specific MySQL catalog symbol. */
-export const hasSymbol = <Symbol extends MysqlErrorSymbol>(
-  error: MysqlDriverError | { readonly symbol?: string },
+/** Type guard for a MySQL catalog symbol. Raw errors narrow to their symbol. */
+export function hasSymbol<Symbol extends MysqlErrorSymbol>(
+  error: MysqlDriverError,
   symbol: Symbol
-): error is KnownMysqlErrorBySymbol<Symbol> =>
-  (typeof error === "object" &&
-    error !== null &&
-    error instanceof mysqlKnownErrorClassesBySymbol[symbol]) ||
-  ("symbol" in error && error.symbol === symbol)
+): error is KnownMysqlErrorBySymbol<Symbol>
+export function hasSymbol<Symbol extends MysqlErrorSymbol>(error: unknown, symbol: Symbol): error is { readonly symbol: Symbol }
+export function hasSymbol(error: unknown, symbol: MysqlErrorSymbol): boolean {
+  return isRecord(error) && error.symbol === symbol
+}
 
-/** Type guard for a specific documented MySQL error number. */
-export const hasNumber = <Number extends MysqlErrorNumber>(
-  error: MysqlDriverError | { readonly number?: string; readonly errno?: string | number },
+type RawErrno<Number extends string> = Number | (Number extends `${infer Value extends number}` ? Value : never)
+
+/** Matches the catalog number of a normalized MySQL error or the number reported by a raw error. */
+export function hasNumber<Number extends MysqlErrorNumber>(
+  error: MysqlDriverError,
   number: Number
-): error is KnownMysqlError & { readonly number: Number } =>
-  ("number" in error && error.number === number) ||
-  ("errno" in error && String(error.errno) === number)
+): error is KnownMysqlError & { readonly number: Number }
+export function hasNumber<Number extends MysqlErrorNumber>(
+  error: unknown,
+  number: Number
+): error is { readonly number: Number } | { readonly errno: RawErrno<Number> }
+export function hasNumber(error: unknown, number: MysqlErrorNumber): boolean {
+  if (!isRecord(error)) return false
+  if (typeof error.number === "string") return error.number === number
+  if (error._tag === "@mysql/unknown/code" || error._tag === "@mysql/unknown/driver") return false
+  return error.errno === number || (typeof error.errno === "number" && String(error.errno) === number)
+}

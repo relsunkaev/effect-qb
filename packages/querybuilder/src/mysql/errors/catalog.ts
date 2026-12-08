@@ -51643,10 +51643,10 @@ export type MysqlErrorTag<Symbol extends MysqlErrorSymbol = MysqlErrorSymbol> = 
 export type MysqlErrorDescriptorsByNumber<Number extends MysqlErrorNumber = MysqlErrorNumber> = (typeof mysqlErrorCatalogByNumber)[Number]
 
 export const isMysqlErrorSymbol = (value: string): value is MysqlErrorSymbol =>
-  value in mysqlErrorCatalogBySymbol
+  Object.hasOwn(mysqlErrorCatalogBySymbol, value)
 
 export const isMysqlErrorNumber = (value: string): value is MysqlErrorNumber =>
-  value in mysqlErrorCatalogByNumber
+  Object.hasOwn(mysqlErrorCatalogByNumber, value)
 
 export const getMysqlErrorDescriptor = <Symbol extends MysqlErrorSymbol>(symbol: Symbol): MysqlErrorDescriptor<Symbol> =>
   mysqlErrorCatalogBySymbol[symbol]
@@ -51658,5 +51658,8 @@ export const findMysqlErrorDescriptorsByNumber = <Number extends MysqlErrorNumbe
 
 export const findMysqlErrorDescriptorsByNumberLoose = (
   value: string | number
-): readonly MysqlErrorDescriptor[] | undefined =>
-  mysqlErrorCatalogByNumber[String(value) as MysqlErrorNumber]
+): readonly MysqlErrorDescriptor[] | undefined => {
+  const number = String(value)
+  const catalog: Readonly<Record<string, readonly MysqlErrorDescriptor[]>> = mysqlErrorCatalogByNumber
+  return Object.hasOwn(catalog, number) ? catalog[number] : undefined
+}
