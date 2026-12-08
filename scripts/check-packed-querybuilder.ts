@@ -8,6 +8,7 @@ const cwd = process.cwd()
 const querybuilderPackageDir = join(cwd, "packages", "querybuilder")
 const databasePackageDir = join(cwd, "packages", "database")
 const postgresUrl = process.env.EFFECT_DB_SMOKE_POSTGRES_URL
+const tsgo = join(cwd, "node_modules", ".bin", "tsgo")
 
 const querybuilderTarballPath = async () => {
   const proc = Bun.spawn([
@@ -66,6 +67,102 @@ const run = async (
   }
 }
 
+const consumerInstallEnv = (home: string) => ({
+  PATH: process.env.PATH,
+  HOME: home,
+  USERPROFILE: home,
+  TMPDIR: tmpdir(),
+  SystemRoot: process.env.SystemRoot
+})
+
+const verifyTypeExports = async (packageDir: string) => {
+  const { exports } = await Bun.file(join(packageDir, "package.json")).json() as {
+    exports: Record<string, string | { types?: string }>
+  }
+  for (const [subpath, entry] of Object.entries(exports)) {
+    if (typeof entry === "string") continue
+    if (!entry.types?.endsWith(".d.ts") || !await Bun.file(join(packageDir, entry.types)).exists()) {
+      throw new Error(`effect-qb export ${subpath} must resolve to a packed declaration file`)
+    }
+  }
+}
+
+const verifyCompositeConsumer = async (consumerDir: string) => {
+  const schema = await Bun.file(join(cwd, "scripts", "fixtures", "packed-schema.ts")).text()
+  await Bun.write(join(consumerDir, "schema.ts"), schema)
+  await Bun.write(join(consumerDir, "tsconfig.schema.json"), JSON.stringify({
+    extends: "./tsconfig.json",
+    compilerOptions: {
+      module: "NodeNext",
+      moduleResolution: "NodeNext",
+      allowImportingTsExtensions: false,
+      composite: true,
+      declaration: true,
+      emitDeclarationOnly: true,
+      noEmit: false,
+      outDir: "dist"
+    },
+    files: ["schema.ts"],
+    include: []
+  }))
+  await run([tsgo, "-p", "tsconfig.schema.json"], consumerDir)
+
+  const declaration = await Bun.file(join(consumerDir, "dist", "schema.d.ts")).text()
+  if (/node_modules|effect-qb\/dist\/|effect-qb\/src\//.test(declaration)) {
+    throw new Error(`Packed schema declaration references private package paths:\n${declaration}`)
+  }
+
+  const useSchema = await Bun.file(join(cwd, "scripts", "fixtures", "packed-schema-consumer.ts")).text()
+  await Bun.write(join(consumerDir, "use-schema.ts"), useSchema)
+  await Bun.write(join(consumerDir, "tsconfig.schema-consumer.json"), JSON.stringify({
+    extends: "./tsconfig.json",
+    compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" },
+    files: ["use-schema.ts"],
+    include: []
+  }))
+  await run([tsgo, "-p", "tsconfig.schema-consumer.json"], consumerDir)
+}
+
+const verifyPnpmCli = async (effectVersion: string, packedTarball: string, packedDatabaseTarball: string) => {
+  const consumerDir = await mkdtemp(join(tmpdir(), "effect-db-pnpm-smoke-"))
+  try {
+    const qbTarball = `file:${packedTarball}`
+    await Bun.write(join(consumerDir, "pnpm-workspace.yaml"), `
+nodeLinker: isolated
+hoist: false
+strictPeerDependencies: true
+overrides:
+  effect-qb: ${JSON.stringify(qbTarball)}
+`)
+    await Bun.write(join(consumerDir, "package.json"), JSON.stringify({
+      name: "effect-db-pnpm-smoke",
+      private: true,
+      dependencies: {
+        effect: effectVersion,
+        "@effect/sql-pg": effectVersion,
+        "@effect/platform-node": effectVersion,
+        "@effect/platform-node-shared": effectVersion,
+        "effect-db": `file:${packedDatabaseTarball}`
+      }
+    }))
+    const installHome = join(consumerDir, ".install-home")
+    await mkdir(installHome)
+    await run([
+      process.execPath, "x", "--package", "pnpm@11.25.0", "pnpm",
+      "install", "--registry=https://registry.npmjs.org"
+    ], consumerDir, consumerInstallEnv(installHome))
+
+    for (const modules of ["node_modules", "node_modules/.pnpm/node_modules"]) {
+      if (await Bun.file(join(consumerDir, modules, "pgsql-ast-parser", "package.json")).exists()) {
+        throw new Error(`pnpm hoisted the transitive parser dependency to ${modules}`)
+      }
+    }
+    await run([join(consumerDir, "node_modules", ".bin", "effectdb"), "push", "--dry-run", "--help"], consumerDir)
+  } finally {
+    await rm(consumerDir, { recursive: true, force: true })
+  }
+}
+
 const verifyConsumer = async (effectVersion: string, packedTarball: string, packedDatabaseTarball: string) => {
   const consumerDir = await mkdtemp(join(tmpdir(), "effect-qb-pack-smoke-"))
   const nodeOnlyBinDir = await mkdtemp(join(tmpdir(), "effect-db-node-bin-"))
@@ -101,6 +198,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
         allowImportingTsExtensions: true,
         verbatimModuleSyntax: true,
         strict: true,
+        exactOptionalPropertyTypes: true,
         types: ["node"],
         noEmit: true,
         skipLibCheck: true
@@ -252,19 +350,16 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
       process.execPath, "install", "--no-save",
       "--registry=https://registry.npmjs.org",
       `--cache-dir=${join(installHome, "cache")}`
-    ], consumerDir, {
-      PATH: process.env.PATH,
-      HOME: installHome,
-      USERPROFILE: installHome,
-      TMPDIR: tmpdir(),
-      SystemRoot: process.env.SystemRoot
-    })
+    ], consumerDir, consumerInstallEnv(installHome))
     // Bun warns on incompatible peers without failing the install.
     await run(["bunx", "npm", "ls", "effect", "--all"], consumerDir)
     await Bun.write(join(consumerDir, "node-sqlite.ts"), await Bun.file(join(cwd, "scripts", "fixtures", "node-sqlite.ts")).text())
     console.log(`Checking packed consumers on Effect ${effectVersion}`)
-    console.log(await verifyRuntimeBundles(join(consumerDir, "node_modules", "effect-qb")))
-    await run([join(cwd, "node_modules", ".bin", "tsgo"), "-p", "tsconfig.json"], consumerDir)
+    const installedQuerybuilder = join(consumerDir, "node_modules", "effect-qb")
+    await verifyTypeExports(installedQuerybuilder)
+    console.log(await verifyRuntimeBundles(installedQuerybuilder))
+    await run([tsgo, "-p", "tsconfig.json"], consumerDir)
+    await verifyCompositeConsumer(consumerDir)
 
     const nodePath = Bun.which("node")
     if (nodePath === null) {
@@ -431,6 +526,7 @@ const workspace = await Bun.file(join(cwd, "package.json")).json() as { devDepen
 const packedTarball = await querybuilderTarballPath()
 const packedDatabaseTarball = await databaseTarballPath()
 try {
+  await verifyPnpmCli(workspace.devDependencies.effect!, packedTarball, packedDatabaseTarball)
   for (const version of new Set([workspace.devDependencies.effect!, "4.0.0", "4.2.0"])) {
     await verifyConsumer(version, packedTarball, packedDatabaseTarball)
   }
