@@ -31,11 +31,17 @@ export const returning = (selection: Query.SelectionShape) =>
 export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
   const values = (rows: readonly [Record<string, any>, ...Record<string, any>[]]) => {
     const [first, ...rest] = rows
+    if (first === undefined) throw new Error("values requires at least one row")
     const normalizedRows = [
       ctx.normalizeValuesRow(first),
       ...rest.map((row) => ctx.normalizeValuesRow(row))
     ] satisfies readonly [Record<string, Expression.Any>, ...Record<string, Expression.Any>[]]
-    const columnNames = Object.keys(normalizedRows[0]!)
+    const columnNames = Object.keys(normalizedRows[0])
+    if (columnNames.length === 0) throw new Error("values rows must project at least one column")
+    if (normalizedRows.some((row) => Object.keys(row).length !== columnNames.length ||
+      !columnNames.every((name) => Object.hasOwn(row, name)))) {
+      throw new Error("values rows must project the same columns")
+    }
     return Object.assign(Object.create(ctx.ValuesInputProto), {
       kind: "values",
       dialect: ctx.profile.dialect,
@@ -45,6 +51,15 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
   }
 
   const unnest = (columns: Record<string, readonly any[]>, alias: string) => {
+    const columnValues = Object.values(columns)
+    const first = columnValues[0]
+    if (first === undefined) throw new Error("unnest requires at least one column array")
+    if (columnValues.some((values) => !Array.isArray(values) || values.length === 0)) {
+      throw new Error("unnest column arrays must contain at least one value")
+    }
+    if (columnValues.some((values) => values.length !== first.length)) {
+      throw new Error("unnest column arrays must have the same length")
+    }
     const normalizedColumns = ctx.normalizeUnnestColumns(columns)
     const columnNames = Object.keys(normalizedColumns)
     const firstRow = Object.fromEntries(
