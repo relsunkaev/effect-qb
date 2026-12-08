@@ -755,16 +755,16 @@ test("postgres cli applies pending migrations from alternate dirs and tables in 
     expect(initialPush.exitCode, initialPush.stdout + initialPush.stderr).toBe(0)
 
     await mkdir(join(workspace, "db", "migrations"), { recursive: true })
-    await Bun.write(join(workspace, "db", "migrations", "0002_add_nickname.sql"), `alter table "${schemaName}"."users" add column "nickname" text;\n`)
-    await Bun.write(join(workspace, "db", "migrations", "0010_add_title.sql"), `alter table "${schemaName}"."users" add column "title" text;\n`)
-    await Bun.write(join(workspace, "db", "migrations", "0001_add_slug.sql"), `alter table "${schemaName}"."users" add column "slug" text;\n`)
+    await Bun.write(join(workspace, "db", "migrations", "9999_add_nickname.sql"), `alter table "${schemaName}"."users" add column "nickname" text;\n`)
+    await Bun.write(join(workspace, "db", "migrations", "10000_add_title.sql"), `alter table "${schemaName}"."users" add column "title" text;\n`)
+    await Bun.write(join(workspace, "db", "migrations", "9998_add_slug.sql"), `alter table "${schemaName}"."users" add column "slug" text;\n`)
 
     const migrateUp = await runCli("migrate", "up", "--config", config)
     expect(migrateUp.exitCode, migrateUp.stdout + migrateUp.stderr).toBe(0)
     expect(migrateUp.stderr).toContain("applied 3 migration(s)")
-    expect(migrateUp.stderr).toContain("0001_add_slug.sql")
-    expect(migrateUp.stderr).toContain("0002_add_nickname.sql")
-    expect(migrateUp.stderr).toContain("0010_add_title.sql")
+    expect(migrateUp.stderr).toContain("9998_add_slug.sql")
+    expect(migrateUp.stderr).toContain("9999_add_nickname.sql")
+    expect(migrateUp.stderr).toContain("10000_add_title.sql")
 
     expect(await listColumns(schemaName, "users")).toEqual([
       { column_name: "id" },
@@ -777,12 +777,12 @@ test("postgres cli applies pending migrations from alternate dirs and tables in 
     const recordedMigrations = await execPostgres(`
       select name
       from "${schemaName}"."migration_log"
-      order by name
+      order by id
     `)
     expect(recordedMigrations).toEqual([
-      { name: "0001_add_slug.sql" },
-      { name: "0002_add_nickname.sql" },
-      { name: "0010_add_title.sql" }
+      { name: "9998_add_slug.sql" },
+      { name: "9999_add_nickname.sql" },
+      { name: "10000_add_title.sql" }
     ])
 
     const secondUp = await runCli("migrate", "up", "--config", config)

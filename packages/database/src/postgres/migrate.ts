@@ -88,6 +88,20 @@ const sanitizeName = (value: string): string =>
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "") || "migration"
 
+const migrationSequence = (name: string): bigint | undefined => {
+  const prefix = /^(\d+)_/.exec(name)?.[1]
+  return prefix === undefined ? undefined : BigInt(prefix)
+}
+
+const orderMigrationNames = (names: readonly string[]): readonly string[] => {
+  const entries = names.toSorted().map((name) => ({ name, sequence: migrationSequence(name) }))
+  const numbered = entries.flatMap(({ name, sequence }) => sequence === undefined ? [] : [{ name, sequence }])
+    .sort((left, right) => left.sequence < right.sequence ? -1 : left.sequence > right.sequence ? 1 : 0)
+  // Keep legacy unnumbered files in their lexical positions.
+  let index = 0
+  return entries.map(({ name, sequence }) => sequence === undefined ? name : numbered[index++]!.name)
+}
+
 const migrationTableSql = (tableName: string): string =>
   `create table if not exists ${qualifyIdentifier(tableName)} (
     id bigint generated always as identity primary key,
@@ -208,12 +222,11 @@ const writeMigrationContentsEffect = (
     const directory = paths.resolve(migrationsDir)
     yield* fs.makeDirectory(directory, { recursive: true })
     const files = (yield* fs.readDirectory(directory)).filter((file) => file.endsWith(".sql"))
-    const nextNumber = files
-      .map((file) => /^(\d+)_/.exec(file)?.[1])
-      .filter((value): value is string => value !== undefined)
-      .map((value) => Number(value))
-      .reduce((max, current) => Math.max(max, current), 0) + 1
-    const fileName = `${String(nextNumber).padStart(4, "0")}_${sanitizeName(name)}.sql`
+    const lastNumber = files.reduce((last, file) => {
+      const sequence = migrationSequence(file) ?? 0n
+      return sequence > last ? sequence : last
+    }, 0n)
+    const fileName = `${String(lastNumber + 1n).padStart(4, "0")}_${sanitizeName(name)}.sql`
     const filePath = paths.join(directory, fileName)
     yield* fs.writeFileString(filePath, `${contents}\n`, { flag: "wx" })
     return filePath
@@ -283,16 +296,13 @@ export const readPendingMigrationFilesEffect = (
     const paths = yield* Path.Path
     const directory = paths.resolve(migrationsDir)
     yield* fs.makeDirectory(directory, { recursive: true })
-    const files = (yield* fs.readDirectory(directory))
-      .filter((file) => file.endsWith(".sql"))
-      .map((file) => paths.join(directory, file))
-      .sort()
+    const names = (yield* fs.readDirectory(directory)).filter((file) => file.endsWith(".sql"))
     const pending: MigrationFile[] = []
-    for (const filePath of files) {
-      const name = paths.basename(filePath)
+    for (const name of orderMigrationNames(names)) {
       if (appliedNames.has(name)) {
         continue
       }
+      const filePath = paths.join(directory, name)
       const contents = yield* fs.readFileString(filePath)
       const parsed = parseMigrationSections(contents)
       pending.push({

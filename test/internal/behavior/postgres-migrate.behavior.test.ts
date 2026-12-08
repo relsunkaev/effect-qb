@@ -62,6 +62,20 @@ describe("postgres migrations", () => {
     }])
   })
 
+  test("allocates migration numbers across the four-digit boundary", async () => {
+    const path = await Effect.runPromise(
+      writeMigrationFileEffect("/migrations", "add users", []).pipe(
+        Effect.provide(FileSystem.layerNoop({
+          makeDirectory: () => Effect.void,
+          readDirectory: () => Effect.succeed(["0002_initial.sql", "9999_previous.sql"]),
+          writeFileString: () => Effect.void
+        })),
+        Effect.provide(Path.layer)
+      )
+    )
+    expect(path).toBe("/migrations/10000_add_users.sql")
+  })
+
   test("parses up and down sections and normalizes checksum line endings", async () => {
     const tempDir = await mkdtemp(join(repoRoot, "test/.tmp-postgres-migrate-"))
     try {
