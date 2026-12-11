@@ -468,8 +468,11 @@ export type InsertDirectSource =
 
 export type FromInput = CoreQuery.SourceLike | InsertDirectSource
 
-/** Table inputs carry the name, dialect and selection used by FROM and JOIN. */
-type ClauseTable<Name extends string, Dialect extends string, Selection> = Plan.RowSet<Selection, never, {}, Dialect> & {
+declare const ClauseTableTypeId: unique symbol
+
+/** Table inputs carry the name, dialect and witness keys used by FROM and JOIN. */
+type ClauseTable<Name extends string, Dialect extends string, WitnessKeys extends string> = Plan.RowSet<unknown, never, {}, Dialect> & {
+  readonly [ClauseTableTypeId]: WitnessKeys
   readonly [Table.TypeId]: {
     readonly name: Name
     readonly baseName: string
@@ -483,9 +486,15 @@ export type ClauseSource<Source extends FromInput> =
       ? Source extends { readonly kind: "values" | "unnest" } ? Source : ClauseTable<
           Source[typeof Table.TypeId]["name"],
           Source[typeof Plan.TypeId]["dialect"],
-          Source[typeof Plan.TypeId]["selection"]
+          CoreQuery.PresenceWitnessKeysOfSource<Source>
         >
       : Source
+
+export type ClausePresenceWitnessKeys<Source extends CoreQuery.SourceLike> =
+  0 extends (1 & Source) ? CoreQuery.PresenceWitnessKeysOfSource<Source> :
+    Source extends { readonly [ClauseTableTypeId]: infer Keys extends string }
+      ? Keys
+      : CoreQuery.PresenceWitnessKeysOfSource<Source>
 
 export type SourceDialectConstraint<
   CurrentSource extends CoreQuery.SourceLike,
@@ -537,7 +546,7 @@ export type SelectFromResult<
 > = CoreQuery.QueryPlan<
   CoreQuery.SelectionOfPlan<PlanValue>,
   Exclude<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
-  CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<CurrentSource>, "required", TrueFormula, CoreQuery.PresenceWitnessKeysOfSource<CurrentSource>>,
+  CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<CurrentSource>, "required", TrueFormula, ClausePresenceWitnessKeys<CurrentSource>>,
   CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
   CoreQuery.GroupedOfPlan<PlanValue>,
   CoreQuery.SourceNameOf<CurrentSource>,
@@ -561,7 +570,7 @@ export type UpdateFromResult<
     CoreQuery.SourceNameOf<CurrentSource>,
     "required",
     TrueFormula,
-    CoreQuery.PresenceWitnessKeysOfSource<CurrentSource>
+    ClausePresenceWitnessKeys<CurrentSource>
   >,
   CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
   CoreQuery.GroupedOfPlan<PlanValue>,
@@ -756,12 +765,14 @@ export type PublicStructuredFromConstraint<
       : FromPlanConstraint<MutationTable, PlanValue, CurrentSource, Dialect>
     : FromPlanConstraint<MutationTable, PlanValue, CurrentSource, Dialect>
 
-export type PublicNonStructuredFromApi<EngineDialect extends string, MutationTable extends Table.AnyTable<string>> = <CurrentSource extends Exclude<FromInput, CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.AnyTableFunctionSource>>(
-  source: CurrentSource
-) =>
+export type FromPlan<MutationTable extends Table.AnyTable<string>, Source extends FromInput, Dialect extends string> =
   <PlanValue extends CoreQuery.Plan.Any>(
-    plan: PlanValue & FromPlanConstraint<MutationTable, PlanValue, ClauseSource<CurrentSource>, EngineDialect>
-  ) => FromPlanResult<PlanValue, ClauseSource<CurrentSource>, EngineDialect>
+    plan: PlanValue & FromPlanConstraint<MutationTable, PlanValue, Source, Dialect>
+  ) => FromPlanResult<PlanValue, Source, Dialect>
+
+export type PublicNonStructuredFromApi<EngineDialect extends string, MutationTable extends Table.AnyTable<string>> = <Source extends Exclude<FromInput, CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.AnyTableFunctionSource>>(
+  source: Source
+) => FromPlan<MutationTable, ClauseSource<Source>, EngineDialect>
 
 export type SetOperationApi<EngineDialect extends string> = <
     LeftPlanValue extends CoreQuery.Plan.Any,

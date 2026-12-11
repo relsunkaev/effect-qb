@@ -26,8 +26,9 @@ as casts, JSON mutations, and conflict targets.
   existing profile. It also holds the common operand and result helpers.
 
 For table inputs, `FROM` and joins project the source name, SQL dialect, and
-selection before typing the pipe callback. TypeScript matches the callback to
-the plan through those source properties.
+keys of non-null columns before typing the pipe callback. The keys let query
+inference determine whether an outer join produced a row without comparing the
+full selection type.
 
 ## Compiler measurements
 

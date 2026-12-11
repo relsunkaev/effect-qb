@@ -17,10 +17,10 @@ import type {
   PlanFactsAfterWhere
 } from "./dsl-expression-types.js"
 import type {
+  ClausePresenceWitnessKeys,
   ClauseSource,
   FromInput,
-  FromPlanConstraint,
-  FromPlanResult,
+  FromPlan,
   MutationOrderLimitSupported,
   RequireSelectStatement,
   RequireWhereStatement,
@@ -144,12 +144,9 @@ export type WhereApi<
       PlanFactsAfterWhere<PlanValue, Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
     >
 
-export type FromApi<EngineDialect extends string, MutationTable extends Table.AnyTable<string>> = <CurrentSource extends FromInput>(
-    source: CurrentSource
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & FromPlanConstraint<MutationTable, PlanValue, ClauseSource<CurrentSource>, EngineDialect>
-    ) => FromPlanResult<PlanValue, ClauseSource<CurrentSource>, EngineDialect>
+export type FromApi<EngineDialect extends string, MutationTable extends Table.AnyTable<string>> = <Source extends FromInput>(
+  source: Source
+) => FromPlan<MutationTable, ClauseSource<Source>, EngineDialect>
 
 type JoinConstraint<PlanValue extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string> =
   (CoreQuery.StatementOfPlan<PlanValue> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
@@ -170,7 +167,7 @@ type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> 
       CoreQuery.SourceNameOf<Source>,
       "required",
       TrueFormula,
-      CoreQuery.PresenceWitnessKeysOfSource<Source>
+      ClausePresenceWitnessKeys<Source>
     >,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source>,
     CoreQuery.GroupedOfPlan<PlanValue>,
@@ -208,7 +205,7 @@ type JoinPlan<
     CoreQuery.SourceNameOf<Source>,
     Kind,
     JoinPresenceFormula<Kind, Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    CoreQuery.PresenceWitnessKeysOfSource<Source>
+    ClausePresenceWitnessKeys<Source>
   >,
   CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source> | DialectOfDialectInput<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
   CoreQuery.GroupedOfPlan<PlanValue>,
