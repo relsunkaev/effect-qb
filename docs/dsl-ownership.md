@@ -25,6 +25,10 @@ as casts, JSON mutations, and conflict targets.
 - `dsl-runtime.ts` binds literals and predicate construction to each dialect's
   existing profile. It also holds the common operand and result helpers.
 
+For table inputs, `FROM` and joins project the source name, SQL dialect, and
+selection before typing the pipe callback. TypeScript matches the callback to
+the plan through those source properties.
+
 ## Compiler measurements
 
 Run the benchmark from the workspace root after building the package.

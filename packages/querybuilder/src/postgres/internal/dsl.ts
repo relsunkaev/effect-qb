@@ -8,9 +8,12 @@ import type {
   JsonValueExpression as DialectJsonValueExpression
 } from "../../internal/query/dsl-json-types.js"
 import type {
+  BinaryJoinApi as DialectBinaryJoinApi,
   CommitApi as DialectCommitApi,
+  CrossJoinApi as DialectCrossJoinApi,
   FromApi as DialectFromApi,
   HavingApi as DialectHavingApi,
+  JoinApi as DialectJoinApi,
   LimitApi as DialectLimitApi,
   OffsetApi as DialectOffsetApi,
   OrderByApi as DialectOrderByApi,
@@ -56,7 +59,6 @@ import type {
   DialectOfDialectStringInput,
   DialectStringExpressionTuple,
   FunctionCallApi,
-  JoinPresenceFormula,
   MergeAggregationTuple,
   MergeAggregationUnion,
   NonEmptyWindowOrderTerms,
@@ -145,7 +147,6 @@ import type {
   NestedMutationRequiredFromValues,
   NestedUpdateValuesNonEmptyConstraint,RequireInsertStatement,
   RequireMutationStatement,RequireSelectStatement,SourceDialectConstraint,
-  SourceRequirementConstraint,
   UnnestColumnsDialect,
   UnnestColumnsInput,
   UnnestColumnsShapeInput,
@@ -3018,9 +3019,6 @@ type MergeOptions<
     readonly whenNotMatched: MergeNotMatchedOption<Target, InsertValues, NotMatchedPredicate>
   }
 
-type RequireJoinStatement<PlanValue extends CoreQuery.Plan.Any> =
-  CoreQuery.StatementOfPlan<PlanValue> extends "select" | "update" | "delete" ? unknown : never
-
 type MutationTargetTupleDialectConstraint<
   Targets extends MutationTargetTuple,
   Dialect extends string
@@ -3347,108 +3345,9 @@ export type FromApi = DialectFromApi<Dialect, MutationTargetLike>
 
 type HavingApi = DialectHavingApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
-  type CrossJoinApi = <CurrentTable extends CoreQuery.SourceLike>(
-    table: CurrentTable
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & RequireJoinStatement<PlanValue> & (
-        keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown
-      ) & (
-        CoreQuery.SourceNameOf<CurrentTable> extends CoreQuery.ScopedNamesOfPlan<PlanValue> ? never : unknown
-      ) & SourceRequirementConstraint<PlanValue, CurrentTable> & SourceDialectConstraint<CurrentTable, Dialect>
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentTable>, never, "cross", CoreQuery.SourceRequiredOf<CurrentTable>>,
-      CoreQuery.AddAvailable<
-        CoreQuery.AvailableOfPlan<PlanValue>,
-        CoreQuery.SourceNameOf<CurrentTable>,
-        "required",
-        TrueFormula,
-        CoreQuery.PresenceWitnessKeysOfSource<CurrentTable>
-      >,
-      CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentTable>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<CurrentTable>,
-      CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentTable>, never, "cross", CoreQuery.SourceRequiredOf<CurrentTable>>,
-      CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<CurrentTable>>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      CoreQuery.FactsOfPlan<PlanValue>
-    >
-
-  type JoinApi = <
-    Kind extends QueryAst.JoinKind,
-    CurrentTable extends CoreQuery.SourceLike,
-    Predicate extends CoreQuery.PredicateInput
-  >(
-    kind: Kind,
-    table: CurrentTable,
-    on: Predicate
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & RequireJoinStatement<PlanValue> & (
-        keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown
-      ) & (
-        CoreQuery.SourceNameOf<CurrentTable> extends CoreQuery.ScopedNamesOfPlan<PlanValue> ? never : unknown
-      ) & SourceRequirementConstraint<PlanValue, CurrentTable> & SourceDialectConstraint<CurrentTable, Dialect>
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentTable>, Predicate, Kind, CoreQuery.SourceRequiredOf<CurrentTable>>,
-      CoreQuery.AvailableAfterJoin<
-        CoreQuery.AvailableOfPlan<PlanValue>,
-        CoreQuery.SourceNameOf<CurrentTable>,
-        Kind,
-        JoinPresenceFormula<Kind, Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-        CoreQuery.PresenceWitnessKeysOfSource<CurrentTable>
-      >,
-      CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentTable> | DialectOfDialectInput<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<CurrentTable>,
-      CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentTable>, Predicate, Kind, CoreQuery.SourceRequiredOf<CurrentTable>>,
-      PlanAssumptionsAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<CurrentTable>>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      PlanFactsAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    >
-
-  type BinaryJoinApi<Kind extends QueryAst.JoinKind> = <
-    CurrentTable extends CoreQuery.SourceLike,
-    Predicate extends CoreQuery.PredicateInput
-  >(
-    table: CurrentTable,
-    on: Predicate
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & RequireJoinStatement<PlanValue> & (
-        keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown
-      ) & (
-        CoreQuery.SourceNameOf<CurrentTable> extends CoreQuery.ScopedNamesOfPlan<PlanValue> ? never : unknown
-      ) & SourceRequirementConstraint<PlanValue, CurrentTable> & SourceDialectConstraint<CurrentTable, Dialect>
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentTable>, Predicate, Kind, CoreQuery.SourceRequiredOf<CurrentTable>>,
-      CoreQuery.AvailableAfterJoin<
-        CoreQuery.AvailableOfPlan<PlanValue>,
-        CoreQuery.SourceNameOf<CurrentTable>,
-        Kind,
-        JoinPresenceFormula<Kind, Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-        CoreQuery.PresenceWitnessKeysOfSource<CurrentTable>
-      >,
-      CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentTable> | DialectOfDialectInput<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<CurrentTable>,
-      CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentTable>, Predicate, Kind, CoreQuery.SourceRequiredOf<CurrentTable>>,
-      PlanAssumptionsAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<CurrentTable>>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      PlanFactsAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    >
+type CrossJoinApi = DialectCrossJoinApi<Dialect>
+type JoinApi = DialectJoinApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+type BinaryJoinApi<Kind extends QueryAst.JoinKind> = DialectBinaryJoinApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Kind>
 
 type OrderByApi = DialectOrderByApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 

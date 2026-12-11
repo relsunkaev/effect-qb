@@ -114,6 +114,25 @@ const fullJoinedPostId: FullJoinedRow["postId"] = null
 void fullJoinedUserId
 void fullJoinedPostId
 
+const author = Std.Table.alias(users, "author")
+const promotedAuthor = Q.select({
+  email: author.email,
+  postTitle: posts.title
+}).pipe(
+  Q.from(author),
+  Q.fullJoin(posts, Q.eq(author.id, posts.userId)),
+  Q.where(Q.isNotNull(author.id))
+)
+
+type PromotedAuthorRow = Q.ResultRow<typeof promotedAuthor>
+const promotedAuthorEmail: PromotedAuthorRow["email"] = "author@example.com"
+const optionalAuthorPost: PromotedAuthorRow["postTitle"] = null
+// @ts-expect-error the FROM alias's non-null key proves the author was present
+const missingAuthorEmail: PromotedAuthorRow["email"] = null
+// @ts-expect-error a joined source cannot reuse an alias already in scope
+Q.select({ email: author.email }).pipe(Q.from(author), Q.crossJoin(author))
+void [promotedAuthorEmail, optionalAuthorPost, missingAuthorEmail]
+
 const crossJoined = Q.select({
   userId: users.id,
   postId: posts.id

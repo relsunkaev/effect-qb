@@ -468,6 +468,25 @@ export type InsertDirectSource =
 
 export type FromInput = CoreQuery.SourceLike | InsertDirectSource
 
+/** Table inputs carry the name, dialect and selection used by FROM and JOIN. */
+type ClauseTable<Name extends string, Dialect extends string, Selection> = Plan.RowSet<Selection, never, {}, Dialect> & {
+  readonly [Table.TypeId]: {
+    readonly name: Name
+    readonly baseName: string
+  }
+}
+
+/** Project each table to its clause metadata before typing the pipe callback. */
+export type ClauseSource<Source extends FromInput> =
+  0 extends (1 & Source) ? Source :
+    Source extends CoreQuery.TableLike<any, any>
+      ? Source extends { readonly kind: "values" | "unnest" } ? Source : ClauseTable<
+          Source[typeof Table.TypeId]["name"],
+          Source[typeof Plan.TypeId]["dialect"],
+          Source[typeof Plan.TypeId]["selection"]
+        >
+      : Source
+
 export type SourceDialectConstraint<
   CurrentSource extends CoreQuery.SourceLike,
   Dialect extends string
@@ -741,8 +760,8 @@ export type PublicNonStructuredFromApi<EngineDialect extends string, MutationTab
   source: CurrentSource
 ) =>
   <PlanValue extends CoreQuery.Plan.Any>(
-    plan: PlanValue & FromPlanConstraint<MutationTable, PlanValue, CurrentSource, EngineDialect>
-  ) => FromPlanResult<PlanValue, CurrentSource, EngineDialect>
+    plan: PlanValue & FromPlanConstraint<MutationTable, PlanValue, ClauseSource<CurrentSource>, EngineDialect>
+  ) => FromPlanResult<PlanValue, ClauseSource<CurrentSource>, EngineDialect>
 
 export type SetOperationApi<EngineDialect extends string> = <
     LeftPlanValue extends CoreQuery.Plan.Any,
