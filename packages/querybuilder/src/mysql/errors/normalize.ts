@@ -9,10 +9,7 @@ import {
   type MysqlErrorSymbol,
   type MysqlErrorTag
 } from "./catalog.js"
-import {
-  mysqlKnownErrorClassesBySymbol,
-  type KnownMysqlErrorBySymbol as ExactKnownMysqlErrorBySymbol
-} from "./generated.js"
+import { makeKnownError, type KnownMysqlErrorBySymbol as ExactKnownMysqlErrorBySymbol } from "./known-error.js"
 import type {
   MysqlErrorFields,
   MysqlQueryContext
@@ -157,16 +154,14 @@ const makeKnownMysqlError = (
   descriptor: MysqlErrorDescriptor,
   raw: MysqlErrorLike,
   query?: MysqlQueryContext
-): MysqlKnownErrorBase => {
-  const ErrorClass = mysqlKnownErrorClassesBySymbol[descriptor.symbol]
-  return new ErrorClass({
+): MysqlKnownErrorBase =>
+  makeKnownError(descriptor, {
     message: errorMessageOf(raw),
     query,
     raw,
     ...normalizeFields(raw as Record<string, unknown>),
     sqlState: asString(raw.sqlState) ?? descriptor.sqlState
-  }) as MysqlKnownErrorBase
-}
+  })
 
 /** Normalizes an unknown failure into a structured MySQL driver error. */
 export const normalizeMysqlDriverError = (

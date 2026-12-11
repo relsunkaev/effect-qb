@@ -13,6 +13,20 @@ void descriptorSymbol
 void descriptorNumber
 void descriptorTag
 
+const [firstNumberMatch, secondNumberMatch] = Mysql.Errors.findMysqlErrorDescriptorsByNumber("MY-011908")
+const firstNumberSymbol: "ER_IB_MSG_83" = firstNumberMatch.symbol
+const secondNumberSymbol: "ER_IB_ERR_PAGE_DIRTY_AT_SHUTDOWN" = secondNumberMatch.symbol
+const [onlyNumberMatch] = Mysql.Errors.findMysqlErrorDescriptorsByNumber("1062")
+const onlyNumberSymbol: "ER_DUP_ENTRY" = onlyNumberMatch.symbol
+const onlyNumberSqlState: "23000" = onlyNumberMatch.sqlState
+void [firstNumberSymbol, secondNumberSymbol, onlyNumberSymbol, onlyNumberSqlState]
+
+type ClientError = Mysql.Errors.KnownMysqlErrorBySymbol<"CR_ALREADY_CONNECTED">
+const clientSqlState: ClientError["documentedSqlState"] = undefined
+// @ts-expect-error the client error has no documented SQLSTATE
+const invalidClientSqlState: ClientError["documentedSqlState"] = "HY000"
+void [clientSqlState, invalidClientSqlState]
+
 const normalized = Mysql.Errors.normalizeMysqlDriverError({
   code: "ER_DUP_ENTRY",
   errno: 1062,
