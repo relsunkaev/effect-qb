@@ -132,7 +132,6 @@ const addNonNull = (context: MutableContext, key: string): void => {
 }
 
 const addNull = (context: MutableContext, key: string): void => {
-  addSourceName(context, key)
   if (context.nonNullKeys.has(key)) {
     context.contradiction = true
   }

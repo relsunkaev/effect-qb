@@ -225,6 +225,19 @@ void filteredCrossCommentId
 void filteredCrossNullPostId
 void filteredCrossNullPostTitle
 
+const withNullTitle = Q.select({ userId: users.id, postId: posts.id, postTitle: posts.title }).pipe(
+  Q.from(users),
+  Q.leftJoin(posts, Q.eq(users.id, posts.userId)),
+  Q.where(Q.isNull(posts.title))
+)
+
+type NullTitleRow = Q.ResultRow<typeof withNullTitle>
+const presentPostWithNullTitle: NullTitleRow = { userId: "user-id", postId: "post-id", postTitle: null }
+const missingPostWithNullTitle: NullTitleRow = { userId: "user-id", postId: null, postTitle: null }
+// @ts-expect-error the filter fixes the title to null even when the post is present
+const postWithNonNullTitle: NullTitleRow = { userId: "user-id", postId: "post-id", postTitle: "title" }
+void [presentPostWithNullTitle, missingPostWithNullTitle, postWithNonNullTitle]
+
 const absentAcrossDependentLeftJoins = Q.select({
   userId: users.id,
   postId: posts.id,
