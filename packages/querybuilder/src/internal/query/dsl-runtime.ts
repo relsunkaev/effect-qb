@@ -1,0 +1,379 @@
+import { pipeArguments,type Pipeable } from "effect/Pipeable"
+import * as Schema from "effect/Schema"
+import * as ExpressionAst from "../expression-ast.js"
+import * as JsonPath from "../json/path.js"
+import { normalizeDbValue } from "../runtime/normalize.js"
+import * as Expression from "../scalar.js"
+import type {
+  DialectAsExpression,
+  DialectAsNumericExpression,
+  DialectAsStringExpression,
+  QuantifiedComparisonOperator
+} from "./dsl-expression-types.js"
+import type { JsonDbOfExpression,JsonExpressionLike } from "./dsl-json-types.js"
+import { makeDialectColumn,makeDialectLiteral,type DialectLiteralExpression,type QueryDialectProfile } from "./literal.js"
+import * as CoreQuery from "./plan.js"
+
+export const ValuesInputProto = {
+  pipe(this: Pipeable) {
+    return pipeArguments(this, arguments)
+  }
+}
+
+export const retargetLiteralExpression = (
+  value: Expression.Any,
+  target: Expression.Any
+): Expression.Any => {
+  const ast = (value as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
+  if (ast.kind !== "literal") {
+    return value
+  }
+  const targetState = target[Expression.TypeId]
+  return CoreQuery.makeExpression({
+    runtime: value[Expression.TypeId].runtime,
+    dbType: targetState.dbType,
+    runtimeSchema: targetState.runtimeSchema,
+    driverValueMapping: targetState.driverValueMapping,
+    nullability: value[Expression.TypeId].nullability,
+    dialect: targetState.dialect,
+    kind: "scalar",
+    dependencies: {}
+  }, ast)
+}
+
+export const alignBinaryPredicateExpressions = (
+  left: Expression.Any,
+  right: Expression.Any
+): readonly [Expression.Any, Expression.Any] => {
+  const leftAst = (left as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
+  const rightAst = (right as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
+  if (leftAst.kind === "literal" && rightAst.kind !== "literal") {
+    return [retargetLiteralExpression(left, right), right]
+  }
+  if (rightAst.kind === "literal" && leftAst.kind !== "literal") {
+    return [left, retargetLiteralExpression(right, left)]
+  }
+  return [left, right]
+}
+
+export const flattenVariadicBooleanExpressions = <
+  Kind extends "and" | "or",
+  Values extends readonly Expression.Any[]
+>(
+  kind: Kind,
+  values: Values
+): readonly Expression.Any[] => {
+  const flattened: Array<Expression.Any> = []
+  for (const value of values) {
+    const ast = (value as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
+    if (ast.kind === kind) {
+      flattened.push(...ast.values)
+    } else {
+      flattened.push(value)
+    }
+  }
+  return flattened
+}
+
+export const mergeWindowExpressions = (
+  value: Expression.Any | undefined,
+  partitionBy: readonly Expression.Any[],
+  orderBy: readonly { readonly value: Expression.Any }[]
+): readonly Expression.Any[] => value === undefined
+  ? [...partitionBy, ...orderBy.map((term) => term.value)]
+  : [value, ...partitionBy, ...orderBy.map((term) => term.value)]
+
+export const driverValueMapping = <Db extends Expression.DbType.Any>(
+  dbType: Db,
+  mapping: Expression.DriverValueMapping
+): Db => ({
+  ...dbType,
+  driverValueMapping: mapping
+})
+
+export const isExpressionValue = (value: unknown): value is Expression.Any =>
+  value !== null && typeof value === "object" && Expression.TypeId in value
+
+export const isJsonExpressionValue = (value: unknown): value is JsonExpressionLike<any> =>
+  isExpressionValue(value) && (() => {
+    const dbType = value[Expression.TypeId].dbType as { readonly variant?: string; readonly kind?: string }
+    return dbType.variant === "json" || dbType.kind === "json" || dbType.kind === "jsonb"
+  })()
+
+export const isJsonPathValue = (value: unknown): value is JsonPath.Path<any> =>
+  value !== null && typeof value === "object" && JsonPath.TypeId in value
+
+export const isExactJsonSegmentValue = (segment: JsonPath.CanonicalSegment): boolean =>
+  segment.kind === "key" || segment.kind === "index"
+
+export const isExactJsonPathValue = (segments: readonly JsonPath.CanonicalSegment[]): boolean =>
+  segments.every(isExactJsonSegmentValue)
+
+export const jsonDbTypeOf = <Base extends JsonExpressionLike<any>>(
+  base: Base
+): JsonDbOfExpression<Base> => base[Expression.TypeId].dbType as JsonDbOfExpression<Base>
+
+export const resolveCoalesceNullabilityRuntime = (
+  values: readonly Expression.Any[]
+): Expression.Nullability =>
+  values.some((value) => value[Expression.TypeId].nullability === "never")
+    ? "never"
+    : values.some((value) => value[Expression.TypeId].nullability === "maybe")
+      ? "maybe"
+      : "always"
+
+export const resolveCaseNullabilityRuntime = (
+  values: readonly Expression.Any[]
+): Expression.Nullability => {
+  let sawNever = false
+  let sawMaybe = false
+  let sawAlways = false
+  for (const value of values) {
+    switch (value[Expression.TypeId].nullability) {
+      case "never":
+        sawNever = true
+        break
+      case "maybe":
+        sawMaybe = true
+        break
+      case "always":
+        sawAlways = true
+        break
+    }
+  }
+  return sawNever
+    ? sawMaybe || sawAlways ? "maybe" : "never"
+    : sawMaybe ? "maybe" : "always"
+}
+
+export const toMutationValueExpression = <Value>(
+  value: Value,
+  column: Expression.Any
+): Expression.Any => {
+  const columnState = column[Expression.TypeId]
+  const normalizeMutationValue = (candidate: unknown): unknown => {
+    if (candidate === null && columnState.nullability !== "never") {
+      return null
+    }
+    const runtimeSchemaAccepts = columnState.runtimeSchema !== undefined &&
+      (Schema.is(columnState.runtimeSchema) as (input: unknown) => boolean)(candidate)
+    if (runtimeSchemaAccepts) {
+      return candidate
+    }
+    const normalized = normalizeDbValue(columnState.dbType, candidate)
+    return columnState.runtimeSchema === undefined
+      ? normalized
+      : (Schema.decodeUnknownSync as any)(columnState.runtimeSchema)(normalized)
+  }
+  if (value !== null && typeof value === "object" && Expression.TypeId in value) {
+    const expression = value as unknown as Expression.Any
+    const ast = (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
+    if (ast.kind === "literal") {
+      const normalizedValue = normalizeMutationValue(ast.value)
+      return CoreQuery.makeExpression({
+        runtime: normalizedValue,
+        dbType: columnState.dbType,
+        runtimeSchema: columnState.runtimeSchema,
+        driverValueMapping: columnState.driverValueMapping,
+        nullability: normalizedValue === null ? "always" : "never",
+        dialect: columnState.dialect,
+        kind: "scalar",
+        dependencies: {}
+      }, {
+        kind: "literal",
+        value: normalizedValue
+      })
+    }
+    return retargetLiteralExpression(value as unknown as Expression.Any, column)
+  }
+  const normalizedValue = normalizeMutationValue(value)
+  return CoreQuery.makeExpression({
+    runtime: normalizedValue as Value,
+    dbType: columnState.dbType,
+    runtimeSchema: columnState.runtimeSchema,
+    driverValueMapping: columnState.driverValueMapping,
+    nullability: normalizedValue === null ? "always" : "never",
+    dialect: columnState.dialect,
+    kind: "scalar",
+
+    dependencies: {}
+  }, {
+    kind: "literal",
+    value: normalizedValue
+  })
+}
+
+export const renderQuantifiedComparisonAst = (
+  left: Expression.Any,
+  plan: CoreQuery.Plan.Any,
+  operator: QuantifiedComparisonOperator,
+  quantifier: "any" | "all"
+): ExpressionAst.QuantifiedComparisonNode<
+  "comparisonAny" | "comparisonAll",
+  QuantifiedComparisonOperator,
+  Expression.Any,
+  CoreQuery.Plan.Any
+> => ({
+  kind: quantifier === "any" ? "comparisonAny" : "comparisonAll",
+  operator,
+  left,
+  plan
+})
+
+export const renderComparisonOperator = (operator: QuantifiedComparisonOperator): "=" | "<>" | "<" | "<=" | ">" | ">=" =>
+  operator === "eq"
+    ? "="
+    : operator === "neq"
+      ? "<>"
+      : operator === "lt"
+        ? "<"
+        : operator === "lte"
+          ? "<="
+          : operator === "gt"
+            ? ">"
+            : ">="
+
+export const makeColumnReferenceSelection = <Alias extends string, Selection extends Record<string, Expression.Any>>(
+  alias: Alias,
+  selection: Selection
+): CoreQuery.DerivedSelectionOf<Selection, Alias> => {
+  const columns: Record<string, unknown> = {}
+  for (const [columnName, expression] of Object.entries(selection)) {
+    const state = expression[Expression.TypeId]
+    columns[columnName] = CoreQuery.makeExpression({
+      runtime: undefined as never,
+      dbType: state.dbType,
+      runtimeSchema: state.runtimeSchema,
+      driverValueMapping: state.driverValueMapping,
+      nullability: state.nullability,
+      dialect: state.dialect,
+      kind: "scalar",
+      dependencies: {
+        [alias]: true
+      } as Record<Alias, true>
+    }, {
+      kind: "column",
+      tableName: alias,
+      columnName
+    } as ExpressionAst.ColumnNode<Alias, string>)
+  }
+  return columns as CoreQuery.DerivedSelectionOf<Selection, Alias>
+}
+
+export const getMutationColumn = (
+  columns: Record<string, unknown>,
+  columnName: string
+): Expression.Any => columns[columnName] as Expression.Any
+
+export const normalizeInsertSelectColumns = (
+  selection: Record<string, Expression.Any>
+): readonly [string, ...string[]] => {
+  const columns = Object.keys(selection)
+  return columns as [string, ...string[]]
+}
+
+export const defaultIndexName = (
+  tableName: string,
+  columns: readonly string[],
+  unique: boolean
+): string => `${tableName}_${columns.join("_")}_${unique ? "uniq" : "idx"}`
+
+export const bindDialectInputs = <
+  Dialect extends string,
+  TextDb extends Expression.DbType.Any,
+  NumericDb extends Expression.DbType.Any,
+  BoolDb extends Expression.DbType.Any,
+  TimestampDb extends Expression.DbType.Any,
+  NullDb extends Expression.DbType.Any
+>(
+  profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+) => {
+  const literal = <const Value extends CoreQuery.LiteralValue>(value: Value): DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
+    makeDialectLiteral(profile, value)
+
+  const column = <Name extends string, Db extends Expression.DbType.Any>(name: Name, dbType: Db, nullable = false) =>
+    makeDialectColumn(profile.dialect, name, dbType, nullable)
+
+  const toDialectExpression = <Value extends CoreQuery.ExpressionInput>(
+    value: Value
+  ): DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> => {
+    if (value !== null && typeof value === "object" && Expression.TypeId in value) {
+      return value as DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+    }
+    return literal(value as Extract<Value, CoreQuery.LiteralValue>) as unknown as DialectAsExpression<
+      Value,
+      Dialect,
+      TextDb,
+      NumericDb,
+      BoolDb,
+      TimestampDb,
+      NullDb
+    >
+  }
+
+  const toDialectStringExpression = <Value extends CoreQuery.StringExpressionInput>(
+    value: Value
+  ): DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
+    (typeof value === "string"
+      ? literal(value)
+      : value) as DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+
+  const toDialectNumericExpression = <Value extends CoreQuery.NumericExpressionInput>(
+    value: Value
+  ): DialectAsNumericExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
+    (typeof value === "number"
+      ? literal(value)
+      : value) as DialectAsNumericExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+
+  return { literal, column, toDialectExpression, toDialectStringExpression, toDialectNumericExpression }
+}
+
+export const bindPredicateBuilders = (
+  profile: { readonly dialect: string; readonly boolDb: Expression.DbType.Any },
+  toExpression: (value: CoreQuery.ExpressionInput) => Expression.Any
+) => {
+  const buildBinaryPredicate = (
+    left: CoreQuery.ExpressionInput,
+    right: CoreQuery.ExpressionInput,
+    kind: ExpressionAst.BinaryKind,
+    nullability: Expression.Nullability = "maybe",
+    aggregation?: Expression.ScalarKind
+  ): any => {
+    const [leftExpression, rightExpression] = alignBinaryPredicateExpressions(
+      toExpression(left),
+      toExpression(right)
+    )
+    return CoreQuery.makeExpression({
+      runtime: true,
+      dbType: profile.boolDb,
+      nullability,
+      dialect: leftExpression[Expression.TypeId].dialect ?? rightExpression[Expression.TypeId].dialect,
+      kind: aggregation ?? CoreQuery.mergeAggregationManyRuntime([leftExpression, rightExpression]),
+      dependencies: CoreQuery.mergeDependencies(
+        leftExpression[Expression.TypeId].dependencies,
+        rightExpression[Expression.TypeId].dependencies
+      )
+    }, { kind, left: leftExpression, right: rightExpression })
+  }
+
+  const buildVariadicPredicate = (
+    values: readonly CoreQuery.ExpressionInput[],
+    kind: ExpressionAst.VariadicKind
+  ): Expression.Any => {
+    const expressions = values.map(toExpression)
+    const [head, ...tail] = expressions
+    const alignedExpressions = head !== undefined && (kind === "in" || kind === "notIn" || kind === "between")
+      ? [head, ...tail.map((value) => retargetLiteralExpression(value, head))]
+      : expressions
+    return CoreQuery.makeExpression({
+      runtime: true,
+      dbType: profile.boolDb,
+      nullability: "maybe",
+      dialect: alignedExpressions.find((value) => value[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect,
+      kind: CoreQuery.mergeAggregationManyRuntime(alignedExpressions),
+      dependencies: CoreQuery.mergeManyDependencies(alignedExpressions)
+    }, { kind, values: alignedExpressions })
+  }
+
+  return { buildBinaryPredicate, buildVariadicPredicate }
+}
