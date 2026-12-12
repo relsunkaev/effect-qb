@@ -2,7 +2,7 @@ import type { WithStoredJson } from "../internal/json/storage.js"
 import * as Schema from "effect/Schema"
 
 import * as BaseColumn from "../internal/column.js"
-import { makeColumnDefinition, type AnyColumnDefinition, type ColumnDefinition } from "../internal/column-state.js"
+import { makeColumnDefinition, type AnyColumnDefinition, type ColumnDefinition, type JsonColumnDefinition } from "../internal/column-state.js"
 import type * as Expression from "../internal/scalar.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { enrichDbType } from "../internal/datatypes/enrich.js"
@@ -116,7 +116,9 @@ export const time = () => primitive(LocalTimeStringSchema, standardDatatypes.tim
 export const datetime = () => primitive(LocalDateTimeStringSchema, standardDatatypes.datetime())
 export const timestamp = () => primitive(LocalDateTimeStringSchema, standardDatatypes.timestamp())
 export const blob = () => primitive(Schema.Uint8Array, standardDatatypes.blob())
-export const json = <SchemaType extends Schema.Top>(schema: SchemaType) =>
+export const json = <SchemaType extends Schema.Top>(
+  schema: SchemaType
+): JsonColumnDefinition<SchemaType, Expression.DbType.Json<"standard", "json">> =>
   makeColumnDefinition(schema as unknown as Schema.Schema<NonNullable<Schema.Schema.Type<SchemaType>>>, {
     dbType: { ...standardDatatypes.json(), variant: "json" } as unknown as WithStoredJson<Expression.DbType.Json<"standard", "json">, Schema.Codec.Encoded<SchemaType>>,
     nullable: false,

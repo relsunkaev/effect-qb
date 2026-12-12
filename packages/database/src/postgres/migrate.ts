@@ -88,6 +88,20 @@ const sanitizeName = (value: string): string =>
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "") || "migration"
 
+const migrationSequence = (name: string): bigint | undefined => {
+  const prefix = /^(\d+)_/.exec(name)?.[1]
+  return prefix === undefined ? undefined : BigInt(prefix)
+}
+
+const orderMigrationNames = (names: readonly string[]): readonly string[] => {
+  const entries = names.toSorted().map((name) => ({ name, sequence: migrationSequence(name) }))
+  const numbered = entries.flatMap(({ name, sequence }) => sequence === undefined ? [] : [{ name, sequence }])
+    .sort((left, right) => left.sequence < right.sequence ? -1 : left.sequence > right.sequence ? 1 : 0)
+  // Keep legacy unnumbered files in their lexical positions.
+  let index = 0
+  return entries.map(({ name, sequence }) => sequence === undefined ? name : numbered[index++]!.name)
+}
+
 const migrationTableSql = (tableName: string): string =>
   `create table if not exists ${qualifyIdentifier(tableName)} (
     id bigint generated always as identity primary key,
@@ -132,44 +146,57 @@ const renderStatements = (statements: readonly string[]): string =>
     .map((statement) => statement.endsWith(";") ? statement : `${statement};`)
     .join("\n")
 
-const parseMigrationSections = (
+const migrationMarkers = async (sql: string, bytes: Uint8Array) => {
+  if (!sql.includes(MIGRATION_UP_MARKER) && !sql.includes(MIGRATION_DOWN_MARKER)) return []
+  const { scan } = await import("libpg-query")
+  const { tokens } = await scan(sql)
+  const decoder = new TextDecoder()
+  // Scanner positions refer to UTF-8 bytes.
+  const newline = 0x0a
+  const markers: { readonly section: "up" | "down"; readonly start: number; readonly end: number }[] = []
+  for (const token of tokens) {
+    if (token.tokenName !== "SQL_COMMENT") continue
+    const comment = token.text.trimEnd()
+    if (comment !== MIGRATION_UP_MARKER && comment !== MIGRATION_DOWN_MARKER) continue
+    const start = token.start === 0 ? 0 : bytes.lastIndexOf(newline, token.start - 1) + 1
+    if (decoder.decode(bytes.subarray(start, token.start)).trim() !== "") continue
+    markers.push({
+      section: comment === MIGRATION_UP_MARKER ? "up" : "down",
+      start,
+      end: bytes[token.end] === newline ? token.end + 1 : token.end
+    })
+  }
+  return markers
+}
+
+const parseMigrationSections = async (
   contents: string
-): {
+): Promise<{
   readonly sql: string
   readonly downSql?: string
-} => {
-  const normalized = contents.replaceAll("\r\n", "\n")
+}> => {
+  const normalized = normalizeMigrationContents(contents)
   if (!normalized.includes(MIGRATION_UP_MARKER)) {
-    const sql = normalized.trim()
-    return {
-      sql
-    }
+    return { sql: normalized.trim() }
   }
-
-  const lines = normalized.split("\n")
-  let section: "up" | "down" | undefined
-  const upLines: string[] = []
-  const downLines: string[] = []
-  for (const line of lines) {
-    const marker = line.trim()
-    if (marker === MIGRATION_UP_MARKER) {
-      section = "up"
-      continue
-    }
-    if (marker === MIGRATION_DOWN_MARKER) {
-      section = "down"
-      continue
-    }
-    if (section === "down") {
-      downLines.push(line)
-    } else {
-      upLines.push(line)
-    }
+  const bytes = new TextEncoder().encode(normalized)
+  const markers = await migrationMarkers(normalized, bytes)
+  if (!markers.some(({ section }) => section === "up")) {
+    return { sql: normalized.trim() }
   }
-  const sql = upLines.join("\n").trim()
-  const downSql = downLines.join("\n").trim()
+  const decoder = new TextDecoder()
+  const sections = { up: "", down: "" }
+  let section: "up" | "down" = "up"
+  let start = 0
+  for (const marker of markers) {
+    sections[section] += decoder.decode(bytes.subarray(start, marker.start))
+    section = marker.section
+    start = marker.end
+  }
+  sections[section] += decoder.decode(bytes.subarray(start))
+  const downSql = sections.down.trim()
   return {
-    sql,
+    sql: sections.up.trim(),
     downSql: downSql.length > 0 ? downSql : undefined
   }
 }
@@ -208,12 +235,11 @@ const writeMigrationContentsEffect = (
     const directory = paths.resolve(migrationsDir)
     yield* fs.makeDirectory(directory, { recursive: true })
     const files = (yield* fs.readDirectory(directory)).filter((file) => file.endsWith(".sql"))
-    const nextNumber = files
-      .map((file) => /^(\d+)_/.exec(file)?.[1])
-      .filter((value): value is string => value !== undefined)
-      .map((value) => Number(value))
-      .reduce((max, current) => Math.max(max, current), 0) + 1
-    const fileName = `${String(nextNumber).padStart(4, "0")}_${sanitizeName(name)}.sql`
+    const lastNumber = files.reduce((last, file) => {
+      const sequence = migrationSequence(file) ?? 0n
+      return sequence > last ? sequence : last
+    }, 0n)
+    const fileName = `${String(lastNumber + 1n).padStart(4, "0")}_${sanitizeName(name)}.sql`
     const filePath = paths.join(directory, fileName)
     yield* fs.writeFileString(filePath, `${contents}\n`, { flag: "wx" })
     return filePath
@@ -233,14 +259,14 @@ export interface SqlMigration {
 
 const validateSqlMigrationSection = (sql: string, section: "up" | "down") =>
   Effect.tryPromise(async () => {
-    if (normalizeMigrationContents(sql).split("\n").some((line) =>
-      line.trim() === MIGRATION_UP_MARKER || line.trim() === MIGRATION_DOWN_MARKER)) {
+    const normalized = normalizeMigrationContents(sql)
+    if ((await migrationMarkers(normalized, new TextEncoder().encode(normalized))).length > 0) {
       throw new Error(`The ${section} SQL contains a reserved effect-db migration marker`)
     }
     if ((await postgresStatements(sql, { rejectTransactionControl: true })).length === 0) {
       throw new Error(`The ${section} SQL must contain a PostgreSQL statement`)
     }
-    return normalizeMigrationContents(sql).trim()
+    return normalized.trim()
   })
 
 /** Adds authored SQL to the same numbered migration ledger as generated schema changes. */
@@ -283,18 +309,15 @@ export const readPendingMigrationFilesEffect = (
     const paths = yield* Path.Path
     const directory = paths.resolve(migrationsDir)
     yield* fs.makeDirectory(directory, { recursive: true })
-    const files = (yield* fs.readDirectory(directory))
-      .filter((file) => file.endsWith(".sql"))
-      .map((file) => paths.join(directory, file))
-      .sort()
+    const names = (yield* fs.readDirectory(directory)).filter((file) => file.endsWith(".sql"))
     const pending: MigrationFile[] = []
-    for (const filePath of files) {
-      const name = paths.basename(filePath)
+    for (const name of orderMigrationNames(names)) {
       if (appliedNames.has(name)) {
         continue
       }
+      const filePath = paths.join(directory, name)
       const contents = yield* fs.readFileString(filePath)
-      const parsed = parseMigrationSections(contents)
+      const parsed = yield* Effect.tryPromise(() => parseMigrationSections(contents))
       pending.push({
         name,
         path: filePath,
@@ -515,42 +538,37 @@ export const migrationDirFromConfigEffect = (
 export const migrationDirFromConfig = (cwd: string, dir: string): string =>
   runNodePath(migrationDirFromConfigEffect(cwd, dir))
 
-export const loadPostgresMigrationStateEffect = (
-  loaded: LoadedPostgresConfig,
-  databaseUrl: string
-): Effect.Effect<{
+interface PostgresMigrationState {
   readonly files: ReadonlyArray<MigrationFile>
   readonly appliedRows: ReadonlyArray<AppliedMigrationRow>
   readonly appliedNames: ReadonlySet<string>
   readonly pending: ReadonlyArray<MigrationFile>
-}, unknown, PlatformServices> =>
-  Effect.gen(function*() {
-    const migrationsDir = yield* migrationDirFromConfigEffect(loaded.cwd, loaded.config.migrations.dir)
-    const files = yield* readMigrationFilesEffect(migrationsDir)
-    const appliedRows = yield* providePostgresUrl(
-      databaseUrl,
-      withMigrationLock(
-        loaded.config.migrations.table,
-        loadAppliedMigrationRows(loaded.config.migrations.table, files)
-      )
-    )
+}
+
+export const withPostgresMigrationState = <A, E, R>(
+  loaded: LoadedPostgresConfig,
+  databaseUrl: string,
+  use: (state: PostgresMigrationState) => Effect.Effect<A, E, R>
+) => {
+  const table = loaded.config.migrations.table
+  return providePostgresUrl(databaseUrl, withMigrationLock(table, Effect.gen(function*() {
+    const directory = yield* migrationDirFromConfigEffect(loaded.cwd, loaded.config.migrations.dir)
+    const files = yield* readMigrationFilesEffect(directory)
+    const appliedRows = yield* loadAppliedMigrationRows(table, files)
     const appliedNames = new Set(appliedRows.map((row) => row.name))
     const pending = files.filter((file) => !appliedNames.has(file.name))
-    return {
-      files,
-      appliedRows,
-      appliedNames,
-      pending
-    }
-  })
+    return yield* use({ files, appliedRows, appliedNames, pending })
+  })))
+}
+
+export const loadPostgresMigrationStateEffect = (
+  loaded: LoadedPostgresConfig,
+  databaseUrl: string
+): Effect.Effect<PostgresMigrationState, unknown, PlatformServices> =>
+  withPostgresMigrationState(loaded, databaseUrl, Effect.succeed)
 
 export const loadPostgresMigrationState = (
   loaded: LoadedPostgresConfig,
   databaseUrl: string
-): Promise<{
-  readonly files: ReadonlyArray<MigrationFile>
-  readonly appliedRows: ReadonlyArray<AppliedMigrationRow>
-  readonly appliedNames: ReadonlySet<string>
-  readonly pending: ReadonlyArray<MigrationFile>
-}> =>
+): Promise<PostgresMigrationState> =>
   runNodePlatform(loadPostgresMigrationStateEffect(loaded, databaseUrl))

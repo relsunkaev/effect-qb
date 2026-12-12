@@ -84,10 +84,10 @@ export const sqliteErrorCatalogByNumber = sqliteErrorDescriptors.reduce(
 )
 
 export const isSqliteErrorSymbol = (value: string): value is SqliteErrorSymbol =>
-  value in sqliteErrorCatalogBySymbol
+  Object.hasOwn(sqliteErrorCatalogBySymbol, value)
 
 export const isSqliteErrorNumber = (value: string): value is SqliteErrorNumber =>
-  value in sqliteErrorCatalogByNumber
+  Object.hasOwn(sqliteErrorCatalogByNumber, value)
 
 export const getSqliteErrorDescriptor = (
   symbol: SqliteErrorSymbol

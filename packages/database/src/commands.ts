@@ -16,13 +16,11 @@ import {
   deleteAppliedMigrationNames,
   applyMigrationFiles,
   applyStatements,
-  loadAppliedMigrationRows,
   loadPostgresMigrationStateEffect,
   migrationDirFromConfigEffect,
   migrationFileLabel,
-  readMigrationFilesEffect,
   rollbackMigrationFiles,
-  withMigrationLock,
+  withPostgresMigrationState,
   writeMigrationFileEffect,
   writeSqlMigrationFileEffect
 } from "./postgres/migrate.js"
@@ -247,19 +245,15 @@ const migrateUp = Command.make(
         const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
         return { loaded, databaseUrl }
       })
-      const applied = yield* providePostgresUrl(
+      const applied = yield* withPostgresMigrationState(
+        loaded,
         databaseUrl,
-        withMigrationLock(loaded.config.migrations.table, Effect.gen(function*() {
-          const migrationsDir = yield* migrationDirFromConfigEffect(loaded.cwd, loaded.config.migrations.dir)
-          const files = yield* readMigrationFilesEffect(migrationsDir)
-          const appliedRows = yield* loadAppliedMigrationRows(loaded.config.migrations.table, files)
-          const applied = new Set(appliedRows.map((row) => row.name))
-          const currentPending = files.filter((file) => !applied.has(file.name))
-          if (currentPending.length > 0) {
-            yield* applyMigrationFiles(loaded.config.migrations.table, currentPending)
+        ({ pending }) => Effect.gen(function*() {
+          if (pending.length > 0) {
+            yield* applyMigrationFiles(loaded.config.migrations.table, pending)
           }
-          return currentPending
-        }))
+          return pending
+        })
       )
       if (applied.length === 0) {
         return yield* Effect.logInfo("no pending migrations")
@@ -311,29 +305,29 @@ export const migrateDown = Command.make(
   },
   ({ config, url, dryRun, steps }) =>
     Effect.gen(function*() {
-      const { loaded, databaseUrl, selected } = yield* Effect.gen(function*() {
-        const loaded = yield* loadConfig(config)
-        const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
-        const state = yield* loadPostgresMigrationStateEffect(loaded, databaseUrl)
-        const stepCount = Math.max(1, Option.getOrElse(steps, () => 1))
-        const applied = [...state.appliedRows].slice(Math.max(0, state.appliedRows.length - stepCount)).reverse()
-        const fileByName = new Map(state.files.map((file) => [file.name, file]))
-        const selected = applied.map((row) => {
-          const file = fileByName.get(row.name)
-          if (file === undefined) {
-            throw new Error(`Migration file '${row.name}' is missing from '${loaded.config.migrations.dir}'`)
+      const loaded = yield* loadConfig(config)
+      const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
+      const stepCount = Math.max(1, Option.getOrElse(steps, () => 1))
+      const selected = yield* withPostgresMigrationState(loaded, databaseUrl, ({ appliedRows, files }) =>
+        Effect.gen(function*() {
+          const applied = appliedRows.slice(-stepCount).reverse()
+          const fileByName = new Map(files.map((file) => [file.name, file]))
+          const selected = applied.map((row) => {
+            const file = fileByName.get(row.name)
+            if (file === undefined) {
+              throw new Error(`Migration file '${row.name}' is missing from '${loaded.config.migrations.dir}'`)
+            }
+            if (file.downSql === undefined) {
+              throw new Error(`Migration '${row.name}' does not have a rollback section`)
+            }
+            return file
+          })
+          if (selected.length > 0 && !dryRun) {
+            yield* rollbackMigrationFiles(loaded.config.migrations.table, selected)
           }
-          if (file.downSql === undefined) {
-            throw new Error(`Migration '${row.name}' does not have a rollback section`)
-          }
-          return file
+          return selected
         })
-        return {
-          loaded,
-          databaseUrl,
-          selected
-        }
-      })
+      )
       if (selected.length === 0) {
         return yield* Effect.logInfo("no applied migrations")
       }
@@ -342,13 +336,6 @@ export const migrateDown = Command.make(
         ...selected.map((file) => `  - ${file.name}`)
       ])
       if (!dryRun) {
-        yield* providePostgresUrl(
-          databaseUrl,
-          withMigrationLock(
-            loaded.config.migrations.table,
-            rollbackMigrationFiles(loaded.config.migrations.table, selected)
-          )
-        )
         yield* Effect.logInfo(`rolled back ${selected.length} migration(s)`)
       }
     })
@@ -363,20 +350,18 @@ export const migrateRepair = Command.make(
   },
   ({ config, url, dryRun }) =>
     Effect.gen(function*() {
-      const { loaded, databaseUrl, orphanNames } = yield* Effect.gen(function*() {
-        const loaded = yield* loadConfig(config)
-        const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
-        const state = yield* loadPostgresMigrationStateEffect(loaded, databaseUrl)
-        const fileNames = new Set(state.files.map((file) => file.name))
-        const orphanNames = state.appliedRows
-          .map((row) => row.name)
-          .filter((name) => !fileNames.has(name))
-        return {
-          loaded,
-          databaseUrl,
-          orphanNames
-        }
-      })
+      const loaded = yield* loadConfig(config)
+      const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
+      const orphanNames = yield* withPostgresMigrationState(loaded, databaseUrl, ({ appliedRows, files }) =>
+        Effect.gen(function*() {
+          const fileNames = new Set(files.map((file) => file.name))
+          const orphanNames = appliedRows.map((row) => row.name).filter((name) => !fileNames.has(name))
+          if (orphanNames.length > 0 && !dryRun) {
+            yield* deleteAppliedMigrationNames(loaded.config.migrations.table, orphanNames)
+          }
+          return orphanNames
+        })
+      )
       if (orphanNames.length === 0) {
         return yield* Effect.logInfo("migration ledger is already aligned")
       }
@@ -385,13 +370,6 @@ export const migrateRepair = Command.make(
         ...orphanNames.map((name) => `  - ${name}`)
       ])
       if (!dryRun) {
-        yield* providePostgresUrl(
-          databaseUrl,
-          withMigrationLock(
-            loaded.config.migrations.table,
-            deleteAppliedMigrationNames(loaded.config.migrations.table, orphanNames)
-          )
-        )
         yield* Effect.logInfo(`repaired ${orphanNames.length} migration record(s)`)
       }
     })

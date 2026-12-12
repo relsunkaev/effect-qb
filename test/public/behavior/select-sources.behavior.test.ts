@@ -31,6 +31,19 @@ const renderPostgres = (plan: unknown) => Postgres.Renderer.make().render(unsafe
 const renderMysql = (plan: unknown) => Mysql.Renderer.make().render(unsafeAny(plan))
 
 describe("select sources behavior", () => {
+  test("rejects unequal runtime unnest column lengths", () => {
+    const ids: [number, ...number[]] = [1, 2]
+    const labels: [string, ...string[]] = ["one"]
+    expect(() => StdRoot.Query.unnest({ id: ids, label: labels }, "seed")).toThrow("same length")
+  })
+
+  test("rejects runtime values rows that omit or add columns", () => {
+    const missing: [Record<string, number>, ...Record<string, number>[]] = [{ id: 1, score: 2 }, { id: 3 }]
+    const extra: [Record<string, number>, ...Record<string, number>[]] = [{ id: 1 }, { id: 2, score: 3 }]
+    expect(() => StdRoot.Query.values(missing)).toThrow("same columns")
+    expect(() => StdRoot.Query.values(extra)).toThrow("same columns")
+  })
+
   test("renders set-op all variants in postgres", () => {
     const users = StdRoot.Table.make("users", {
       id: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),

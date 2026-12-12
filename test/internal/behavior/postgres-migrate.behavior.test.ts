@@ -62,6 +62,20 @@ describe("postgres migrations", () => {
     }])
   })
 
+  test("allocates migration numbers across the four-digit boundary", async () => {
+    const path = await Effect.runPromise(
+      writeMigrationFileEffect("/migrations", "add users", []).pipe(
+        Effect.provide(FileSystem.layerNoop({
+          makeDirectory: () => Effect.void,
+          readDirectory: () => Effect.succeed(["0002_initial.sql", "9999_previous.sql"]),
+          writeFileString: () => Effect.void
+        })),
+        Effect.provide(Path.layer)
+      )
+    )
+    expect(path).toBe("/migrations/10000_add_users.sql")
+  })
+
   test("parses up and down sections and normalizes checksum line endings", async () => {
     const tempDir = await mkdtemp(join(repoRoot, "test/.tmp-postgres-migrate-"))
     try {
@@ -88,6 +102,20 @@ describe("postgres migrations", () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }
+  })
+
+  test("preserves marker text in unsectioned SQL strings and block comments", async () => {
+    const sql = `/* é😀\n-- effect-db:up\n*/\nselect $$\n-- effect-db:down\n$$;`
+    const [file] = await Effect.runPromise(readMigrationFilesEffect("/migrations").pipe(
+      Effect.provide(FileSystem.layerNoop({
+        makeDirectory: () => Effect.void,
+        readDirectory: () => Effect.succeed(["0001_plain.sql"]),
+        readFileString: () => Effect.succeed(sql)
+      })),
+      Effect.provide(Path.layer)
+    ))
+    expect(file?.sql).toBe(sql)
+    expect(file?.downSql).toBeUndefined()
   })
 
   test("renders quoted qualified migration table identifiers", async () => {

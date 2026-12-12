@@ -21,5 +21,11 @@ Pg.Executor.withTransaction(write, { isolationLevel: "repeatable read" })
 Pg.Executor.insertMany(events, [{ id: 1, payload: { count: "42" } }])
 // @ts-expect-error unknown columns cannot enter a bulk insert
 Pg.Executor.insertMany(events, [{ id: 1, payload: { count: 42 }, missing: true }])
+declare const mixedRows: readonly (
+  | { id: 1; payload: { count: number } }
+  | { id: 2; payload: { count: number }; missing: true }
+)[]
+// @ts-expect-error each member of a row union must exclude unknown columns
+Pg.Executor.insertMany(events, mixedRows)
 // @ts-expect-error PostgreSQL transaction isolation is an explicit set of names
 Pg.Executor.withTransaction({ isolationLevel: "snapshot" })

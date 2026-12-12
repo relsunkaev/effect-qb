@@ -1,0 +1,207 @@
+import type * as ExpressionAst from "../expression-ast.js"
+import type { JsonPathUsageError } from "../json/errors.js"
+import type { WithJsonPathAccess } from "../json/path-access.js"
+import type * as JsonPath from "../json/path.js"
+import type { StoredOf,WithoutStoredJson } from "../json/storage.js"
+import type {
+  JsonDeleteAtPath,
+  JsonInsertAtPath,
+  JsonLiteralInput,
+  JsonSetAtPath,
+  JsonValueAtPath,
+  NormalizeJsonLiteral
+} from "../json/types.js"
+import type * as Expression from "../scalar.js"
+import type { LiteralStringInput } from "../table-options.js"
+import type { AstBackedExpression } from "./dsl-expression-types.js"
+import type * as CoreQuery from "./plan.js"
+
+export type JsonRuntime<Value> = NormalizeJsonLiteral<Value> extends never
+  ? unknown
+  : NormalizeJsonLiteral<Value>
+
+export type JsonDb<
+  Dialect extends string,
+  Kind extends string = "json"
+> = Expression.DbType.Json<Dialect, Kind>
+
+export type JsonExpression<
+  Runtime,
+  Db extends Expression.DbType.Any,
+  Nullability extends Expression.Nullability,
+  Dialect extends string,
+  Aggregation extends Expression.ScalarKind,
+  Dependencies extends Expression.BindingId,
+  Ast extends ExpressionAst.Any
+> = AstBackedExpression<
+  Runtime,
+  Db,
+  Nullability,
+  Dialect,
+  Aggregation,
+  Dependencies,
+  Ast
+>
+
+export type JsonExpressionLike<Runtime = unknown> = Expression.Scalar<
+  Runtime,
+  Expression.DbType.Json<any, any>,
+  Expression.Nullability,
+  string,
+  Expression.ScalarKind,
+  Expression.BindingId
+>
+
+export type JsonDbOfExpression<Value extends JsonExpressionLike<any>> = WithoutStoredJson<Expression.DbTypeOf<Value>>
+
+export type JsonKindOfInput<
+  Value,
+  Fallback extends string = "json"
+> = Value extends Expression.Any
+  ? Expression.DbTypeOf<Value> extends Expression.DbType.Json<any, infer Kind> ? Kind : Fallback
+  : Fallback
+
+export type JsonConcatKind<
+  Left,
+  Right,
+  EngineDialect extends string
+> = EngineDialect extends "postgres"
+  ? "jsonb"
+  : JsonKindOfInput<Left> extends "jsonb"
+    ? "jsonb"
+    : JsonKindOfInput<Right> extends "jsonb"
+      ? "jsonb"
+      : "json"
+
+export type JsonbKindForDialect<EngineDialect extends string> = EngineDialect extends "postgres" ? "jsonb" : "json"
+
+export type JsonValueInput = JsonLiteralInput | Expression.Any
+
+export type JsonPathInput = JsonPath.Path<any> | JsonPath.CanonicalSegment
+
+export type JsonQueryInput = JsonPath.Path<any> | CoreQuery.StringExpressionInput
+
+export type JsonQueryValue<Query extends JsonQueryInput> =
+  Query extends string ? LiteralStringInput<Query> : Query
+
+export type JsonPathOutputOf<
+  Root,
+  Target extends JsonPathInput,
+  Operation extends string
+> = Target extends JsonPath.Path<any>
+  ? JsonValueAtPath<Root, Target, Operation>
+  : Target extends JsonPath.CanonicalSegment
+    ? JsonValueAtPath<Root, JsonPath.Path<[Target]>, Operation>
+    : never
+
+export type JsonDeleteOutputOf<
+  Root,
+  Target extends JsonPathInput,
+  Operation extends string
+> = Target extends JsonPath.Path<any>
+  ? JsonDeleteAtPath<Root, Target, Operation>
+  : Target extends JsonPath.CanonicalSegment
+    ? JsonDeleteAtPath<Root, JsonPath.Path<[Target]>, Operation>
+    : never
+
+export type JsonSetOutputOf<
+  Root,
+  Target extends JsonPathInput,
+  Next,
+  Operation extends string
+> = Target extends JsonPath.Path<any>
+  ? JsonSetAtPath<Root, Target, Next, Operation>
+  : Target extends JsonPath.CanonicalSegment
+    ? JsonSetAtPath<Root, JsonPath.Path<[Target]>, Next, Operation>
+    : never
+
+export type JsonInsertOutputOf<
+  Root,
+  Target extends JsonPathInput,
+  Next,
+  InsertAfter extends boolean,
+  Operation extends string
+> = Target extends JsonPath.Path<any>
+  ? JsonInsertAtPath<Root, Target, Next, InsertAfter, Operation>
+  : Target extends JsonPath.CanonicalSegment
+    ? JsonInsertAtPath<Root, JsonPath.Path<[Target]>, Next, InsertAfter, Operation>
+    : never
+
+export type JsonPathGuard<
+  Root,
+  Target extends JsonPathInput,
+  Operation extends string
+> = JsonPathOutputOf<Root, Target, Operation> extends JsonPathUsageError<any, any, any, any>
+  ? JsonPathOutputOf<Root, Target, Operation>
+  : unknown
+
+export type JsonDeleteGuard<
+  Root,
+  Target extends JsonPathInput,
+  Operation extends string
+> = JsonDeleteOutputOf<Root, Target, Operation> extends JsonPathUsageError<any, any, any, any>
+  ? JsonDeleteOutputOf<Root, Target, Operation>
+  : unknown
+
+export type JsonSetGuard<
+  Root,
+  Target extends JsonPathInput,
+  Next,
+  Operation extends string
+> = JsonSetOutputOf<Root, Target, Next, Operation> extends JsonPathUsageError<any, any, any, any>
+  ? JsonSetOutputOf<Root, Target, Next, Operation>
+  : unknown
+
+export type JsonInsertGuard<
+  Root,
+  Target extends JsonPathInput,
+  Next,
+  InsertAfter extends boolean,
+  Operation extends string
+> = JsonInsertOutputOf<Root, Target, Next, InsertAfter, Operation> extends JsonPathUsageError<any, any, any, any>
+  ? JsonInsertOutputOf<Root, Target, Next, InsertAfter, Operation>
+  : unknown
+
+export type JsonNullabilityOf<Output> =
+  null extends Output
+    ? Exclude<Output, null> extends never ? "always" : "maybe"
+    : "never"
+
+export type JsonOutputOfInput<Value> = Value extends Expression.Any
+  ? JsonRuntime<StoredOf<Value>>
+  : JsonRuntime<Value>
+
+export type JsonObjectOutput<Shape extends Record<string, JsonValueInput>> = {
+  readonly [K in keyof Shape]: JsonOutputOfInput<Shape[K]>
+}
+
+export type JsonArrayOutput<Values extends readonly JsonValueInput[]> = {
+  readonly [K in keyof Values]: JsonOutputOfInput<Values[K]>
+} & readonly unknown[]
+
+export type JsonValueExpression<
+  EngineDialect extends string,
+  Value extends JsonValueInput> = Expression.Scalar<
+    JsonOutputOfInput<Value>,
+    Expression.DbType.Json<any, any>,
+    JsonNullabilityOf<JsonOutputOfInput<Value>>,
+    Value extends Expression.Any ? CoreQuery.DialectOf<Value> : EngineDialect,
+    Value extends Expression.Any ? CoreQuery.KindOf<Value> : "scalar",
+    Value extends Expression.Any ? CoreQuery.DependenciesOf<Value> : never
+  > & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any }
+
+export type JsonConversion<
+  EngineDialect extends string,
+    Value extends JsonValueInput,
+    Db extends Expression.DbType.Json<any, any>,
+    Kind extends "jsonToJson" | "jsonToJsonb"
+  > = Value extends JsonExpressionLike<any> ? Value
+    : WithJsonPathAccess<JsonExpression<
+      JsonOutputOfInput<Value>,
+      Db,
+      Value extends Expression.Any ? Expression.NullabilityOf<Value> : "never",
+      Value extends Expression.Any ? CoreQuery.DialectOf<Value> : EngineDialect,
+      Value extends Expression.Any ? CoreQuery.KindOf<Value> : "scalar",
+      Value extends Expression.Any ? CoreQuery.DependenciesOf<Value> : never,
+      Value extends Expression.Any ? ExpressionAst.JsonWrapNode<Kind, Value> : ExpressionAst.LiteralNode<Value>
+    >>

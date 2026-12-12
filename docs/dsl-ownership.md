@@ -1,8 +1,7 @@
 # Query DSL implementation ownership
 
-Root `effect-qb` remains the portable query API. Concrete query extensions keep
-their existing restricted exports; this refactor restores no legacy helpers to
-those namespaces.
+Root `effect-qb` exports the portable query API. Dialect entry points export their
+own query extensions.
 
 Shared query construction lives in `packages/querybuilder/src/internal/query/`:
 
@@ -15,36 +14,36 @@ Shared query construction lives in `packages/querybuilder/src/internal/query/`:
 - `statements.ts`: transactions and DDL.
 - `literal.ts`: literal and unqualified-column construction.
 
-Each dialect, including standard, assembles these owners in `internal/dsl.ts`
-inside its own folder. Concrete dialects keep their broader typed query assembly
-in `internal/query.ts`; their top-level `query.ts` exposes only the supported
-dialect extensions. Standard's `query.ts` exposes the portable query API.
+Each dialect assembles these owners in its own `internal/dsl.ts`. Those modules
+choose datatype witnesses and enforce dialect-specific rules for features such
+as casts, JSON mutations, and conflict targets.
 
-Shared owners import invariant plan, grouping, and predicate helpers directly.
-Dialect assemblies supply their profiles and local conversion/source callbacks,
-not copies of those shared dependencies. The runtime constructor is the same
-plan constructor with typed inputs; dialect facades still supply phantom result types.
+- `dsl-expression-types.ts` and `dsl-json-types.ts` hold shared scalar, predicate,
+  window, and JSON inference.
+- `dsl-source-types.ts` and `dsl-selection-types.ts` hold shared constraints for
+  sources, mutations, and query modifiers.
+- `dsl-runtime.ts` binds literals and predicate construction to each dialect's
+  existing profile. It also holds the common operand and result helpers.
 
-The four shared runtime owners remain the same after regrouping. Adding
-another generic query factory would duplicate those owners and widen the
-configuration surface without simplifying the public caller.
+For table inputs, `FROM` and joins project the source name, SQL dialect, and
+keys of non-null columns before typing the pipe callback. The keys let query
+inference determine whether an outer join produced a row without comparing the
+full selection type.
 
-The completed shared slice is literal and unqualified-column construction.
-`internal/query/literal.ts` owns the existing profile contract, literal result-type
-mapping, literal schema derivation, and both constructors. Each DSL passes its
-existing profile or dialect directly. There is no new callback configuration,
-retagging pass or parallel query runtime.
+## Compiler measurements
 
-The representative public caller is a dialect string function such as
-`Pg.Function.lower("MiXeD")`. Its internal literal is built by the shared
-constructor; the result still renders with PostgreSQL parameters and retains
-its dialect typing. Equivalent MySQL and SQLite callers are tested too.
-Root literal and column behavior uses the same constructor boundary.
+Run the benchmark from the workspace root after building the package.
 
-Null literals retain always-null metadata. Dates and non-finite numbers do not
-acquire a literal schema. Non-finite numeric rejection stays at rendering, not
-at construction. Column witnesses and runtime nullability remain unchanged.
+```sh
+bun run build
+bun scripts/benchmark-query-types.ts
+```
 
-Dialect-specialized type facades remain local. Further extraction must preserve
-inference cost and dialect-specific JSON/mutation rules. The shared constructors
-do not introduce another configurable query factory or change the public grammar.
+The benchmark uses emitted declarations with `skipLibCheck` and reports the
+median of five fresh compiler processes. It compares dialect imports and holds
+the schema at 24 tables while adding six or 24 queries with four joins each.
+Pass an output directory to capture a TypeScript trace and its consumer source.
+
+```sh
+bun scripts/benchmark-query-types.ts /tmp/effect-qb-query-trace
+```

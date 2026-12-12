@@ -1,6 +1,5 @@
 import { mkdir } from "node:fs/promises"
 
-import { mysqlErrorCatalogBySymbol } from "../src/mysql/errors/catalog.ts"
 import { postgresErrorCatalog } from "../src/postgres/errors/catalog.ts"
 
 const outRoot = new URL("../src/", import.meta.url)
@@ -16,52 +15,6 @@ const toPascalCase = (value: string): string =>
     .filter(Boolean)
     .map((segment) => segment[0]!.toUpperCase() + segment.slice(1).toLowerCase())
     .join("")
-
-const generateMysql = async () => {
-  const descriptors = sortEntries(Object.entries(mysqlErrorCatalogBySymbol), ([symbol]) => symbol)
-
-  const lines: string[] = [
-    banner.trimEnd(),
-    "",
-    'import type { MysqlErrorSymbol } from "./catalog.js"',
-    'import { MysqlKnownErrorClass, type MysqlKnownErrorArgs, type MysqlKnownErrorBase } from "./types.js"',
-    ""
-  ]
-
-  for (const [symbol, descriptor] of descriptors) {
-    lines.push(`export class ${symbol} extends MysqlKnownErrorClass {`)
-    lines.push(`  override readonly _tag = ${JSON.stringify(descriptor.tag)} as const`)
-    lines.push(`  override readonly category = ${JSON.stringify(descriptor.category)} as const`)
-    lines.push(`  override readonly number = ${JSON.stringify(descriptor.number)} as const`)
-    lines.push(`  override readonly symbol = ${JSON.stringify(symbol)} as const`)
-    if (descriptor.sqlState === undefined) {
-      lines.push(`  override readonly documentedSqlState = undefined`)
-    } else {
-      lines.push(`  override readonly documentedSqlState = ${JSON.stringify(descriptor.sqlState)} as const`)
-    }
-    lines.push(`  override readonly messageTemplate = ${JSON.stringify(descriptor.messageTemplate)} as const`)
-    lines.push("}")
-  }
-
-  lines.push("")
-  lines.push("export interface MysqlKnownErrorInstancesBySymbol {")
-  for (const [symbol] of descriptors) {
-    lines.push(`  readonly ${JSON.stringify(symbol)}: ${symbol}`)
-  }
-  lines.push("}")
-  lines.push("")
-  lines.push("export const mysqlKnownErrorClassesBySymbol: Record<MysqlErrorSymbol, new (args: MysqlKnownErrorArgs) => MysqlKnownErrorBase> = {")
-  for (const [symbol] of descriptors) {
-    lines.push(`  ${JSON.stringify(symbol)}: ${symbol},`)
-  }
-  lines.push("}")
-  lines.push("")
-  lines.push("export type KnownMysqlErrorBySymbol<Symbol extends MysqlErrorSymbol> =")
-  lines.push("  MysqlKnownErrorInstancesBySymbol[Symbol]")
-  lines.push("")
-
-  await Bun.write(new URL("./mysql/errors/generated.ts", outRoot), `${lines.join("\n")}\n`)
-}
 
 const generatePostgres = async () => {
   const descriptors = sortEntries(Object.entries(postgresErrorCatalog), ([code]) => code)
@@ -115,8 +68,6 @@ const generatePostgres = async () => {
   await Bun.write(new URL("./postgres/errors/generated.ts", outRoot), `${lines.join("\n")}\n`)
 }
 
-await mkdir(new URL("./mysql/errors/", outRoot), { recursive: true })
 await mkdir(new URL("./postgres/errors/", outRoot), { recursive: true })
 
-await generateMysql()
 await generatePostgres()

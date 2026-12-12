@@ -110,5 +110,6 @@ effectdb migrate up
 The command validates PostgreSQL syntax and creates the next numbered migration
 without connecting to the database. Use `effectdb migrate down --steps 1` if you
 provided a down script. The migration runner commits the SQL and its ledger
-entry in the same transaction. Use migration files for these objects because
+entry in the same transaction. Leave transaction control to the runner in both
+up and down scripts. Use migration files for these objects because
 `pull`, `push`, and `migrate generate` diff canonical schema declarations.

@@ -22,7 +22,7 @@ export interface MysqlKnownErrorBase extends Error, MysqlErrorFields {
   readonly category: "server" | "client" | "global"
   readonly number: MysqlErrorNumber
   readonly symbol: MysqlErrorSymbol
-  readonly documentedSqlState?: string
+  readonly documentedSqlState?: string | undefined
   readonly messageTemplate: string
   readonly message: string
   readonly query?: MysqlQueryContext
@@ -42,7 +42,7 @@ export abstract class MysqlKnownErrorClass extends Error implements MysqlKnownEr
   abstract readonly category: "server" | "client" | "global"
   abstract readonly number: MysqlErrorNumber
   abstract readonly symbol: MysqlErrorSymbol
-  abstract readonly documentedSqlState?: string
+  abstract readonly documentedSqlState?: string | undefined
   abstract readonly messageTemplate: string
   readonly errno?
   readonly sqlState?

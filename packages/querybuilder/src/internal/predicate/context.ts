@@ -214,7 +214,7 @@ type AddNull<
   Ctx["neqLiterals"],
   Ctx["literalSets"],
   Ctx["jsonLiteralSets"],
-  Ctx["sourceNames"] | SourceNameOfKey<Key>,
+  Ctx["sourceNames"],
   Key extends Ctx["nonNullKeys"] ? true : Ctx["contradiction"],
   Ctx["unknown"]
 >

@@ -1,7 +1,7 @@
 import * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
 import * as Query from "../query/plan.js"
-import { withJsonPathAccess } from "./path-access.js"
+import { withJsonPathAccess, type WithJsonPathAccess } from "./path-access.js"
 import type { StoredJsonValueOf } from "./storage.js"
 import type { JsonLiteralInput, JsonValue } from "./types.js"
 
@@ -111,6 +111,24 @@ type MergeNullability<D extends Dialect, Left, Right> =
 type OperandKind<Value> = Value extends Expression.Any ? Expression.KindOf<Value> : "scalar"
 type OperandDependencies<Value> = Value extends Expression.Any ? Expression.DependenciesOf<Value> : never
 
+type MergeExpression<D extends Dialect, Db extends Expression.DbType.Json<D, any>, Left, Right> = WithJsonPathAccess<
+  ReturnType<typeof Query.makeExpression<
+    JsonMergeValue<D, Left, Right>,
+    Db,
+    MergeNullability<D, Left, Right>,
+    D,
+    Query.MergeAggregation<OperandKind<Left>, OperandKind<Right>>,
+    OperandDependencies<Left | Right>,
+    JsonMergeNode<D, OperandExpression<Left>, OperandExpression<Right>>
+  >>
+>
+
+export type JsonMergeOperator<D extends Dialect, Db extends Expression.DbType.Json<D, any>> =
+  <const Left extends Operand<D>, const Right extends Operand<D>>(
+    left: Left,
+    right: Right
+  ) => MergeExpression<D, Db, Left, Right>
+
 const astOf = (expression: Expression.Any) =>
   (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
 
@@ -134,10 +152,10 @@ export const makeJsonMerge = <D extends Dialect, Db extends Expression.DbType.Js
   dialect: D,
   dbType: Db,
   literal: (value: JsonLiteralInput) => Expression.Any
-) => (kind: "jsonMerge" | "jsonConcat") => <const Left extends Operand<D>, const Right extends Operand<D>>(
+) => (kind: "jsonMerge" | "jsonConcat"): JsonMergeOperator<D, Db> => <const Left extends Operand<D>, const Right extends Operand<D>>(
   left: Left,
   right: Right
-) => {
+): MergeExpression<D, Db, Left, Right> => {
   const toExpression = (value: Operand<D>): Expression.Any =>
     typeof value === "object" && value !== null && Expression.TypeId in value ? value : literal(value)
   const leftExpression = toExpression(left)

@@ -66,6 +66,10 @@ export const renderSelectClauses = (
   }
   if (ast.limit) {
     clauses.push(`limit ${dialect.renderExpression(ast.limit, state, dialect)}`)
+  } else if (ast.offset && dialect.name === "mysql") {
+    clauses.push("limit 18446744073709551615")
+  } else if (ast.offset && dialect.name === "sqlite") {
+    clauses.push("limit -1")
   }
   if (ast.offset) {
     clauses.push(`offset ${dialect.renderExpression(ast.offset, state, dialect)}`)

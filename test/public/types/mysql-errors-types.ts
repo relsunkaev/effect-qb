@@ -3,6 +3,7 @@ import * as Std from "effect-qb"
 import * as Effect from "effect/Effect"
 
 import * as Mysql from "effect-qb/mysql"
+import * as Sqlite from "effect-qb/sqlite"
 
 const descriptor = Mysql.Errors.getMysqlErrorDescriptor("ER_DUP_ENTRY")
 const descriptorSymbol: "ER_DUP_ENTRY" = descriptor.symbol
@@ -11,6 +12,20 @@ const descriptorTag: "@mysql/server/dup-entry" = descriptor.tag
 void descriptorSymbol
 void descriptorNumber
 void descriptorTag
+
+const [firstNumberMatch, secondNumberMatch] = Mysql.Errors.findMysqlErrorDescriptorsByNumber("MY-011908")
+const firstNumberSymbol: "ER_IB_MSG_83" = firstNumberMatch.symbol
+const secondNumberSymbol: "ER_IB_ERR_PAGE_DIRTY_AT_SHUTDOWN" = secondNumberMatch.symbol
+const [onlyNumberMatch] = Mysql.Errors.findMysqlErrorDescriptorsByNumber("1062")
+const onlyNumberSymbol: "ER_DUP_ENTRY" = onlyNumberMatch.symbol
+const onlyNumberSqlState: "23000" = onlyNumberMatch.sqlState
+void [firstNumberSymbol, secondNumberSymbol, onlyNumberSymbol, onlyNumberSqlState]
+
+type ClientError = Mysql.Errors.KnownMysqlErrorBySymbol<"CR_ALREADY_CONNECTED">
+const clientSqlState: ClientError["documentedSqlState"] = undefined
+// @ts-expect-error the client error has no documented SQLSTATE
+const invalidClientSqlState: ClientError["documentedSqlState"] = "HY000"
+void [clientSqlState, invalidClientSqlState]
 
 const normalized = Mysql.Errors.normalizeMysqlDriverError({
   code: "ER_DUP_ENTRY",
@@ -31,6 +46,37 @@ if (Mysql.Errors.hasSymbol(normalized, "ER_DUP_ENTRY")) {
 if (Mysql.Errors.hasNumber(normalized, "1062")) {
   const number: "1062" = normalized.number
   void number
+}
+
+declare const rawSymbol: { readonly symbol: string }
+declare const rawNumber: { readonly errno: number }
+if (Mysql.Errors.hasSymbol(rawSymbol, "ER_LOCK_DEADLOCK")) {
+  const symbol: "ER_LOCK_DEADLOCK" = rawSymbol.symbol
+  // @ts-expect-error a raw symbol match does not add normalized fields
+  void rawSymbol.raw
+  void symbol
+}
+if (Mysql.Errors.hasNumber(rawNumber, "1213")) {
+  // @ts-expect-error a raw errno match does not add a canonical catalog number
+  void rawNumber.number
+  if (!("number" in rawNumber)) {
+    const errno: 1213 = rawNumber.errno
+    void errno
+  }
+}
+if (Sqlite.Errors.hasSymbol(rawSymbol, "SQLITE_BUSY")) {
+  const symbol: "SQLITE_BUSY" = rawSymbol.symbol
+  // @ts-expect-error a raw symbol match does not add a normalized tag
+  void rawSymbol._tag
+  void symbol
+}
+if (Sqlite.Errors.hasNumber(rawNumber, "5")) {
+  // @ts-expect-error a raw errno match does not add a canonical catalog number
+  void rawNumber.number
+  if (!("number" in rawNumber)) {
+    const errno: 5 = rawNumber.errno
+    void errno
+  }
 }
 
 const users = Std.Table.make("users", {

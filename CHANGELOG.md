@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.26.0 - 2026-12-11
+
+### Packaging
+
+- All `effect-qb` entry points expose emitted declarations. Consumers can enable `exactOptionalPropertyTypes` and export inferred tables from composite projects that emit declarations.
+- `effect-db` declares its PostgreSQL parser dependency so the CLI runs under pnpm's isolated dependency layout.
+
+### Query inference
+
+- Reduce the compiler work for `Query.from` and joins. Across the two optimizations, the 24-query benchmark went from 463,399 to 311,785 type instantiations. The README includes paired timings and reproduction instructions.
+- Share dialect query types and builders, and generate MySQL error types from a compact catalog.
+
+### Correctness
+
+- Preserve both possible rows when a left join filters on a nullable column with `IS NULL`. The result type and decoder accept a matching row with a null value and an absent joined row.
+- Validate bulk insert rows and value-source shapes, decode derived sources across rows, and render offset-only queries on MySQL and SQLite.
+- Tighten database error guards and PostgreSQL migration handling for transaction boundaries, section markers, rollback locking, and numbered migration order.
+
 ## 0.25.0 - 2026-12-05
 
 ### Breaking Changes

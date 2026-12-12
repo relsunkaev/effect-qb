@@ -404,4 +404,19 @@ describe("mysql errors", () => {
       "ER_IB_MSG_FIL_STATE_MOVED_PREV_OR_HAS_DATADIR"
     ])
   })
+
+  test("number lookup order and normalized constructor identity are stable", () => {
+    const [first, second] = Mysql.Errors.findMysqlErrorDescriptorsByNumber("MY-011908")
+    expect(first.symbol).toBe("ER_IB_MSG_83")
+    expect(second.symbol).toBe("ER_IB_ERR_PAGE_DIRTY_AT_SHUTDOWN")
+    expect(first).toBe(Mysql.Errors.getMysqlErrorDescriptor(first.symbol))
+
+    const firstError = Mysql.Errors.normalizeMysqlDriverError({ code: first.symbol })
+    const repeated = Mysql.Errors.normalizeMysqlDriverError({ code: first.symbol })
+    const secondError = Mysql.Errors.normalizeMysqlDriverError({ code: second.symbol })
+    expect(firstError).toBeInstanceOf(Error)
+    expect(firstError.constructor).toBe(repeated.constructor)
+    expect(firstError.constructor).not.toBe(secondError.constructor)
+    expect(firstError.constructor.name).toBe(first.symbol)
+  })
 })

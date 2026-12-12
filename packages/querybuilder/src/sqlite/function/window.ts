@@ -8,7 +8,7 @@ export type { WindowSpec } from "../../internal/analytics.js"
 export { over, rowNumber, rank, denseRank } from "../internal/dsl.js"
 
 /** First value in a SQLite window frame. */
-export const firstValue = makeDialectFirstValue("sqlite")
+export const firstValue: ReturnType<typeof makeDialectFirstValue<"sqlite">> = makeDialectFirstValue("sqlite")
 
 /** Last value in a SQLite window frame. */
-export const lastValue = makeDialectLastValue("sqlite")
+export const lastValue: ReturnType<typeof makeDialectLastValue<"sqlite">> = makeDialectLastValue("sqlite")

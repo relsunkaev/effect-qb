@@ -133,6 +133,24 @@ describe("nullability behavior", () => {
     })
   })
 
+  test("IS NULL on a nullable joined column accepts present and absent joined rows", () => {
+    const { users, posts } = makeRootSocialGraph()
+    const plan = Q.select({ userId: users.id, postId: posts.id, postTitle: posts.title }).pipe(
+      Q.from(users),
+      Q.leftJoin(posts, Q.eq(users.id, posts.userId)),
+      Q.where(Q.isNull(posts.title))
+    )
+    const rows = [
+      { userId, postId, postTitle: null },
+      { userId: "33333333-3333-4333-8333-333333333333", postId: null, postTitle: null }
+    ]
+    const executor = Executor.make({
+      driver: Executor.driver("postgres", () => Effect.succeed(rows))
+    })
+
+    expect(Effect.runSync(unsafeAny(executor.execute(plan)))).toEqual(rows)
+  })
+
   test("searched case applies branch-local refinement to SQL while runtime stays conservative", () => {
     const { users, posts } = makeRootSocialGraph()
 

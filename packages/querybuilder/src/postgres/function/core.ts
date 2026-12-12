@@ -31,7 +31,7 @@ const renderQualifiedSequenceName = (
 
 export const nextVal = (
   value: ExpressionInput | SequenceDefinition<string, string | undefined>
-) =>
+): ReturnType<typeof nextValInternal> =>
   nextValInternal(
     isSequenceDefinition(value)
       ? cast(literal(renderQualifiedSequenceName(value)), postgresType.regclass())

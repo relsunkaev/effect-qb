@@ -8,7 +8,7 @@ export type { WindowSpec } from "../../internal/analytics.js"
 export { over, rowNumber, rank, denseRank } from "../internal/dsl.js"
 
 /** First value in a MySQL window frame. */
-export const firstValue = makeDialectFirstValue("mysql")
+export const firstValue: ReturnType<typeof makeDialectFirstValue<"mysql">> = makeDialectFirstValue("mysql")
 
 /** Last value in a MySQL window frame. */
-export const lastValue = makeDialectLastValue("mysql")
+export const lastValue: ReturnType<typeof makeDialectLastValue<"mysql">> = makeDialectLastValue("mysql")

@@ -20,6 +20,7 @@ examples and database-specific boundaries:
 
 - [Run an in-memory database example](https://github.com/relsunkaev/effect-qb#quick-start).
 - [Filter, group, join, and compose queries](https://github.com/relsunkaev/effect-qb#writing-queries).
+- [Compare compiler check times and type instantiations for joined queries](https://github.com/relsunkaev/effect-qb#query-inference-benchmark).
 - [Execute, stream, and require one result](https://github.com/relsunkaev/effect-qb#executing-queries).
 - [Branch queries, paginate, and update stored JSON](https://github.com/relsunkaev/effect-qb#recipes).
 

@@ -29,10 +29,10 @@ type JsonInput<Kind extends JsonKind> = Expression.Scalar<
 type JsonSchema = Readonly<Record<string, unknown>> | boolean
 type JsonColumn = AnyColumnDefinition & JsonInput<JsonKind>
 
-type PostgresCheckedColumn<
+type PostgresCheckedColumnBase<
   Column extends JsonColumn,
-  State extends ColumnStateOf<Column> = ColumnStateOf<Column>
-> = WithJsonPathAccess<ColumnDefinition<
+  State extends ColumnStateOf<Column>
+> = ColumnDefinition<
   State["select"],
   State["insert"],
   State["update"],
@@ -44,11 +44,23 @@ type PostgresCheckedColumn<
   State["unique"],
   State["references"],
   Exclude<State["dependencies"], undefined>
->> & (Column["metadata"]["brand"] extends true ? { readonly metadata: { readonly brand: true } } : {})
+> & (Column["metadata"]["brand"] extends true ? { readonly metadata: { readonly brand: true } } : {})
+
+/** A JSON column with a PostgreSQL JSON Schema check. */
+export type PostgresCheckedColumn<Column extends JsonColumn> =
+  PostgresCheckedColumnBase<Column, ColumnStateOf<Column>> &
+  WithJsonPathAccess<PostgresCheckedColumnBase<Column, ColumnStateOf<Column>>>
 
 interface Options {
   /** Schema containing pg_jsonschema. Omit to use the PostgreSQL search path. */
   readonly extensionSchema?: string
+}
+
+type SchemaMatchNode<Value extends Expression.Any> = {
+  readonly kind: "customSql"
+  readonly dialect: "postgres"
+  readonly strings: readonly ["", "(", "::json, ", ")"]
+  readonly values: readonly [ReturnType<typeof identifier>, ReturnType<typeof literal<string>>, Value]
 }
 
 const matchesSchema = <Value extends Expression.Any>(
@@ -56,7 +68,15 @@ const matchesSchema = <Value extends Expression.Any>(
   value: Value,
   schemaJson: string,
   extensionSchema?: string
-) => {
+): ReturnType<typeof makeExpression<
+  boolean,
+  ReturnType<typeof postgresDatatypes.boolean>,
+  Expression.NullabilityOf<Value>,
+  "postgres",
+  Expression.KindOf<Value>,
+  Expression.DependenciesOf<Value>,
+  SchemaMatchNode<Value>
+>> => {
   const input = value[Expression.TypeId]
   if (input.dbType.kind !== kind || (input.dbType.dialect !== "standard" && input.dbType.dialect !== "postgres")) {
     throw new Error(`matchesSchema requires a PostgreSQL-compatible ${kind} expression`)
@@ -67,7 +87,7 @@ const matchesSchema = <Value extends Expression.Any>(
     ? identifier(functionName)
     : identifier(extensionSchema, functionName)
   const schemaLiteral = literal(schemaJson)
-  const call = {
+  const call: SchemaMatchNode<Value> = {
     kind: "customSql",
     dialect: "postgres",
     strings: ["", "(", "::json, ", ")"],
@@ -98,14 +118,16 @@ export const jsonMatchesSchema = <Value extends JsonInput<"json">>(
   value: Value,
   schema: JsonSchema,
   options?: Options
-) => matchesSchema("json", value, JSON.stringify(schema), options?.extensionSchema)
+): ReturnType<typeof matchesSchema<Value>> =>
+  matchesSchema("json", value, JSON.stringify(schema), options?.extensionSchema)
 
 /** Validates a jsonb expression against a JSON Schema using pg_jsonschema. */
 export const jsonbMatchesSchema = <Value extends JsonInput<"jsonb">>(
   value: Value,
   schema: JsonSchema,
   options?: Options
-) => matchesSchema("jsonb", value, JSON.stringify(schema), options?.extensionSchema)
+): ReturnType<typeof matchesSchema<Value>> =>
+  matchesSchema("jsonb", value, JSON.stringify(schema), options?.extensionSchema)
 
 const deriveJsonSchema = (codec: Schema.Top): JsonSchema => {
   const { schema, definitions } = Schema.toJsonSchemaDocument(Schema.toEncoded(codec))

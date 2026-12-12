@@ -26,6 +26,7 @@ test("postgres cli migrates procedural scripts atomically and rolls back every s
     await writeFile(join(directory, "0001_procedural.sql"), `-- effect-db:up
 -- é😀; byte offsets must not become JavaScript indexes
 DO $body$ BEGIN
+  -- effect-db:down
   INSERT INTO "${schemaName}".users (id, email) VALUES ('first', 'é😀;quoted');
 END $body$;
 CREATE FUNCTION "${schemaName}".label() RETURNS text LANGUAGE SQL
@@ -52,6 +53,18 @@ SELECT 1 / 0;
       .toEqual([{ id: "first" }, { id: "second" }])
     expect(await execPostgres(`select name from "${schemaName}".effect_qb_migrations order by id`))
       .toEqual([{ name: "0001_procedural.sql" }])
+
+    await writeFile(join(directory, "0002_failure.sql"), `
+CREATE TABLE "${schemaName}".must_rollback (id integer);
+COMMIT;
+SELECT 1 / 0;
+`)
+    const rejectedBoundary = await runCli("migrate", "up", "--config", config)
+    expect(rejectedBoundary.exitCode).not.toBe(0)
+    expect(await execPostgres(`select to_regclass($1) as relation`, [`${schemaName}.must_rollback`]))
+      .toEqual([{ relation: null }])
+    expect(rejectedBoundary.stderr).toContain("manage transaction boundaries")
+
     await rm(join(directory, "0002_failure.sql"))
     const down = await runCli("migrate", "down", "--config", config, "--steps", "1")
     expect(down.exitCode, down.stdout + down.stderr).toBe(0)
@@ -59,6 +72,24 @@ SELECT 1 / 0;
     expect(await execPostgres(`select name from "${schemaName}".effect_qb_migrations`)).toEqual([])
     expect(await execPostgres(`select to_regprocedure($1)::text as function`, [`${schemaName}.label()`]))
       .toEqual([{ function: null }])
+    await rm(join(directory, "0001_procedural.sql"))
+
+    await writeFile(join(directory, "0002_unsafe_down.sql"), `-- effect-db:up
+CREATE TABLE "${schemaName}".must_remain (id integer);
+-- effect-db:down
+DROP TABLE "${schemaName}".must_remain;
+COMMIT;
+SELECT 1 / 0;
+`)
+    const upWithInvalidDown = await runCli("migrate", "up", "--config", config)
+    expect(upWithInvalidDown.exitCode, upWithInvalidDown.stdout + upWithInvalidDown.stderr).toBe(0)
+    const blockedDown = await runCli("migrate", "down", "--config", config)
+    expect(blockedDown.exitCode).not.toBe(0)
+    expect(blockedDown.stderr).toContain("manage transaction boundaries")
+    expect(await execPostgres("select to_regclass($1) is not null as present", [`${schemaName}.must_remain`]))
+      .toEqual([{ present: true }])
+    expect(await execPostgres(`select name from "${schemaName}".effect_qb_migrations`))
+      .toEqual([{ name: "0002_unsafe_down.sql" }])
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })
@@ -77,6 +108,10 @@ test("postgres cli versions and rolls back SQL-managed views, grants, RLS, trigg
     await writeFile(invalid, "BEGIN; SELECT 1; COMMIT;")
     const invalidResult = await runCli("migrate", "new", "--config", config, "--name", "invalid", "--up-file", invalid)
     expect(invalidResult.exitCode).not.toBe(0)
+    await writeFile(invalid, "-- effect-db:down\nSELECT 1;")
+    const reservedMarker = await runCli("migrate", "new", "--config", config, "--name", "invalid", "--up-file", invalid)
+    expect(reservedMarker.exitCode).not.toBe(0)
+    expect(reservedMarker.stderr).toContain("reserved effect-db migration marker")
 
     await writeFile(upFile, `
 CREATE SCHEMA ${schema};
@@ -88,6 +123,7 @@ ALTER TABLE ${schema}.users ENABLE ROW LEVEL SECURITY;
 CREATE POLICY visible_users ON ${schema}.users FOR SELECT TO ${role} USING (id <> 'private');
 CREATE FUNCTION ${schema}.normalize_email() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  -- effect-db:up
   NEW.email = lower(NEW.email);
   RETURN NEW;
 END
@@ -725,16 +761,16 @@ test("postgres cli applies pending migrations from alternate dirs and tables in 
     expect(initialPush.exitCode, initialPush.stdout + initialPush.stderr).toBe(0)
 
     await mkdir(join(workspace, "db", "migrations"), { recursive: true })
-    await Bun.write(join(workspace, "db", "migrations", "0002_add_nickname.sql"), `alter table "${schemaName}"."users" add column "nickname" text;\n`)
-    await Bun.write(join(workspace, "db", "migrations", "0010_add_title.sql"), `alter table "${schemaName}"."users" add column "title" text;\n`)
-    await Bun.write(join(workspace, "db", "migrations", "0001_add_slug.sql"), `alter table "${schemaName}"."users" add column "slug" text;\n`)
+    await Bun.write(join(workspace, "db", "migrations", "9999_add_nickname.sql"), `alter table "${schemaName}"."users" add column "nickname" text;\n`)
+    await Bun.write(join(workspace, "db", "migrations", "10000_add_title.sql"), `alter table "${schemaName}"."users" add column "title" text;\n`)
+    await Bun.write(join(workspace, "db", "migrations", "9998_add_slug.sql"), `alter table "${schemaName}"."users" add column "slug" text;\n`)
 
     const migrateUp = await runCli("migrate", "up", "--config", config)
     expect(migrateUp.exitCode, migrateUp.stdout + migrateUp.stderr).toBe(0)
     expect(migrateUp.stderr).toContain("applied 3 migration(s)")
-    expect(migrateUp.stderr).toContain("0001_add_slug.sql")
-    expect(migrateUp.stderr).toContain("0002_add_nickname.sql")
-    expect(migrateUp.stderr).toContain("0010_add_title.sql")
+    expect(migrateUp.stderr).toContain("9998_add_slug.sql")
+    expect(migrateUp.stderr).toContain("9999_add_nickname.sql")
+    expect(migrateUp.stderr).toContain("10000_add_title.sql")
 
     expect(await listColumns(schemaName, "users")).toEqual([
       { column_name: "id" },
@@ -747,12 +783,12 @@ test("postgres cli applies pending migrations from alternate dirs and tables in 
     const recordedMigrations = await execPostgres(`
       select name
       from "${schemaName}"."migration_log"
-      order by name
+      order by id
     `)
     expect(recordedMigrations).toEqual([
-      { name: "0001_add_slug.sql" },
-      { name: "0002_add_nickname.sql" },
-      { name: "0010_add_title.sql" }
+      { name: "9998_add_slug.sql" },
+      { name: "9999_add_nickname.sql" },
+      { name: "10000_add_title.sql" }
     ])
 
     const secondUp = await runCli("migrate", "up", "--config", config)
@@ -879,6 +915,62 @@ test("postgres cli records and verifies migration checksums", async () => {
     expect(status.exitCode, status.stdout + status.stderr).not.toBe(0)
     expect(`${status.stdout}\n${status.stderr}`).toContain("Migration checksum mismatch for '0001_add_slug.sql'")
   } finally {
+    await dropSchema(schemaName).catch(() => undefined)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
+test("postgres cli selects each rollback under the migration lock", async () => {
+  const { workspace, schemaName } = await makeWorkspace()
+  let runningRollbacks: Promise<readonly Awaited<ReturnType<typeof runCliUnlocked>>[]> | undefined
+  try {
+    const config = configFile(workspace)
+    const push = await runCli("push", "--config", config)
+    expect(push.exitCode, push.stdout + push.stderr).toBe(0)
+    const directory = join(workspace, "migrations")
+    const ledger = `${schemaName}.effect_qb_migrations`
+    await mkdir(directory, { recursive: true })
+    for (const [index, column] of ["slug", "comment"].entries()) {
+      await Bun.write(join(directory, `000${index + 1}_add_${column}.sql`), `-- effect-db:up
+alter table "${schemaName}".users add column "${column}" text;
+-- effect-db:down
+alter table "${schemaName}".users drop column "${column}";
+`)
+    }
+    const up = await runCli("migrate", "up", "--config", config)
+    expect(up.exitCode, up.stdout + up.stderr).toBe(0)
+
+    const results = await runPostgres(Effect.gen(function*() {
+      const sql = yield* SqlClient.SqlClient
+      const { rollbacks } = yield* sql.withTransaction(Effect.gen(function*() {
+        yield* sql.unsafe("select pg_advisory_xact_lock(hashtext($1), 0)", [ledger])
+        const rollbacks = Promise.all([
+          runCliUnlocked("migrate", "down", "--config", config),
+          runCliUnlocked("migrate", "down", "--config", config)
+        ])
+        runningRollbacks = rollbacks
+        // Queue both commands before releasing the lock so both contend for the same ledger.
+        yield* Effect.gen(function*() {
+          while (true) {
+            const [waiting] = yield* sql.unsafe<{ count: number }>(`
+              select count(*)::int as count from pg_locks
+              where locktype = 'advisory' and classid = hashtext($1)::oid
+                and objid = 0 and objsubid = 2 and not granted
+            `, [ledger])
+            if (waiting?.count === 2) return
+            yield* Effect.sleep("50 millis")
+          }
+        }).pipe(Effect.timeout("15 seconds"))
+        return { rollbacks }
+      }))
+      return yield* Effect.promise(() => rollbacks)
+    }))
+
+    for (const result of results) expect(result.exitCode, result.stdout + result.stderr).toBe(0)
+    expect(await execPostgres(`select name from "${schemaName}".effect_qb_migrations`)).toEqual([])
+    expect(await listColumns(schemaName, "users")).toEqual([{ column_name: "id" }, { column_name: "email" }])
+  } finally {
+    await runningRollbacks?.catch(() => undefined)
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })
   }

@@ -446,7 +446,7 @@ export const postgresErrorCatalog = Object.freeze(Object.fromEntries(
   })
 )) as unknown as { readonly [Code in PostgresSqlStateCode]: PostgresErrorDescriptor<Code> }
 
-export const isPostgresSqlStateCode = (value: string): value is PostgresSqlStateCode => value in postgresErrorCatalog
+export const isPostgresSqlStateCode = (value: string): value is PostgresSqlStateCode => Object.hasOwn(postgresErrorCatalog, value)
 
 export const getPostgresErrorDescriptor = <Code extends PostgresSqlStateCode>(code: Code): PostgresErrorDescriptor<Code> =>
   postgresErrorCatalog[code]
