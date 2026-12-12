@@ -2776,3 +2776,30 @@ For README edits that add TypeScript snippets, run:
 bun run generate:readme-types
 bunx tsgo -p tsconfig.type-tests.json
 ```
+
+#### Query inference benchmark
+
+The benchmark typechecks a consumer of the emitted declarations with 24 tables.
+Each query has four left joins, a JSON field in its projection, and a null check
+that narrows the inferred result row.
+
+| Change | Queries | Compiler check time | Type instantiations |
+| --- | ---: | ---: | ---: |
+| Pass source metadata through `.pipe` | 6 | 80 → 55 ms | 216,234 → 117,548 |
+| | 24 | 186 → 146 ms | 463,399 → 324,445 |
+| Precompute the column keys that prove a joined row exists | 6 | 67 → 57 ms | 117,548 → 105,472 |
+| | 24 | 169 → 153 ms | 324,445 → 311,785 |
+
+Each timing compares revisions measured together with `tsgo 7.0.0-dev.20260707.2`,
+strict checking, `exactOptionalPropertyTypes`, and `skipLibCheck`. The first
+comparison used five runs per revision. The second used three alternating
+batches per revision, each with five runs. Times are medians within each batch
+and across batches. [First comparison](https://github.com/relsunkaev/effect-qb/compare/a2e3981c...e65a1439)
+· [Second comparison](https://github.com/relsunkaev/effect-qb/compare/e65a1439...199676a1)
+
+To reproduce from a checkout with dependencies installed, run:
+
+```sh
+bun run build
+bun scripts/benchmark-query-types.ts
+```
