@@ -1,6 +1,6 @@
 /** Standard SQL column-definition DSL. */
 export * as Column from "./standard/column.js"
-export type { ColumnDefinition, JsonColumnDefinition } from "./internal/column-state.js"
+export type { BaseSelectType, ColumnDefinition, JsonColumnDefinition } from "./internal/column-state.js"
 /** Standard SQL cast helpers. */
 export * as Cast from "./standard/cast.js"
 /** Standard SQL datatype witnesses and coercion families. */
@@ -9,7 +9,7 @@ export * as Datatypes from "./standard/datatypes/index.js"
 export { type as Type } from "./standard/type.js"
 /** Shared scalar SQL interfaces and DB-type descriptors. */
 export * as Scalar from "./internal/scalar.js"
-export type { DbType } from "./internal/scalar.js"
+export type { BigIntString, DbType, InstantString, LocalDateString } from "./internal/scalar.js"
 /** Typed custom SQL expressions and safely quoted identifiers. */
 export * as Fragment from "./internal/fragment.js"
 /** Standard SQL function expressions. */
