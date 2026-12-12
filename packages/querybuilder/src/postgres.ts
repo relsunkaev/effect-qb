@@ -5,6 +5,7 @@ export type { PostgresCheckedColumn } from "./postgres/internal/json-schema.js"
 export * as Datatypes from "./postgres/datatypes/index.js"
 /** Postgres SQLSTATE catalog and error normalization helpers. */
 export * as Errors from "./postgres/errors/index.js"
+export type { PostgresDriverError, PostgresErrorFields, PostgresErrorLike, PostgresQueryContext } from "./postgres/errors/index.js"
 /** Postgres-specific SQL function expressions. Portable functions are exported from the root package. */
 export * as Function from "./postgres/function/index.js"
 /** Postgres-specific JSON expression helpers. Portable JSON helpers are exported from the root package. */
@@ -13,6 +14,7 @@ export * as Json from "./postgres/json-extension.js"
 export * as Jsonb from "./postgres/jsonb.js"
 /** Postgres-specialized typed query execution contracts. */
 export * as Executor from "./postgres/executor.js"
+export type { BulkInsertError } from "./postgres/bulk-insert.js"
 /** Postgres-only query extensions. For portable builders, import { Query } from "effect-qb". */
 export * as Query from "./postgres/query-extension.js"
 /** Postgres database-type constructors for casts and typed references. */
