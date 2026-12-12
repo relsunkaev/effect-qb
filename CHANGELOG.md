@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.26.1 - 2026-12-11
+
+### Packaging
+
+- Composite projects can export inferred PostgreSQL tables with BIGINT, date, timestamp, and array columns, along with Effect functions that call `insertMany`. Their declarations reference public types from `effect-qb` and `effect-qb/postgres`.
+- The packed-consumer test compiles the emitted declarations under pnpm's isolated linker and checks the column brands, nullability, and bulk-write error types.
+
 ## 0.26.0 - 2026-12-11
 
 ### Packaging
