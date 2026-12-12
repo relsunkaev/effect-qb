@@ -1,12 +1,12 @@
 import * as Schema from "effect/Schema"
 import { Column, Table, Unique } from "effect-qb"
-import * as Pg from "effect-qb/postgres"
+import { Column as PgColumn, Executor, Schema as PgSchema } from "effect-qb/postgres"
 
 const Profile = Schema.Struct({ count: Schema.NumberFromString })
 
 export const accounts = Table.make("accounts", {
   id: Column.text().pipe(Column.primaryKey),
-  profile: Pg.Column.jsonb(Profile)
+  profile: PgColumn.jsonb(Profile)
 })
 
 export const documents = Table.make("documents", {
@@ -14,8 +14,8 @@ export const documents = Table.make("documents", {
   payload: Column.json(Profile)
 }).pipe(Unique.make((table) => table.id))
 
-export const archived = Pg.Schema.make("archive").table("accounts", {
-  profile: Pg.Column.jsonb(Profile).pipe(Pg.Column.checkJsonSchema())
+export const archived = PgSchema.make("archive").table("accounts", {
+  profile: PgColumn.jsonb(Profile).pipe(PgColumn.checkJsonSchema())
 })
 
 export const nullableDocuments = Table.make("nullable_documents", {
@@ -24,5 +24,15 @@ export const nullableDocuments = Table.make("nullable_documents", {
 
 export class AccountRecord extends Table.Class<AccountRecord>("account_records")({
   id: Column.int().pipe(Column.primaryKey),
-  profile: Pg.Column.jsonb(Profile)
+  profile: PgColumn.jsonb(Profile)
 }) {}
+
+export const measurements = PgSchema.make("lab").table("measurements", {
+  id: PgColumn.int8().pipe(Column.primaryKey),
+  measuredOn: Column.date(),
+  receivedAt: PgColumn.timestamptz().pipe(Column.nullable),
+  sampleIds: PgColumn.int8().pipe(PgColumn.array())
+})
+
+export const insertMeasurements = (rows: readonly Table.InsertOf<typeof measurements>[]) =>
+  Executor.insertMany(measurements, rows)

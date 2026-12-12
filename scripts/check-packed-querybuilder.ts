@@ -88,37 +88,35 @@ const verifyTypeExports = async (packageDir: string) => {
 }
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
-  const schema = await Bun.file(join(cwd, "scripts", "fixtures", "packed-schema.ts")).text()
-  await Bun.write(join(consumerDir, "schema.ts"), schema)
+  for (const name of ["schema", "writes"]) {
+    await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
+  }
+  const compilerOptions = {
+    target: "ESNext",
+    module: "NodeNext",
+    strict: true,
+    exactOptionalPropertyTypes: true,
+    skipLibCheck: true,
+    types: []
+  }
   await Bun.write(join(consumerDir, "tsconfig.schema.json"), JSON.stringify({
-    extends: "./tsconfig.json",
-    compilerOptions: {
-      module: "NodeNext",
-      moduleResolution: "NodeNext",
-      allowImportingTsExtensions: false,
-      composite: true,
-      declaration: true,
-      emitDeclarationOnly: true,
-      noEmit: false,
-      outDir: "dist"
-    },
-    files: ["schema.ts"],
-    include: []
+    compilerOptions: { ...compilerOptions, composite: true, emitDeclarationOnly: true, outDir: "dist" },
+    files: ["schema.ts", "writes.ts"]
   }))
   await run([tsgo, "-p", "tsconfig.schema.json"], consumerDir)
 
-  const declaration = await Bun.file(join(consumerDir, "dist", "schema.d.ts")).text()
-  if (/node_modules|effect-qb\/dist\/|effect-qb\/src\//.test(declaration)) {
-    throw new Error(`Packed schema declaration references private package paths:\n${declaration}`)
+  for (const name of ["schema", "writes"]) {
+    const declaration = await Bun.file(join(consumerDir, "dist", `${name}.d.ts`)).text()
+    if (/node_modules|effect-qb\/dist\/|effect-qb\/src\//.test(declaration)) {
+      throw new Error(`Packed ${name} declaration references private package paths:\n${declaration}`)
+    }
   }
 
   const useSchema = await Bun.file(join(cwd, "scripts", "fixtures", "packed-schema-consumer.ts")).text()
   await Bun.write(join(consumerDir, "use-schema.ts"), useSchema)
   await Bun.write(join(consumerDir, "tsconfig.schema-consumer.json"), JSON.stringify({
-    extends: "./tsconfig.json",
-    compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" },
-    files: ["use-schema.ts"],
-    include: []
+    compilerOptions: { ...compilerOptions, noEmit: true },
+    files: ["use-schema.ts"]
   }))
   await run([tsgo, "-p", "tsconfig.schema-consumer.json"], consumerDir)
 }
@@ -137,12 +135,14 @@ overrides:
     await Bun.write(join(consumerDir, "package.json"), JSON.stringify({
       name: "effect-db-pnpm-smoke",
       private: true,
+      type: "module",
       dependencies: {
         effect: effectVersion,
         "@effect/sql-pg": effectVersion,
         "@effect/platform-node": effectVersion,
         "@effect/platform-node-shared": effectVersion,
-        "effect-db": `file:${packedDatabaseTarball}`
+        "effect-db": `file:${packedDatabaseTarball}`,
+        "effect-qb": qbTarball
       }
     }))
     const installHome = join(consumerDir, ".install-home")
@@ -151,6 +151,8 @@ overrides:
       process.execPath, "x", "--package", "pnpm@11.25.0", "pnpm",
       "install", "--registry=https://registry.npmjs.org"
     ], consumerDir, consumerInstallEnv(installHome))
+
+    await verifyCompositeConsumer(consumerDir)
 
     for (const modules of ["node_modules", "node_modules/.pnpm/node_modules"]) {
       if (await Bun.file(join(consumerDir, modules, "pgsql-ast-parser", "package.json")).exists()) {

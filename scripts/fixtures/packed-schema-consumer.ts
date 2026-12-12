@@ -1,5 +1,9 @@
-import { Query, Table } from "effect-qb"
-import { AccountRecord, accounts, archived, documents, nullableDocuments } from "./dist/schema.js"
+import type * as Effect from "effect/Effect"
+import type { BaseSelectType, BigIntString, InstantString, LocalDateString } from "effect-qb"
+import type { BulkInsertError, PostgresDriverError, PostgresErrorFields, PostgresErrorLike, PostgresQueryContext } from "effect-qb/postgres"
+import { Column, Query, Table } from "effect-qb"
+import { AccountRecord, accounts, archived, documents, insertMeasurements, measurements, nullableDocuments } from "./dist/schema.js"
+import { recordMeasurements } from "./dist/writes.js"
 
 const account: Table.InsertOf<typeof accounts> = { id: "a1", profile: { count: 2 } }
 const document: Table.InsertOf<typeof documents> = { id: 1, payload: { count: 2 } }
@@ -14,3 +18,25 @@ const plan = Query.select({ count: accounts.profile.count }).pipe(Query.from(acc
 const row: Query.ResultRow<typeof plan> = { count: "2" }
 // @ts-expect-error JSON paths return stored values
 const invalidRow: Query.ResultRow<typeof plan> = { count: 2 }
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
+type Assert<T extends true> = T
+type Measurement = Table.SelectOf<typeof measurements>
+type WriteFailure = Effect.Error<ReturnType<typeof insertMeasurements>>
+type RecordFailure = Effect.Error<ReturnType<typeof recordMeasurements>>
+type UnknownState = Extract<RecordFailure, { _tag: "@postgres/unknown/sqlstate" }>
+
+type MeasurementId = Assert<Equal<Measurement["id"], BigIntString>>
+type MeasurementDate = Assert<Equal<Measurement["measuredOn"], LocalDateString>>
+type ReceivedAt = Assert<Equal<Measurement["receivedAt"], InstantString | null>>
+type SampleIds = Assert<Equal<Measurement["sampleIds"], readonly BigIntString[]>>
+type BaseDate = Assert<Equal<BaseSelectType<ReturnType<typeof Column.date>>, LocalDateString>>
+type BulkFailure = Assert<Equal<WriteFailure, BulkInsertError | PostgresDriverError>>
+type RawError = Assert<Equal<UnknownState["raw"], PostgresErrorLike>>
+type ErrorContext = Assert<Equal<UnknownState["query"], PostgresQueryContext | undefined>>
+type ErrorFields = Assert<Equal<Pick<UnknownState, keyof PostgresErrorFields>, PostgresErrorFields>>
+
+declare const measurement: Measurement
+insertMeasurements([measurement])
+// @ts-expect-error unbranded strings cannot replace a BIGINT identifier
+insertMeasurements([{ ...measurement, id: "1" }])
