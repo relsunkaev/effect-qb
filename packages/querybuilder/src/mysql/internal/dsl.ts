@@ -1,6 +1,5 @@
 import type {
   BinaryPredicateExpression as DialectBinaryPredicateExpression,
-  ComparableArgs,
   ComparableInput,
   VariadicPredicateExpression as DialectVariadicPredicateExpression
 } from "../../internal/query/dsl-expression-types.js"
@@ -76,7 +75,6 @@ import type {
   NumberWindowDialectOf,
   OrderedWindowSpecInput,ProjectionAliasedExpression,
   RuntimeCaseBranch,
-  TextArgs,
   VariadicBooleanExpression,
   WindowDialectOf,
   WindowedExpression,
@@ -110,6 +108,8 @@ import type {
 import {
   bindDialectInputs,
   bindPredicateBuilders,
+  type Comparison,
+  type TextPredicate,
   defaultIndexName,
   driverValueMapping,
   flattenVariadicBooleanExpressions,
@@ -507,161 +507,22 @@ type BinaryPredicateExpression<Left extends CoreQuery.ExpressionInput, Right ext
 
 type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInput[], Kind extends ExpressionAst.VariadicKind> = DialectVariadicPredicateExpression<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Values, Kind>
 
-  const { buildBinaryPredicate, buildVariadicPredicate } = bindPredicateBuilders(profile, toDialectExpression)
-
-  const eq = <
-    Left extends CoreQuery.ExpressionInput,
-    Right extends CoreQuery.ExpressionInput
-  >(
-    ...args: ComparableArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "eq">
-  ): BinaryPredicateExpression<Left, Right, "eq"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "eq")
-  }
-
-  const neq = <
-    Left extends CoreQuery.ExpressionInput,
-    Right extends CoreQuery.ExpressionInput
-  >(
-    ...args: ComparableArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "neq">
-  ): BinaryPredicateExpression<Left, Right, "neq"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "neq")
-  }
-
-  const lt = <
-    Left extends CoreQuery.ExpressionInput,
-    Right extends CoreQuery.ExpressionInput
-  >(
-    ...args: ComparableArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "lt">
-  ): BinaryPredicateExpression<Left, Right, "lt"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "lt")
-  }
-
-  const lte = <
-    Left extends CoreQuery.ExpressionInput,
-    Right extends CoreQuery.ExpressionInput
-  >(
-    ...args: ComparableArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "lte">
-  ): BinaryPredicateExpression<Left, Right, "lte"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "lte")
-  }
-
-  const gt = <
-    Left extends CoreQuery.ExpressionInput,
-    Right extends CoreQuery.ExpressionInput
-  >(
-    ...args: ComparableArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "gt">
-  ): BinaryPredicateExpression<Left, Right, "gt"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "gt")
-  }
-
-  const gte = <
-    Left extends CoreQuery.ExpressionInput,
-    Right extends CoreQuery.ExpressionInput
-  >(
-    ...args: ComparableArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "gte">
-  ): BinaryPredicateExpression<Left, Right, "gte"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "gte")
-  }
-
-  const like = <
-    Left extends CoreQuery.StringExpressionInput,
-    Right extends CoreQuery.StringExpressionInput
-  >(
-    ...args: TextArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "like">
-  ): BinaryPredicateExpression<Left, Right, "like"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "like")
-  }
-
-  const ilike = <
-    Left extends CoreQuery.StringExpressionInput,
-    Right extends CoreQuery.StringExpressionInput
-  >(
-    ...args: TextArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "ilike">
-  ): BinaryPredicateExpression<Left, Right, "ilike"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "ilike")
-  }
-
-  const regexMatch = <
-    Left extends CoreQuery.StringExpressionInput,
-    Right extends CoreQuery.StringExpressionInput
-  >(
-    ...args: TextArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "regexMatch">
-  ): BinaryPredicateExpression<Left, Right, "regexMatch"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "regexMatch")
-  }
-
-  const regexIMatch = <
-    Left extends CoreQuery.StringExpressionInput,
-    Right extends CoreQuery.StringExpressionInput
-  >(
-    ...args: TextArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "regexIMatch">
-  ): BinaryPredicateExpression<Left, Right, "regexIMatch"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "regexIMatch")
-  }
-
-  const regexNotMatch = <
-    Left extends CoreQuery.StringExpressionInput,
-    Right extends CoreQuery.StringExpressionInput
-  >(
-    ...args: TextArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "regexNotMatch">
-  ): BinaryPredicateExpression<Left, Right, "regexNotMatch"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "regexNotMatch")
-  }
-
-  const regexNotIMatch = <
-    Left extends CoreQuery.StringExpressionInput,
-    Right extends CoreQuery.StringExpressionInput
-  >(
-    ...args: TextArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "regexNotIMatch">
-  ): BinaryPredicateExpression<Left, Right, "regexNotIMatch"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "regexNotIMatch")
-  }
-
-  const isDistinctFrom = <
-    Left extends CoreQuery.ExpressionInput,
-    Right extends CoreQuery.ExpressionInput
-  >(
-    ...args: ComparableArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "isDistinctFrom">
-  ): BinaryPredicateExpression<Left, Right, "isDistinctFrom", "never"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "isDistinctFrom", "never")
-  }
-
-  const isNotDistinctFrom = <
-    Left extends CoreQuery.ExpressionInput,
-    Right extends CoreQuery.ExpressionInput
-  >(
-    ...args: ComparableArgs<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "isNotDistinctFrom">
-  ): BinaryPredicateExpression<Left, Right, "isNotDistinctFrom", "never"> => {
-    const left = args[0] as Left
-    const right = args[1] as Right
-    return buildBinaryPredicate(left as CoreQuery.ExpressionInput, right as CoreQuery.ExpressionInput, "isNotDistinctFrom", "never")
-  }
+  const predicates = bindPredicateBuilders(profile, toDialectExpression)
+  const { buildBinaryPredicate, buildVariadicPredicate } = predicates
+  const eq: Comparison<typeof profile, "eq"> = predicates.eq
+  const neq: Comparison<typeof profile, "neq"> = predicates.neq
+  const lt: Comparison<typeof profile, "lt"> = predicates.lt
+  const lte: Comparison<typeof profile, "lte"> = predicates.lte
+  const gt: Comparison<typeof profile, "gt"> = predicates.gt
+  const gte: Comparison<typeof profile, "gte"> = predicates.gte
+  const isDistinctFrom: Comparison<typeof profile, "isDistinctFrom", "never"> = predicates.isDistinctFrom
+  const isNotDistinctFrom: Comparison<typeof profile, "isNotDistinctFrom", "never"> = predicates.isNotDistinctFrom
+  const like: TextPredicate<typeof profile, "like"> = predicates.like
+  const ilike: TextPredicate<typeof profile, "ilike"> = predicates.ilike
+  const regexMatch: TextPredicate<typeof profile, "regexMatch"> = predicates.regexMatch
+  const regexIMatch: TextPredicate<typeof profile, "regexIMatch"> = predicates.regexIMatch
+  const regexNotMatch: TextPredicate<typeof profile, "regexNotMatch"> = predicates.regexNotMatch
+  const regexNotIMatch: TextPredicate<typeof profile, "regexNotIMatch"> = predicates.regexNotIMatch
 
   const isNull = <Value extends CoreQuery.ExpressionInput>(
     value: Value
