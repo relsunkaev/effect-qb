@@ -72,3 +72,6 @@ export const nestedPages = Query.select({
   contains: Query.inSubquery(2, numbers),
   qualifies: Query.compareAny(2, numbers, "eq")
 })
+
+export const duplicateKey = (error: Pg.PostgresDriverError) =>
+  Pg.Errors.hasSqlState(error, "23505") ? error : undefined

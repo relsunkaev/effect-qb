@@ -81,7 +81,8 @@ const budgets: Record<string, { types: number; instantiations: number }> = {
   sixQueries: { types: 23000, instantiations: 122000 },
   twentyFourQueries: { types: 41000, instantiations: 360000 },
   composition: { types: 43000, instantiations: 180000 },
-  nested: { types: 26000, instantiations: 105000 }
+  nested: { types: 26000, instantiations: 105000 },
+  errors: { types: 82000, instantiations: 72000 }
 }
 
 const checkBudget = (name: string, value: number, maximum: number) => {
@@ -107,9 +108,10 @@ try {
   if (values.extended) {
     entries.push(["composition", [await Bun.file("scripts/fixtures/query-composition-benchmark.ts").text()]])
     entries.push(["nested", nested])
+    entries.push(["errors", [await Bun.file("scripts/fixtures/error-narrowing-benchmark.ts").text()]])
   }
   if (values.check) {
-    for (const [name, maximum] of Object.entries({ querybuilder: 3000000, database: 64000 })) {
+    for (const [name, maximum] of Object.entries({ querybuilder: 2450000, database: 50000 })) {
       const cwd = resolve("packages", name, "dist")
       let bytes = 0
       for (const file of new Bun.Glob("**/*.d.ts").scanSync({ cwd })) bytes += Bun.file(join(cwd, file)).size
