@@ -4,11 +4,11 @@ import * as Expression from "../scalar.js"
 import * as RowSet from "../row-set.js"
 import * as ExpressionAst from "../expression-ast.js"
 import * as QueryAst from "./ast.js"
-import type { QueryCapability } from "./requirements.js"
 import type { PredicateContext } from "../predicate/context.js"
 import type { PredicateFormula } from "../predicate/formula.js"
 import { trueFormula } from "../predicate/runtime.js"
 import type {
+  PlanRequirement,
   TupleDependencies,
   GroupingKeyOfAst,
   TrueAssumptions,
@@ -38,7 +38,7 @@ export const makePlan = <
   ScopedNames extends string = Extract<keyof Available, string>,
   Outstanding extends string = Extract<Required, string>,
   Assumptions extends PredicateFormula = TrueAssumptions,
-  Capabilities extends QueryCapability = "read",
+  Capabilities extends PlanRequirement = "read",
   Statement extends QueryAst.QueryStatement = "select",
   Target = any,
   InsertState extends InsertSourceState = InsertSourceState,

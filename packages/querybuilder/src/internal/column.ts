@@ -1,4 +1,4 @@
-import type { WithStoredJson } from "./json/storage.js"
+import type { WithoutStoredJson, WithStoredJson } from "./json/storage.js"
 import type * as Brand from "effect/Brand"
 import * as Schema from "effect/Schema"
 
@@ -43,15 +43,21 @@ import {
   type SelectType,
   type UpdateType
 } from "./column-state.js"
+import type { ExpressionRequirements } from "./query/plan-types.js"
 import type { NonEmptyStringInput } from "./table-options.js"
 
 type ReferentialAction = "noAction" | "restrict" | "cascade" | "setNull" | "setDefault"
 
+/** A scalar codec does not change the referenced SQL column type. */
+type ReferenceDb<Column extends AnyColumnDefinition, Db = Column[typeof ColumnTypeId]["dbType"]> =
+  Db extends Expression.DbType.Json<any, any> ? Db :
+    Db extends Expression.DbType.Any ? WithoutStoredJson<Db> : never
+
 type CompatibleReference<
   Self extends AnyColumnDefinition,
   Target extends AnyBoundColumn
-> = [Self[typeof ColumnTypeId]["dbType"]] extends [Target[typeof ColumnTypeId]["dbType"]]
-  ? [Target[typeof ColumnTypeId]["dbType"]] extends [Self[typeof ColumnTypeId]["dbType"]]
+> = [ReferenceDb<Self>] extends [ReferenceDb<Target>]
+  ? [ReferenceDb<Target>] extends [ReferenceDb<Self>]
     ? Self
     : never
   : never
@@ -69,7 +75,7 @@ type NullableColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column>
 
 type PrimaryKeyColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   SelectType<Column>,
@@ -82,7 +88,7 @@ type PrimaryKeyColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   true,
   true,
   ReferencesOf<Column>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column>
 
 type UniqueColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   SelectType<Column>,
@@ -95,11 +101,25 @@ type UniqueColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   IsPrimaryKey<Column>,
   true,
   ReferencesOf<Column>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column>
 
-type IndexedColumn<Column extends AnyColumnDefinition> = Column
+type IndexedColumn<Column extends AnyColumnDefinition> = Column & {
+  readonly metadata: { readonly index: ColumnIndexOptions }
+}
 
-type HasDefaultColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
+// Keep exported declarations independent of the expression tree's private symbols.
+type DdlDialect<Value> = Value extends Expression.Any
+  ? string extends Value[Expression.TypeId]["dialect"] ? never : Exclude<Value[Expression.TypeId]["dialect"], "standard">
+  : never
+
+type DdlRequirements<Value> = [ExpressionRequirements<Value> | DdlDialect<Value>] extends [never]
+  ? {}
+  : {
+      readonly __effect_qb_ddl_requirements__?: ExpressionRequirements<Value>
+      readonly __effect_qb_ddl_dialect__?: DdlDialect<Value>
+    }
+
+type HasDefaultColumn<Column extends AnyColumnDefinition, Value extends DdlExpression> = ColumnDefinition<
   SelectType<Column>,
   InsertType<Column>,
   UpdateType<Column>,
@@ -110,7 +130,7 @@ type HasDefaultColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column, true> & DdlRequirements<Value>
 
 type DdlTypedColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   SelectType<Column>,
@@ -123,7 +143,7 @@ type DdlTypedColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column>
 
 type DriverValueMappedColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   SelectType<Column>,
@@ -137,9 +157,9 @@ type DriverValueMappedColumn<Column extends AnyColumnDefinition> = ColumnDefinit
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>,
   Column[typeof ColumnTypeId]["dependencies"]
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column>
 
-type GeneratedColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
+type GeneratedColumn<Column extends AnyColumnDefinition, Value extends DdlExpression> = ColumnDefinition<
   SelectType<Column>,
   InsertType<Column>,
   UpdateType<Column>,
@@ -150,7 +170,7 @@ type GeneratedColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column, true> & DdlRequirements<Value>
 
 type ByDefaultIdentityColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   SelectType<Column>,
@@ -163,7 +183,7 @@ type ByDefaultIdentityColumn<Column extends AnyColumnDefinition> = ColumnDefinit
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column, true> & { readonly metadata: { readonly identity: { readonly generation: "byDefault" } } }
 
 type AlwaysIdentityColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   SelectType<Column>,
@@ -176,7 +196,7 @@ type AlwaysIdentityColumn<Column extends AnyColumnDefinition> = ColumnDefinition
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column, true> & { readonly metadata: { readonly identity: { readonly generation: "always" } } }
 
 type CompatibleColumnExpression<
   Column extends AnyColumnDefinition,
@@ -214,7 +234,7 @@ type ReferencingColumn<
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ColumnReference<Target>
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column>
 
 type ForeignKeyOptions<Target extends AnyBoundColumn> = {
   readonly target: () => Target
@@ -284,7 +304,7 @@ type ColumnWithSchema<
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>,
   Column[typeof ColumnTypeId]["dependencies"]
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column>
 
 type BrandNameOf<Column extends AnyBoundColumn> =
   `${Column[typeof BoundColumnTypeId]["tableName"]}.${Column[typeof BoundColumnTypeId]["columnName"]}`
@@ -296,13 +316,23 @@ type BrandedValue<
   ? Value & Brand.Brand<BrandName>
   : Exclude<Value, null | undefined> & Brand.Brand<BrandName> | Extract<Value, null | undefined>
 
-type BrandMetadata<Column extends AnyColumnDefinition> = {
-  readonly metadata: Column["metadata"] & { readonly brand: true }
+type BrandMetadata<Column extends AnyColumnDefinition> = PreserveColumnModifiers<Column> & {
+  readonly metadata: { readonly brand: true }
 }
 
-type PreserveBrand<Column extends AnyColumnDefinition> = Column["metadata"]["brand"] extends true
-  ? BrandMetadata<Column>
-  : {}
+/** Carry inline modifiers through remapping, replacing SQL requirements when the expression changes. */
+export type PreserveColumnModifiers<Column extends AnyColumnDefinition, ReplaceDdl extends boolean = false> =
+  (Column["metadata"]["brand"] extends true ? { readonly metadata: { readonly brand: true } } : {}) &
+  (Column["metadata"] extends { readonly index: ColumnIndexOptions }
+    ? { readonly metadata: { readonly index: ColumnIndexOptions } } : {}) &
+  (ReplaceDdl extends true ? {}
+    : Column["metadata"] extends { readonly identity: infer Identity }
+      ? { readonly metadata: { readonly identity: Identity } }
+      : Column["metadata"]["defaultValue"] extends undefined
+        ? { readonly metadata: { readonly defaultValue?: never } }
+      : "__effect_qb_ddl_requirements__" extends keyof Column
+        ? Pick<Column, Extract<keyof Column, "__effect_qb_ddl_requirements__" | "__effect_qb_ddl_dialect__">>
+        : {})
 
 type BrandedBoundColumn<
   Column extends AnyBoundColumn
@@ -386,13 +416,13 @@ type ArrayColumn<
     `${Column[typeof ColumnTypeId]["dbType"]["kind"]}[]`
   >,
   IsNullable<Column>,
-  HasDefault<Column>,
+  Column["metadata"]["defaultValue"] extends undefined ? false : HasDefault<Column>,
   IsGenerated<Column>,
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>,
   Column[typeof ColumnTypeId]["dependencies"]
-> & PreserveBrand<Column>
+> & PreserveColumnModifiers<Column>
 
 const mapColumn = <
   Column extends AnyColumnDefinition,
@@ -509,12 +539,18 @@ export const brand = <Column extends AnyColumnDefinition>(
 
 /** Marks a column as nullable. Nullable columns decode as `T | null`. */
 export const nullable = <Column extends AnyColumnDefinition>(
-  column: Column[typeof ColumnTypeId]["primaryKey"] extends true ? never : Column
-): NullableColumn<Column> =>
-  mapColumn(column, {
+  column: Column[typeof ColumnTypeId]["primaryKey"] extends true ? never :
+    Column[typeof ColumnTypeId]["dbType"] extends { readonly domainNotNull: true } ? never : Column
+): NullableColumn<Column> => {
+  const dbType = column.metadata.dbType
+  if ("domainNotNull" in dbType && dbType.domainNotNull === true) {
+    throw new Error("A column of a NOT NULL domain cannot be nullable")
+  }
+  return mapColumn(column, {
     ...column.metadata,
     nullable: true
   }) as NullableColumn<Column>
+}
 
 /** Marks a column as a primary key. Primary keys are always unique and non-null. */
 export const primaryKey = <Column extends AnyColumnDefinition>(
@@ -556,20 +592,20 @@ export const unique: UniqueModifier = Object.assign(
 export const default_ = <Value extends DdlExpression>(value: Value) =>
   <Column extends AnyColumnDefinition>(
     column: Column[typeof ColumnTypeId]["generated"] extends true ? never : CompatibleDdlExpression<Column, Value>
-  ): HasDefaultColumn<Column> =>
+  ): HasDefaultColumn<Column, Value> =>
     mapColumn(column, {
       ...column.metadata,
       hasDefault: true,
       defaultValue: value,
       generatedValue: undefined,
       identity: undefined
-    }) as HasDefaultColumn<Column>
+    }) as HasDefaultColumn<Column, Value>
 
 /** Marks a column as generated by the database expression and omitted from insert/update. */
 export const generated = <Value extends DdlExpression>(value: Value) =>
   <Column extends AnyColumnDefinition>(
     column: Column[typeof ColumnTypeId]["hasDefault"] extends true ? never : CompatibleDdlExpression<Column, Value>
-  ): GeneratedColumn<Column> =>
+  ): GeneratedColumn<Column, Value> =>
     mapColumn(column, {
       ...column.metadata,
       generated: true,
@@ -577,7 +613,7 @@ export const generated = <Value extends DdlExpression>(value: Value) =>
       defaultValue: undefined,
       generatedValue: value,
       identity: undefined
-    }) as GeneratedColumn<Column>
+    }) as GeneratedColumn<Column, Value>
 
 /** Preserves the exact SQL type used for DDL rendering. */
 export const ddlType = <SqlType extends string>(sqlType: NonEmptyStringInput<SqlType>) =>
@@ -600,12 +636,20 @@ export const array = <Options extends ArrayOptions | undefined = undefined>(
   options?: Options
 ) =>
   <Column extends AnyColumnDefinition>(
-    column: Column
-  ): ArrayColumn<Column, Options> =>
-    remapColumnDefinition(column as AnyColumnDefinition, {
+    column: Options extends { readonly nullableElements: true }
+      ? Column["metadata"]["dbType"] extends { readonly domainNotNull: true } ? never : Column
+      : Column
+  ): ArrayColumn<Column, Options> => {
+    const dbType = column.metadata.dbType
+    if (options?.nullableElements && "domainNotNull" in dbType && dbType.domainNotNull === true) {
+      throw new Error("An array of a NOT NULL domain cannot contain null elements")
+    }
+    return remapColumnDefinition(column as AnyColumnDefinition, {
       schema: Schema.Array(options?.nullableElements ? Schema.NullOr(column.schema) : column.schema),
       metadata: {
         ...column.metadata,
+        // A domain's scalar default is not a default for an array of that domain.
+        hasDefault: "domainNotNull" in dbType && !column.metadata.defaultValue ? false : column.metadata.hasDefault,
         dbType: {
           dialect: column.metadata.dbType.dialect,
           kind: `${column.metadata.dbType.kind}[]`,
@@ -618,6 +662,7 @@ export const array = <Options extends ArrayOptions | undefined = undefined>(
         ddlType: `${column.metadata.ddlType ?? column.metadata.dbType.kind}[]`
       }
     }) as ArrayColumn<Column, Options>
+  }
 
 /** Marks a column as indexed. */
 type IndexPipe = <Column extends AnyColumnDefinition>(column: Column) => IndexedColumn<Column>

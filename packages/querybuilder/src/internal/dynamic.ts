@@ -103,13 +103,14 @@ export const orAll = <
 /** Applies a query modifier only when the condition is true. */
 export const when = <
   const Condition extends boolean,
-  Modifier extends (value: any) => any
+  Value,
+  Modified
 >(
   condition: Condition,
-  modifier: Modifier
-) => <Value>(
+  modifier: (value: Value) => Modified
+) => (
   value: Value
-): Condition extends true ? ReturnType<Modifier> : Condition extends false ? Value : Value | ReturnType<Modifier> =>
+): Condition extends true ? Modified : Value =>
   (condition ? modifier(value) : value) as never
 
 /**

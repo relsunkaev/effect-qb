@@ -2,6 +2,7 @@ import { pipeArguments,type Pipeable } from "effect/Pipeable"
 import * as Schema from "effect/Schema"
 import * as ExpressionAst from "../expression-ast.js"
 import * as JsonPath from "../json/path.js"
+import { withJsonPathAccess } from "../json/path-access.js"
 import { normalizeDbValue } from "../runtime/normalize.js"
 import * as Expression from "../scalar.js"
 import type {
@@ -97,7 +98,7 @@ export const isExpressionValue = (value: unknown): value is Expression.Any =>
 export const isJsonExpressionValue = (value: unknown): value is JsonExpressionLike<any> =>
   isExpressionValue(value) && (() => {
     const dbType = value[Expression.TypeId].dbType as { readonly variant?: string; readonly kind?: string }
-    return dbType.variant === "json" || dbType.kind === "json" || dbType.kind === "jsonb"
+    return dbType.variant === "json" || dbType.variant === "jsonb" || dbType.kind === "json" || dbType.kind === "jsonb"
   })()
 
 export const isJsonPathValue = (value: unknown): value is JsonPath.Path<any> =>
@@ -237,10 +238,10 @@ export const makeColumnReferenceSelection = <Alias extends string, Selection ext
   alias: Alias,
   selection: Selection
 ): CoreQuery.DerivedSelectionOf<Selection, Alias> => {
-  const columns: Record<string, unknown> = {}
+  const columns: Record<string, unknown> = Object.create(null)
   for (const [columnName, expression] of Object.entries(selection)) {
     const state = expression[Expression.TypeId]
-    columns[columnName] = CoreQuery.makeExpression({
+    columns[columnName] = withJsonPathAccess(CoreQuery.makeExpression({
       runtime: undefined as never,
       dbType: state.dbType,
       runtimeSchema: state.runtimeSchema,
@@ -255,9 +256,23 @@ export const makeColumnReferenceSelection = <Alias extends string, Selection ext
       kind: "column",
       tableName: alias,
       columnName
-    } as ExpressionAst.ColumnNode<Alias, string>)
+    } as ExpressionAst.ColumnNode<Alias, string>))
   }
   return columns as CoreQuery.DerivedSelectionOf<Selection, Alias>
+}
+
+/** Keep metadata distinct from the complete column map, including names such as `rows` and `name`. */
+export const makeAliasedValuesSource = (input: CoreQuery.AnyValuesInput, alias: string) => {
+  const columns = makeColumnReferenceSelection(alias, input.selection)
+  return {
+    ...columns,
+    kind: "values" as const,
+    name: alias,
+    baseName: alias,
+    dialect: input.dialect,
+    rows: input.rows,
+    columns
+  }
 }
 
 export const getMutationColumn = (

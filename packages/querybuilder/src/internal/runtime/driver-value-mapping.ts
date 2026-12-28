@@ -2,7 +2,7 @@ import { isDomain, isArray, isComposite } from "../datatypes/guards.js"
 import * as Schema from "effect/Schema"
 
 import type * as Expression from "../scalar.js"
-import { normalizeDbValue } from "./normalize.js"
+import { isJsonValue, normalizeDbValue } from "./normalize.js"
 
 export type DriverValueMapping = Expression.DriverValueMapping
 export type DriverValueMappings = Expression.DriverValueMappings
@@ -118,20 +118,19 @@ const encodeWithSchema = (
   }
 }
 
-export const toDriverValue = (
-  value: unknown,
-  context: DriverValueContext
-): unknown => {
-  if (value === null) {
-    return null
-  }
+const validateDate = (value: unknown): void => {
   if (value instanceof Date && Number.isNaN(value.getTime())) {
     throw new Error("Expected a valid Date value")
   }
+}
+
+const transport = (
+  current: unknown,
+  context: DriverValueContext,
+  custom: DriverValueMapping["toDriver"],
+  encoded: boolean
+): unknown => {
   const dbType = context.dbType
-  const encoded = encodeWithSchema(context.runtimeSchema, value)
-  let current = encoded.value
-  const custom = findMapping(context, "toDriver")
   if (custom !== undefined && dbType !== undefined) {
     return custom(current, dbType)
   }
@@ -142,9 +141,45 @@ export const toDriverValue = (
   if (context.dialect === "sqlite" && typeof current === "boolean") {
     return current ? 1 : 0
   }
-  return dbType === undefined || !encoded.encoded
+  return dbType === undefined || !encoded
     ? current
     : normalizeDbValue(dbType, current)
+}
+
+export const toDriverValue = (
+  value: unknown,
+  context: DriverValueContext
+): unknown => {
+  if (value === null) return null
+  validateDate(value)
+  const encoded = encodeWithSchema(context.runtimeSchema, value)
+  return transport(encoded.value, context, findMapping(context, "toDriver"), encoded.encoded)
+}
+
+/** Compile a strict input codec once per parameter, shared by all of its SQL and JSON slots. */
+export const compileDriverEncoder = (context: DriverValueContext & {
+  readonly runtimeSchema: Schema.Top
+  readonly nullable: boolean
+}) => {
+  const encode = Schema.encodeUnknownSync(context.runtimeSchema as Schema.Codec<unknown, unknown>)
+  const custom = findMapping(context, "toDriver")
+  const jsonDb = isJsonDbType(context.dbType)
+  return (value: unknown, needsJson: boolean) => {
+    // SQL NULL takes precedence for nullable columns. A non-nullable JSON
+    // column can still accept a top-level JSON null if its schema allows it.
+    if (value === null && context.nullable) return { sql: null, json: "null" }
+    validateDate(value)
+    const encoded = encode(value)
+    if (jsonDb && !context.driverValueMapping?.toDriver && !isJsonValue(encoded)) {
+      throw new TypeError("Expected a JSON value")
+    }
+    const sql = transport(encoded, context, custom, true)
+    // SQLite binds booleans as integers, but a JSON boolean must stay boolean.
+    const jsonScalar = context.dialect === "sqlite" && !custom && typeof encoded === "boolean" ? encoded : sql
+    const json = needsJson && !jsonDb ? JSON.stringify(jsonScalar) : sql
+    if (sql === undefined || json === undefined) throw new TypeError("Parameter has no driver representation")
+    return { sql, json }
+  }
 }
 
 export const fromDriverValue = (

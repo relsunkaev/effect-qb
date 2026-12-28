@@ -25,6 +25,18 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./query": {
+      "types": "./dist/standard/query.d.ts",
+      "import": "./dist/standard/query.js"
+    },
+    "./inspection": {
+      "types": "./dist/inspection.d.ts",
+      "import": "./dist/inspection.js"
+    },
+    "./statement": {
+      "types": "./dist/statement.d.ts",
+      "import": "./dist/statement.js"
+    },
     "./postgres": {
       "types": "./dist/postgres.d.ts",
       "import": "./dist/postgres.js"

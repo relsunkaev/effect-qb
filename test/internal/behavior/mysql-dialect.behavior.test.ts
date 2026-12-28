@@ -571,7 +571,7 @@ describe("mysql dialect behavior", () => {
     )
 
     expect(() => Mysql.Renderer.make().render(plan)).toThrow(
-      "Unsupported mysql returning"
+      "Unsupported mysql data-modifying cte"
     )
   })
 
@@ -1095,7 +1095,7 @@ describe("mysql dialect behavior", () => {
     expect(() => mysqlDialect.renderExpression(unsupportedExpression, {
       params: [],
       ctes: [],
-      cteNames: new Set<string>()
+      cteSources: new Map()
     }, mysqlDialect)).toThrow(
       "Unsupported expression for SQL rendering"
     )

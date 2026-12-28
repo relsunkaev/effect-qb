@@ -1,6 +1,9 @@
 /** Standard SQL column-definition DSL. */
 export * as Column from "./standard/column.js"
-export type { BaseSelectType, ColumnDefinition, JsonColumnDefinition } from "./internal/column-state.js"
+export type {
+  BaseSelectType, BoundColumn, ColumnCheck, ColumnDefinition, ColumnIndexOptions, ColumnUniqueOptions,
+  DdlExpression, JsonColumnDefinition
+} from "./internal/column-state.js"
 /** Standard SQL cast helpers. */
 export * as Cast from "./standard/cast.js"
 /** Standard SQL datatype witnesses and coercion families. */
@@ -9,7 +12,7 @@ export * as Datatypes from "./standard/datatypes/index.js"
 export { type as Type } from "./standard/type.js"
 /** Shared scalar SQL interfaces and DB-type descriptors. */
 export * as Scalar from "./internal/scalar.js"
-export type { BigIntString, DbType, InstantString, LocalDateString } from "./internal/scalar.js"
+export type { BigIntString, DbType, DriverValueMapping, InstantString, LocalDateString } from "./internal/scalar.js"
 /** Typed custom SQL expressions and safely quoted identifiers. */
 export * as Fragment from "./internal/fragment.js"
 /** Standard SQL function expressions. */
@@ -19,10 +22,29 @@ export * as Json from "./standard/json.js"
 export type { StoredJson } from "./internal/json/storage.js"
 /** Standard SQL typed query execution contracts. */
 export * as Executor from "./internal/executor.js"
+export type { Guarded, PreparedQuery, PreparedStatement, QueryPolicyError, RowDecodeError } from "./internal/executor.js"
 /** Shared logical row-set interfaces. */
 export * as RowSet from "./internal/row-set.js"
 /** Standard SQL query-construction DSL. */
 export * as Query from "./standard/query.js"
+// Inferred plans exported by composite projects must be nameable via the public package.
+export type { Source } from "./internal/row-set.js"
+export type { ClauseTable, SelectFromResult } from "./internal/query/dsl-source-types.js"
+export type { AvailableAfterJoin, DerivedLeafExpression } from "./internal/query/plan-types.js"
+export type { EmptyContext, Context as PredicateContext } from "./internal/predicate/context.js"
+export type { AllFormula, AnyFormula, AtomFormula, FalseFormula, NotFormula, TrueFormula } from "./internal/predicate/formula.js"
+export type {
+  EqColumnAtom, EqLiteralAtom, LiteralSetAtom, NeqLiteralAtom, NonNullAtom, NullAtom, UnknownAtom
+} from "./internal/predicate/atom.js"
+/** Inspect scopes, dependencies and requirements without rendering SQL. */
+export * as Analysis from "./internal/query/analysis.js"
+/** Reusable projection metadata, result schemas and row decoding. */
+export * as Projection from "./standard/projection.js"
+export type { CompiledProjection, ProjectionColumn, ProjectionOrigin } from "./internal/row-decoder.js"
+/** Reusable plans with typed, named inputs. */
+export * as Statement from "./statement.js"
+export type { Parameter } from "./statement.js"
+export type { BoundQuery, CompiledStatement, CompileError, ParameterEncodingError, QueryRenderError } from "./internal/compiler.js"
 /** Standard SQL table-definition DSL. */
 export * as Table from "./standard/table.js"
 export type { ConflictArbiter, TableDefinition } from "./internal/table.js"

@@ -1,10 +1,12 @@
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
-import * as Stream from "effect/Stream"
+import type * as SqlError from "effect/sql/SqlError"
 
 import * as CoreExecutor from "../internal/executor.js"
+import type { ErrorFor } from "../internal/execution/contract.js"
+import { driverExecutor, driverFor, type DialectDriver } from "../internal/execution/driver.js"
 import * as RowDecoder from "../internal/row-decoder.js"
-import * as CoreQuery from "../internal/query/plan.js"
+import type * as CoreQuery from "../internal/query/plan.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import type * as Expression from "../internal/scalar.js"
 import type { MysqlDatatypeFamily, MysqlDatatypeKind } from "./datatypes/spec.js"
@@ -46,13 +48,20 @@ export interface MakeOptions<Error = never, Context = never> {
   readonly driverMode?: RowDecoder.DriverMode
   /** Retain rejected values in schema issues for local debugging. */
   readonly reportInput?: boolean
+  /** Mappings for the default renderer. Explicit renderers and compiled statements carry their own. */
   readonly valueMappings?: ValueMappings
 }
 /** Standard composed error shape for MySQL executors. */
-export type MysqlExecutorError = MysqlDriverError | RowDecodeError
+export type MysqlExecutorError = MysqlDriverError | RowDecodeError | CoreExecutor.CompileError
 /** Read-query error surface emitted by built-in MySQL executors. */
 export type MysqlQueryError<PlanValue extends CoreQuery.Plan.Any> =
-  Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read"> extends never ? MysqlReadQueryError | RowDecodeError : MysqlExecutorError
+  ErrorFor<PlanValue, MysqlReadQueryError | RowDecodeError | CoreExecutor.CompileError, MysqlExecutorError>
+
+export {
+  readOnly, requireMutationFilter, withObserver, withPolicy, withTracing,
+  ParameterEncodingError, QueryRenderError, UnsupportedCapabilityError,
+  type ExecutionEvent, type ExecutionObserver, type ExecutionPolicy, type QueryPolicyError
+} from "../internal/executor.js"
 
 /** Pipeable execution cardinality helpers. */
 export const atMostOne = CoreExecutor.atMostOne
@@ -63,164 +72,27 @@ export const nonEmpty = CoreExecutor.nonEmpty
 export const withTransaction = CoreExecutor.withTransaction
 
 /** MySQL executor whose error channel narrows based on the query plan. */
-export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<"mysql", MysqlQueryError<any>, Context> {
-  readonly dialect: "mysql"
-  execute<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "mysql">
-  ): Effect.Effect<CoreQuery.ResultRows<PlanValue>, MysqlQueryError<PlanValue>, Context>
-  executeResult<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "mysql">
-  ): Effect.Effect<CoreExecutor.ExecutionResult<CoreQuery.ResultRow<PlanValue>>, MysqlQueryError<PlanValue>, Context>
-  prepare<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "mysql">
-  ): CoreExecutor.PreparedQuery<CoreQuery.ResultRow<PlanValue>, MysqlQueryError<PlanValue>, Context>
-  stream<PlanValue extends CoreQuery.Plan.Any>(
-    plan: Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read" | "locking"> extends never
-      ? CoreQuery.DialectCompatiblePlan<PlanValue, "mysql">
-      : never
-  ): Stream.Stream<CoreQuery.ResultRow<PlanValue>, MysqlQueryError<PlanValue>, Context>
-  explain<PlanValue extends CoreQuery.Plan.Any>(
-    plan: Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read" | "locking"> extends never
-      ? CoreQuery.DialectCompatiblePlan<PlanValue, "mysql">
-      : never,
-    options?: ExplainOptions
-  ): Effect.Effect<ReadonlyArray<FlatRow>, MysqlQueryError<PlanValue>, Context>
-}
+export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<
+  "mysql", MysqlExecutorError, Context, MysqlReadQueryError | RowDecodeError | CoreExecutor.CompileError,
+  ExplainOptions
+> {}
 
 /** Constructs a MySQL-specialized SQL driver. */
-export function driver<
-  Error = never,
-  Context = never
->(
-  execute: <Row>(
-    query: CoreRenderer.RenderedQuery<Row, "mysql">
-  ) => Effect.Effect<ReadonlyArray<FlatRow>, Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  handlers: {
-    readonly execute: <Row>(
-      query: CoreRenderer.RenderedQuery<Row, "mysql">
-    ) => Effect.Effect<ReadonlyArray<FlatRow>, Error, Context>
-    readonly executeResult?: <Row>(
-      query: CoreRenderer.RenderedQuery<Row, "mysql">
-    ) => Effect.Effect<CoreExecutor.DriverResult, Error, Context>
-    readonly stream: <Row>(
-      query: CoreRenderer.RenderedQuery<Row, "mysql">
-    ) => Stream.Stream<FlatRow, Error, Context>
-  }
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  executeOrHandlers:
-    | (<Row>(
-      query: CoreRenderer.RenderedQuery<Row, "mysql">
-    ) => Effect.Effect<ReadonlyArray<FlatRow>, Error, Context>)
-    | {
-      readonly execute: <Row>(
-        query: CoreRenderer.RenderedQuery<Row, "mysql">
-      ) => Effect.Effect<ReadonlyArray<FlatRow>, Error, Context>
-      readonly executeResult?: <Row>(
-        query: CoreRenderer.RenderedQuery<Row, "mysql">
-      ) => Effect.Effect<CoreExecutor.DriverResult, Error, Context>
-      readonly stream: <Row>(
-        query: CoreRenderer.RenderedQuery<Row, "mysql">
-      ) => Stream.Stream<FlatRow, Error, Context>
-    }
-): Driver<Error, Context> {
-  return CoreExecutor.driver("mysql", executeOrHandlers as any)
-}
+export const driver: DialectDriver<"mysql"> = driverFor("mysql")
 
-const fromDriver = <
-  Error = never,
-  Context = never
->(
+const fromDriver = <Error, Context>(
   renderer: Renderer,
-  sqlDriver: Driver<Error, Context>,
-  options: RowDecoder.DecodeOptions = {}
-): QueryExecutor<Context> => {
-  const renderedCache = new WeakMap<object, CoreRenderer.RenderedQuery<any, "mysql">>()
-  const render = (plan: CoreQuery.Plan.Any) => {
-    const cached = renderedCache.get(plan)
-    if (cached !== undefined) {
-      return cached
-    }
-    const rendered = renderer.render(plan as any)
-    renderedCache.set(plan, rendered)
-    return rendered
-  }
-  const mapExecutionError = (
-    error: unknown,
-    rendered: CoreRenderer.RenderedQuery<any, "mysql">,
-    plan: CoreQuery.Plan.Any
-  ) => {
-    if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "RowDecodeError") {
-      return error as RowDecodeError
-    }
+  driver: Driver<Error, Context>,
+  decode: RowDecoder.DecodeOptions
+): QueryExecutor<Context> => driverExecutor(renderer, driver, {
+  decode,
+  normalize(error, rendered, write) {
     const normalized = normalizeMysqlDriverError(error, rendered)
-    return CoreExecutor.hasWriteCapability(plan)
-      ? normalized
-      : narrowMysqlDriverErrorForReadQuery(normalized)
+    return write ? normalized : narrowMysqlDriverErrorForReadQuery(normalized)
   }
-  return CoreExecutor.withResultContracts({
-    dialect: "mysql",
-    execute(plan) {
-      const rendered = render(plan)
-      return Effect.mapError(
-        Effect.flatMap(
-          sqlDriver.execute(rendered),
-          (rows) => Effect.try({
-            try: () => RowDecoder.decodeRows(rendered, plan, rows, options),
-            catch: (error) => error as RowDecodeError
-          })
-        ),
-        (error) => mapExecutionError(error, rendered, plan)
-      ) as Effect.Effect<any, any, Context>
-    },
-    executeResult(plan) {
-      const rendered = render(plan)
-      const result = sqlDriver.executeResult
-        ? sqlDriver.executeResult(rendered)
-        : Effect.map(sqlDriver.execute(rendered), (rows) => ({ rows }))
-      return Effect.mapError(
-        Effect.flatMap(result, ({ rows, ...metadata }) => Effect.try({
-          try: () => ({
-            ...metadata,
-            rows: RowDecoder.decodeRows(rendered, plan, rows, options)
-          }),
-          catch: (error) => error as RowDecodeError
-        })),
-        (error) => mapExecutionError(error, rendered, plan)
-      ) as Effect.Effect<any, any, Context>
-    },
-    stream(plan) {
-      const rendered = render(plan)
-      return Stream.mapError(
-        Stream.mapArrayEffect(
-          sqlDriver.stream(rendered),
-          (rows) => Effect.try({
-            try: () => RowDecoder.decodeRows(rendered, plan, rows, options) as never,
-            catch: (error) => error as RowDecodeError
-          })
-        ),
-        (error) => mapExecutionError(error, rendered, plan)
-      ) as Stream.Stream<any, any, Context>
-    },
-    explain(plan, options) {
-      const rendered = CoreExecutor.explainQuery(render(plan), options)
-      return Effect.mapError(
-        sqlDriver.execute(rendered),
-        (error) => mapExecutionError(error, rendered, plan)
-      ) as Effect.Effect<any, any, Context>
-    }
-  }) as QueryExecutor<Context>
-}
+})
 
-const sqlClientDriver = (): Driver<any, SqlClient.SqlClient> =>
+const sqlClientDriver = (): Driver<SqlError.SqlError, SqlClient.SqlClient> =>
   driver({
     execute: (query) =>
       Effect.flatMap(SqlClient.SqlClient, (sql) =>
@@ -252,39 +124,21 @@ const sqlClientDriver = (): Driver<any, SqlClient.SqlClient> =>
  * `effect/sql` `SqlClient`. Advanced callers can override the renderer,
  * driver, or both.
  */
-export function make(): QueryExecutor<SqlClient.SqlClient>
-export function make(
-  options: {
-    readonly renderer?: Renderer
-    readonly driverMode?: RowDecoder.DriverMode
-    readonly reportInput?: boolean
-    readonly valueMappings?: ValueMappings
-  }
-): QueryExecutor<SqlClient.SqlClient>
 export function make<Error = never, Context = never>(
-  options: {
-    readonly renderer?: Renderer
-    readonly driver: Driver<Error, Context>
-    readonly driverMode?: RowDecoder.DriverMode
-    readonly reportInput?: boolean
-    readonly valueMappings?: ValueMappings
-  }
+  options: MakeOptions<Error, Context> & { readonly driver: Driver<Error, Context> }
 ): QueryExecutor<Context>
 export function make<Error = never, Context = never>(
+  options?: MakeOptions<Error, Context>
+): QueryExecutor<SqlClient.SqlClient | Context>
+export function make<Error = never, Context = never>(
   options: MakeOptions<Error, Context> = {}
-): QueryExecutor<any> {
-  if (options.driver) {
-    return fromDriver(
-      options.renderer ?? CoreRenderer.makeTrusted("mysql", (plan) => renderMysqlPlan(plan, { valueMappings: options.valueMappings })),
-      options.driver,
-      options
-    )
-  }
-  return fromDriver(
-    options.renderer ?? CoreRenderer.makeTrusted("mysql", (plan) => renderMysqlPlan(plan, { valueMappings: options.valueMappings })),
-    sqlClientDriver(),
-    options
+): QueryExecutor<SqlClient.SqlClient | Context> {
+  const renderer = options.renderer ?? CoreRenderer.makeTrusted(
+    "mysql",
+    (plan) => renderMysqlPlan(plan, { valueMappings: options.valueMappings })
   )
+  if (options.driver) return fromDriver(renderer, options.driver, options)
+  return fromDriver(renderer, sqlClientDriver(), options)
 }
 
 /** Creates a MySQL-specialized executor from a typed implementation callback. */
@@ -296,4 +150,4 @@ export const custom = <
     plan: CoreQuery.DialectCompatiblePlan<PlanValue, "mysql">
   ) => Effect.Effect<CoreQuery.ResultRows<PlanValue>, Error, Context>
 ): Executor<Error, Context> =>
-  CoreExecutor.make("mysql", execute as any) as Executor<Error, Context>
+  CoreExecutor.make("mysql", execute)

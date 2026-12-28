@@ -21,6 +21,7 @@ import type {
   ClauseSource,
   FromInput,
   FromPlan,
+  MutationLockModeForStatement,
   MutationOrderLimitSupported,
   RequireSelectStatement,
   RequireWhereStatement,
@@ -57,9 +58,16 @@ export type SelectionHasEmptyNestedObject<Selection, IsRoot extends boolean> =
 export type SelectionNestedNonEmptyConstraint<Selection> =
   SelectionHasEmptyNestedObject<Selection, true> extends true ? SelectionNestedEmptyError<Selection> : unknown
 
+/** Resolve each branch before leaving its join scope, keeping correlated fields together. */
+type SetProjectionFacts<Operands extends CoreQuery.Plan.Any> = {
+  readonly setResultRow: CoreQuery.ResultRow<Operands>
+  readonly setRuntimeRow: CoreQuery.RuntimeResultRow<Operands>
+}
+
 export type SetOperationResult<
   LeftPlanValue extends CoreQuery.Plan.Any,
-  RightPlanValue extends CoreQuery.Plan.Any
+  RightPlanValue extends CoreQuery.Plan.Any,
+  Feature extends "setAll" | "setIntersection" = never
 > = CoreQuery.QueryPlan<
   CoreQuery.SelectionOfPlan<LeftPlanValue>,
   never,
@@ -69,11 +77,14 @@ export type SetOperationResult<
   never,
   never,
   TrueFormula,
-  CoreQuery.CapabilitiesOfPlan<LeftPlanValue> | CoreQuery.CapabilitiesOfPlan<RightPlanValue>,
+  CoreQuery.PlanRequirements<LeftPlanValue> | CoreQuery.PlanRequirements<RightPlanValue> | Feature,
   "set",
   any,
   "ready",
-  CoreQuery.CommonSetFacts<LeftPlanValue, RightPlanValue>
+  // UNION can emit either operand. INTERSECT and EXCEPT only filter the left result.
+  CoreQuery.CommonSetFacts<LeftPlanValue, RightPlanValue> & SetProjectionFacts<
+    [Feature] extends [never] ? LeftPlanValue | RightPlanValue : LeftPlanValue
+  >
 >
 
 export type DistinctApi = () =>
@@ -88,7 +99,7 @@ export type DistinctApi = () =>
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     CoreQuery.OutstandingOfPlan<PlanValue>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.CapabilitiesOfPlan<PlanValue>,
+    CoreQuery.PlanRequirements<PlanValue>,
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -109,7 +120,7 @@ export type GroupByApi = <Values extends readonly [CoreQuery.GroupByInput, ...Co
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.RequiredFromDependencies<CoreQuery.TupleDependencies<Values>>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.CapabilitiesOfPlan<PlanValue>,
+    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Values[number]>,
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -137,7 +148,7 @@ export type WhereApi<
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
       PlanAssumptionsAfterWhere<PlanValue, Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Predicate>,
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -155,6 +166,12 @@ type JoinConstraint<PlanValue extends CoreQuery.Plan.Any, Source extends CoreQue
   (CoreQuery.SourceNameOf<Source> extends CoreQuery.ScopedNamesOfPlan<PlanValue> ? never : unknown) &
   SourceRequirementConstraint<PlanValue, Source> &
   SourceDialectConstraint<Source, Dialect>
+
+type JoinRequirements<PlanValue extends CoreQuery.Plan.Any, Source> =
+  | CoreQuery.PlanRequirements<PlanValue>
+  | CoreQuery.SourceRequirements<Source>
+  | (CoreQuery.StatementOfPlan<PlanValue> extends "update" ? "joinedUpdate"
+      : CoreQuery.StatementOfPlan<PlanValue> extends "delete" ? "joinedDelete" : never)
 
 type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> =
   <PlanValue extends CoreQuery.Plan.Any>(
@@ -174,7 +191,7 @@ type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> 
     CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>,
     CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, never, "cross", CoreQuery.SourceRequiredOf<Source>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<Source>>,
+    JoinRequirements<PlanValue, Source>,
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -212,7 +229,8 @@ type JoinPlan<
   CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>,
   CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, Kind, CoreQuery.SourceRequiredOf<Source>>,
   PlanAssumptionsAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<Source>>,
+  JoinRequirements<PlanValue, Source> | CoreQuery.ExpressionRequirements<Predicate>
+    | (Kind extends "full" ? "fullJoin" : Kind extends "right" ? "rightJoin" : never),
   CoreQuery.StatementOfPlan<PlanValue>,
   CoreQuery.MutationTargetOfPlan<PlanValue>,
   CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -266,7 +284,7 @@ export type HavingApi<
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
       PlanAssumptionsAfterHaving<PlanValue, Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Predicate>,
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -295,12 +313,45 @@ export type OrderByApi<
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
       CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Value> | (CoreQuery.StatementOfPlan<PlanValue> extends "update" | "delete" ? "mysqlMutationOrder" : never),
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
       CoreQuery.FactsOfPlan<PlanValue>
     >
+
+type LockOptions =
+  | { readonly nowait?: boolean; readonly skipLocked?: false }
+  | { readonly nowait?: false; readonly skipLocked?: boolean }
+
+type LockResult<PlanValue extends CoreQuery.Plan.Any, Requirement extends CoreQuery.QueryRequirement> =
+  CoreQuery.QueryPlan<
+    CoreQuery.SelectionOfPlan<PlanValue>,
+    CoreQuery.RequiredOfPlan<PlanValue>,
+    CoreQuery.AvailableOfPlan<PlanValue>,
+    CoreQuery.PlanDialectOf<PlanValue>,
+    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.ScopedNamesOfPlan<PlanValue>,
+    CoreQuery.OutstandingOfPlan<PlanValue>,
+    CoreQuery.AssumptionsOfPlan<PlanValue>,
+    CoreQuery.PlanRequirements<PlanValue> | Requirement,
+    CoreQuery.StatementOfPlan<PlanValue>,
+    CoreQuery.MutationTargetOfPlan<PlanValue>,
+    CoreQuery.InsertSourceStateOfPlan<PlanValue>,
+    CoreQuery.FactsOfPlan<PlanValue>
+  >
+
+export interface LockApi<Dialect extends string> {
+  (mode: "update" | "share", options?: LockOptions): <PlanValue extends CoreQuery.Plan.Any>(
+    plan: PlanValue & (CoreQuery.StatementOfPlan<PlanValue> extends "select" ? unknown : never)
+  ) => LockResult<PlanValue, "locking" | "rowLocking">
+  <Mode extends MutationLockModeForStatement<"update" | "delete", Dialect>>(
+    mode: Mode,
+    options?: LockOptions
+  ): <PlanValue extends CoreQuery.Plan.Any>(
+    plan: PlanValue & (Mode extends MutationLockModeForStatement<CoreQuery.StatementOfPlan<PlanValue>, Dialect> ? unknown : never)
+  ) => LockResult<PlanValue, "mysqlMutationModifier">
+}
 
 export type LimitApi<
   EngineDialect extends string,
@@ -323,7 +374,7 @@ export type LimitApi<
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>,
       CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Value> | (CoreQuery.StatementOfPlan<PlanValue> extends "update" | "delete" ? "mysqlMutationLimit" : never),
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -351,7 +402,7 @@ export type OffsetApi<
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>,
       CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Value>,
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -362,6 +413,27 @@ export type AttachInsertSourceApi<MutationTable extends Table.AnyTable<string>> 
     plan: CoreQuery.QueryPlan<any, any, any, any, any, any, any, any, any, "insert", MutationTable, "missing">,
     source: CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.CompletePlan<CoreQuery.Plan.Any>
   ) => CoreQuery.QueryPlan<any, any, any, any, any, any, any, any, any, "insert", MutationTable, "ready">
+
+type TransactionIsolation<Dialect extends string> =
+  Dialect extends "mysql" | "sqlite" ? never : "read committed" | "repeatable read" | "serializable"
+
+export type TransactionApi<Dialect extends string> = <
+  Isolation extends TransactionIsolation<Dialect> | undefined = undefined,
+  ReadOnly extends (Dialect extends "sqlite" ? never : boolean) | undefined = undefined
+>(options?: { readonly isolationLevel?: Isolation; readonly readOnly?: ReadOnly }) => CoreQuery.QueryPlan<
+  {},
+  never,
+  {},
+  Dialect,
+  never,
+  never,
+  never,
+  TrueFormula,
+  "transaction"
+    | ([Isolation | ReadOnly] extends [undefined] ? never : "transactionOptions")
+    | ([Isolation] extends [undefined] ? never : "transactionIsolation"),
+  "transaction"
+>
 
 export type CommitApi<EngineDialect extends string> = () => CoreQuery.QueryPlan<
     {},

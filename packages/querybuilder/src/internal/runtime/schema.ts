@@ -7,14 +7,9 @@ import * as ExpressionAst from "../expression-ast.js"
 import * as Query from "../query/plan.js"
 import * as JsonPath from "../json/path.js"
 import type { PredicateFormula } from "../predicate/formula.js"
-import {
-  assumeFormulaFalse,
-  assumeFormulaTrue,
-  contradictsFormula,
-  formulaOfExpression as formulaOfExpressionRuntime,
-  impliesFormula
-} from "../predicate/runtime.js"
+import { caseResults } from "../predicate/runtime.js"
 import { flattenSelection } from "../projections.js"
+import { isJsonDbType } from "./driver-value-mapping.js"
 import {
   BigIntStringSchema,
   DecimalStringSchema,
@@ -89,6 +84,9 @@ const runtimeTagOfBaseDbType = (
 export const runtimeSchemaForDbType = (
   dbType: Expression.DbType.Any
 ): RuntimeSchema | undefined => {
+  if ("codec" in dbType && Schema.isSchema(dbType.codec)) {
+    return dbType.codec
+  }
   if (isDomain(dbType)) {
     return runtimeSchemaForDbType(dbType.base)
   }
@@ -315,8 +313,8 @@ const jsonInputRuntimeSchema = (
   context?: SchemaContext
 ): RuntimeSchema | undefined => {
   const schema = expressionRuntimeSchema(expression, context)
-  const db = expression[Expression.TypeId].dbType
-  const stored = schema !== undefined && (db.kind === "json" || db.kind === "jsonb")
+  const { dbType, runtimeSchema } = expression[Expression.TypeId]
+  const stored = schema !== undefined && (isJsonDbType(dbType) || runtimeSchema !== undefined)
     ? Schema.toEncoded(schema)
     : schema
   return stored !== undefined && expression[Expression.TypeId].nullability !== "never"
@@ -348,30 +346,9 @@ const deriveCaseSchema = (
     ])
   }
 
-  const schemas: RuntimeSchema[] = []
-  let elseAssumptions = context.assumptions
-
-  for (const branch of ast.branches) {
-    const whenFormula = formulaOfExpressionRuntime(branch.when)
-    if (contradictsFormula(elseAssumptions, whenFormula)) {
-      continue
-    }
-
-    const branchContext = { assumptions: assumeFormulaTrue(elseAssumptions, whenFormula) }
-    const branchSchema = expressionRuntimeSchema(branch.then, branchContext)
-    if (branchSchema !== undefined) {
-      schemas.push(branchSchema)
-    }
-
-    if (impliesFormula(elseAssumptions, whenFormula)) {
-      return unionSchemas(schemas)
-    }
-
-    elseAssumptions = assumeFormulaFalse(elseAssumptions, whenFormula)
-  }
-
-  const elseSchema = expressionRuntimeSchema(ast.else, { assumptions: elseAssumptions })
-  return unionSchemas(elseSchema === undefined ? schemas : [...schemas, elseSchema])
+  return unionSchemas(caseResults(ast, context.assumptions).map(({ expression, assumptions }) =>
+    expressionRuntimeSchema(expression, { assumptions })
+  ))
 }
 
 const deriveRuntimeSchema = (

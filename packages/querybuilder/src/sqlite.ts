@@ -16,3 +16,5 @@ export * as Query from "./sqlite/query-extension.js"
 export { type as Type } from "./sqlite/type.js"
 /** SQLite-specialized built-in renderer entrypoint. */
 export * as Renderer from "./sqlite/renderer.js"
+/** Compile reusable SQL and bind per-invocation parameters. */
+export * as Compiler from "./sqlite/compiler.js"

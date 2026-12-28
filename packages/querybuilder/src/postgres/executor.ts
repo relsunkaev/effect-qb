@@ -1,10 +1,12 @@
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
-import * as Stream from "effect/Stream"
+import type * as SqlError from "effect/sql/SqlError"
 
 import * as CoreExecutor from "../internal/executor.js"
+import type { ErrorFor } from "../internal/execution/contract.js"
+import { driverExecutor, driverFor, type DialectDriver } from "../internal/execution/driver.js"
 import * as RowDecoder from "../internal/row-decoder.js"
-import * as CoreQuery from "../internal/query/plan.js"
+import type * as CoreQuery from "../internal/query/plan.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import type * as Expression from "../internal/scalar.js"
 import type { PostgresDatatypeFamily, PostgresDatatypeKind } from "./datatypes/spec.js"
@@ -38,13 +40,20 @@ export interface MakeOptions<Error = never, Context = never> {
   readonly driverMode?: RowDecoder.DriverMode
   /** Retain rejected values in schema issues for local debugging. */
   readonly reportInput?: boolean
+  /** Mappings for the default renderer. Explicit renderers and compiled statements carry their own. */
   readonly valueMappings?: ValueMappings
 }
 /** Standard composed error shape for Postgres executors. */
-export type PostgresExecutorError = PostgresDriverError | RowDecodeError
+export type PostgresExecutorError = PostgresDriverError | RowDecodeError | CoreExecutor.CompileError
 /** Read-query error surface emitted by built-in Postgres executors. */
 export type PostgresQueryError<PlanValue extends CoreQuery.Plan.Any> =
-  Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read"> extends never ? PostgresReadQueryError | RowDecodeError : PostgresExecutorError
+  ErrorFor<PlanValue, PostgresReadQueryError | RowDecodeError | CoreExecutor.CompileError, PostgresExecutorError>
+
+export {
+  readOnly, requireMutationFilter, withObserver, withPolicy, withTracing,
+  ParameterEncodingError, QueryRenderError, UnsupportedCapabilityError,
+  type ExecutionEvent, type ExecutionObserver, type ExecutionPolicy, type QueryPolicyError
+} from "../internal/executor.js"
 
 /** Pipeable execution cardinality helpers. */
 export const atMostOne = CoreExecutor.atMostOne
@@ -56,175 +65,32 @@ export { withTransaction, type TransactionIsolationError, type TransactionIsolat
 export { insertMany, type BulkInsertError, type InsertManyOptions } from "./bulk-insert.js"
 
 /** Postgres executor whose error channel narrows based on the query plan. */
-export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<"postgres", PostgresQueryError<any>, Context> {
-  readonly dialect: "postgres"
-  execute<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "postgres">
-  ): Effect.Effect<CoreQuery.ResultRows<PlanValue>, PostgresQueryError<PlanValue>, Context>
-  executeResult<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "postgres">
-  ): Effect.Effect<CoreExecutor.ExecutionResult<CoreQuery.ResultRow<PlanValue>>, PostgresQueryError<PlanValue>, Context>
-  prepare<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "postgres">
-  ): CoreExecutor.PreparedQuery<CoreQuery.ResultRow<PlanValue>, PostgresQueryError<PlanValue>, Context>
-  stream<PlanValue extends CoreQuery.Plan.Any>(
-    plan: Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read" | "locking"> extends never
-      ? CoreQuery.DialectCompatiblePlan<PlanValue, "postgres">
-      : never
-  ): Stream.Stream<CoreQuery.ResultRow<PlanValue>, PostgresQueryError<PlanValue>, Context>
-  explain<PlanValue extends CoreQuery.Plan.Any>(
-    plan: Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read" | "locking"> extends never
-      ? CoreQuery.DialectCompatiblePlan<PlanValue, "postgres">
-      : never,
-    options?: ExplainOptions
-  ): Effect.Effect<ReadonlyArray<FlatRow>, PostgresQueryError<PlanValue>, Context>
-}
-
-type DriverExecute<Error, Context> = <Row>(
-  query: CoreRenderer.RenderedQuery<Row, "postgres">
-) => Effect.Effect<ReadonlyArray<FlatRow>, Error, Context>
-
-type DriverHandlers<Error, Context> = {
-  readonly execute: DriverExecute<Error, Context>
-  readonly executeResult?: <Row>(
-    query: CoreRenderer.RenderedQuery<Row, "postgres">
-  ) => Effect.Effect<CoreExecutor.DriverResult, Error, Context>
-  readonly stream: <Row>(
-    query: CoreRenderer.RenderedQuery<Row, "postgres">
-  ) => Stream.Stream<FlatRow, Error, Context>
-}
+export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<
+  "postgres", PostgresExecutorError, Context, PostgresReadQueryError | RowDecodeError | CoreExecutor.CompileError,
+  ExplainOptions
+> {}
 
 /** Constructs a Postgres-specialized SQL driver. */
-export function driver<
-  Error = never,
-  Context = never
->(
-  execute: DriverExecute<Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  handlers: DriverHandlers<Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  dialect: "postgres",
-  execute: DriverExecute<Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  dialect: "postgres",
-  handlers: DriverHandlers<Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  dialectOrExecute: "postgres" | DriverExecute<Error, Context> | DriverHandlers<Error, Context>,
-  maybeExecute?: DriverExecute<Error, Context> | DriverHandlers<Error, Context>
-): Driver<Error, Context> {
-  const executeOrHandlers = typeof dialectOrExecute === "string" ? maybeExecute : dialectOrExecute
-  return typeof executeOrHandlers === "function"
-    ? CoreExecutor.driver("postgres", executeOrHandlers)
-    : CoreExecutor.driver("postgres", executeOrHandlers as DriverHandlers<Error, Context>)
-}
+export const driver: DialectDriver<"postgres"> = driverFor("postgres")
 
-const fromDriver = <
-  Error = never,
-  Context = never
->(
+const fromDriver = <Error, Context>(
   renderer: Renderer,
-  sqlDriver: Driver<Error, Context>,
-  options: RowDecoder.DecodeOptions = {}
-): QueryExecutor<Context> => {
-  const renderedCache = new WeakMap<object, CoreRenderer.RenderedQuery<any, "postgres">>()
-  const render = (plan: CoreQuery.Plan.Any) => {
-    const cached = renderedCache.get(plan)
-    if (cached !== undefined) {
-      return cached
-    }
-    const rendered = renderer.render(plan as any)
-    renderedCache.set(plan, rendered)
-    return rendered
-  }
-  const mapExecutionError = (
-    error: unknown,
-    rendered: CoreRenderer.RenderedQuery<any, "postgres">,
-    plan: CoreQuery.Plan.Any
-  ) => {
-    if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "RowDecodeError") {
-      return error as RowDecodeError
-    }
+  driver: Driver<Error, Context>,
+  decode: RowDecoder.DecodeOptions
+): QueryExecutor<Context> => driverExecutor(renderer, driver, {
+  decode,
+  normalize(error, rendered, write) {
     const normalized = normalizePostgresDriverError(error, rendered)
-    return CoreExecutor.hasWriteCapability(plan)
-      ? normalized
-      : narrowPostgresDriverErrorForReadQuery(normalized)
+    return write ? normalized : narrowPostgresDriverErrorForReadQuery(normalized)
   }
-  return CoreExecutor.withResultContracts({
-    dialect: "postgres",
-    execute(plan) {
-      const rendered = render(plan)
-      return Effect.mapError(
-        Effect.flatMap(
-          sqlDriver.execute(rendered),
-          (rows) => Effect.try({
-            try: () => RowDecoder.decodeRows(rendered, plan, rows, options),
-            catch: (error) => error as RowDecodeError
-          })
-        ),
-        (error) => mapExecutionError(error, rendered, plan)
-      ) as Effect.Effect<any, any, Context>
-    },
-    executeResult(plan) {
-      const rendered = render(plan)
-      const result = sqlDriver.executeResult
-        ? sqlDriver.executeResult(rendered)
-        : Effect.map(sqlDriver.execute(rendered), (rows) => ({ rows }))
-      return Effect.mapError(
-        Effect.flatMap(result, ({ rows, ...metadata }) => Effect.try({
-          try: () => ({
-            ...metadata,
-            rows: RowDecoder.decodeRows(rendered, plan, rows, options)
-          }),
-          catch: (error) => error as RowDecodeError
-        })),
-        (error) => mapExecutionError(error, rendered, plan)
-      ) as Effect.Effect<any, any, Context>
-    },
-    stream(plan) {
-      const rendered = render(plan)
-      return Stream.mapError(
-        Stream.mapArrayEffect(
-          sqlDriver.stream(rendered),
-          (rows) => Effect.try({
-            try: () => RowDecoder.decodeRows(rendered, plan, rows, options) as never,
-            catch: (error) => error as RowDecodeError
-          })
-        ),
-        (error) => mapExecutionError(error, rendered, plan)
-      ) as Stream.Stream<any, any, Context>
-    },
-    explain(plan, options) {
-      const rendered = CoreExecutor.explainQuery(render(plan), options)
-      return Effect.mapError(
-        sqlDriver.execute(rendered),
-        (error) => mapExecutionError(error, rendered, plan)
-      ) as Effect.Effect<any, any, Context>
-    }
-  }) as QueryExecutor<Context>
-}
+})
 
-const sqlClientDriver = (): Driver<any, SqlClient.SqlClient> =>
+const sqlClientDriver = (): Driver<SqlError.SqlError, SqlClient.SqlClient> =>
   driver({
-    execute: (query: CoreRenderer.RenderedQuery<any, "postgres">) =>
+    execute: (query) =>
       Effect.flatMap(SqlClient.SqlClient, (sql) =>
         sql.unsafe<FlatRow>(query.sql, [...query.params])),
-    executeResult: (query: CoreRenderer.RenderedQuery<any, "postgres">) =>
+    executeResult: (query) =>
       Effect.flatMap(SqlClient.SqlClient, (sql) =>
         Effect.map(sql.unsafe<FlatRow>(query.sql, [...query.params]).raw, (raw) => {
           const result = raw as {
@@ -236,7 +102,7 @@ const sqlClientDriver = (): Driver<any, SqlClient.SqlClient> =>
             ...(typeof result.rowCount === "number" ? { affectedRows: result.rowCount } : {})
           }
         })),
-    stream: (query: CoreRenderer.RenderedQuery<any, "postgres">) =>
+    stream: (query) =>
       CoreExecutor.streamFromSqlClient(query)
   })
 
@@ -247,39 +113,21 @@ const sqlClientDriver = (): Driver<any, SqlClient.SqlClient> =>
  * `effect/sql` `SqlClient`. Advanced callers can override the renderer,
  * driver, or both.
  */
-export function make(): QueryExecutor<SqlClient.SqlClient>
-export function make(
-  options: {
-    readonly renderer?: Renderer
-    readonly driverMode?: RowDecoder.DriverMode
-    readonly reportInput?: boolean
-    readonly valueMappings?: ValueMappings
-  }
-): QueryExecutor<SqlClient.SqlClient>
 export function make<Error = never, Context = never>(
-  options: {
-    readonly renderer?: Renderer
-    readonly driver: Driver<Error, Context>
-    readonly driverMode?: RowDecoder.DriverMode
-    readonly reportInput?: boolean
-    readonly valueMappings?: ValueMappings
-  }
+  options: MakeOptions<Error, Context> & { readonly driver: Driver<Error, Context> }
 ): QueryExecutor<Context>
 export function make<Error = never, Context = never>(
+  options?: MakeOptions<Error, Context>
+): QueryExecutor<SqlClient.SqlClient | Context>
+export function make<Error = never, Context = never>(
   options: MakeOptions<Error, Context> = {}
-): QueryExecutor<any> {
-  if (options.driver) {
-    return fromDriver(
-      options.renderer ?? CoreRenderer.makeTrusted("postgres", (plan) => renderPostgresPlan(plan, { valueMappings: options.valueMappings })),
-      options.driver,
-      options
-    )
-  }
-  return fromDriver(
-    options.renderer ?? CoreRenderer.makeTrusted("postgres", (plan) => renderPostgresPlan(plan, { valueMappings: options.valueMappings })),
-    sqlClientDriver(),
-    options
+): QueryExecutor<SqlClient.SqlClient | Context> {
+  const renderer = options.renderer ?? CoreRenderer.makeTrusted(
+    "postgres",
+    (plan) => renderPostgresPlan(plan, { valueMappings: options.valueMappings })
   )
+  if (options.driver) return fromDriver(renderer, options.driver, options)
+  return fromDriver(renderer, sqlClientDriver(), options)
 }
 
 /** Creates a Postgres-specialized executor from a typed implementation callback. */
@@ -291,4 +139,4 @@ export const custom = <
     plan: CoreQuery.DialectCompatiblePlan<PlanValue, "postgres">
   ) => Effect.Effect<CoreQuery.ResultRows<PlanValue>, Error, Context>
 ): Executor<Error, Context> =>
-  CoreExecutor.make("postgres", execute as any) as Executor<Error, Context>
+  CoreExecutor.make("postgres", execute)

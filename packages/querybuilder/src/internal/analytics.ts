@@ -86,7 +86,7 @@ type WindowResult<
     Kind,
     Value,
     PartitionExpressions<Spec>,
-    readonly ExpressionAst.WindowOrderByNode[]
+    readonly ExpressionAst.WindowOrderByNode<OrderExpression<Spec>>[]
   >
 }
 

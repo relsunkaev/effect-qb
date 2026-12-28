@@ -131,6 +131,24 @@ export {
 } from "../internal/analytics.js"
 
 export { union_query_capabilities } from "../internal/query/plan.js"
+export { resultSchema } from "../internal/row-decoder.js"
+export {
+  analyze,
+  visit,
+  type QueryAnalysis,
+  type QueryVisitor,
+  type SourceDependency,
+  type TableAccess,
+  type UnboundedMutation
+} from "../internal/query/analysis.js"
+export {
+  isUnsupportedCapabilityError,
+  sqlFeatures,
+  supportsFeature,
+  UnsupportedCapabilityError,
+  type SqlFeature,
+  type SupportedDialect
+} from "../internal/query/requirements.js"
 
 export type MutationInputOf<Shape> = {
   readonly [K in keyof Shape]:
@@ -147,6 +165,7 @@ export type {
   CteSource,
   DialectCompatiblePlan,
   DerivedSourceRequiredError,
+  DialectsOf,
   EffectiveNullability,
   ExpressionInput,
   ExpressionOutput,
@@ -163,6 +182,7 @@ export type {
   QueryPlan,
   QueryRequirement,
   QueryStatement,
+  RequirementsOf,
   ResultRow,
   ResultRows,
   RuntimeResultRow,

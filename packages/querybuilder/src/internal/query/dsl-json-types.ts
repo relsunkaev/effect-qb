@@ -188,7 +188,12 @@ export type JsonValueExpression<
     Value extends Expression.Any ? CoreQuery.DialectOf<Value> : EngineDialect,
     Value extends Expression.Any ? CoreQuery.KindOf<Value> : "scalar",
     Value extends Expression.Any ? CoreQuery.DependenciesOf<Value> : never
-  > & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any }
+  > & {
+    readonly [ExpressionAst.TypeId]: Value extends JsonExpressionLike<any>
+      ? Value extends { readonly [ExpressionAst.TypeId]: infer Node extends ExpressionAst.Any } ? Node : ExpressionAst.Any
+      : Value extends Expression.Any ? ExpressionAst.JsonWrapNode<"jsonToJson" | "jsonToJsonb", Value>
+      : ExpressionAst.LiteralNode<Value>
+  }
 
 export type JsonConversion<
   EngineDialect extends string,
@@ -205,3 +210,23 @@ export type JsonConversion<
       Value extends Expression.Any ? CoreQuery.DependenciesOf<Value> : never,
       Value extends Expression.Any ? ExpressionAst.JsonWrapNode<Kind, Value> : ExpressionAst.LiteralNode<Value>
     >>
+
+/** JSON writes depend on the expression providing the replacement as well as the document. */
+export type JsonMutationResult<
+  Kind extends "jsonSet" | "jsonInsert",
+  Runtime,
+  Base extends JsonExpressionLike<any>,
+  Next,
+  Db extends Expression.DbType.Json<any, any> = Expression.DbTypeOf<Base>,
+  Operand extends Expression.Any = JsonValueExpression<CoreQuery.DialectOf<Base>, Extract<Next, JsonValueInput>>
+> = JsonExpression<
+  Runtime,
+  WithoutStoredJson<Db>,
+  Expression.Nullability,
+  CoreQuery.NormalizeDialect<CoreQuery.DialectOf<Base> | CoreQuery.DialectOf<Operand>>,
+  CoreQuery.MergeAggregation<CoreQuery.KindOf<Base>, CoreQuery.KindOf<Operand>>,
+  CoreQuery.DependenciesOf<Base> | CoreQuery.DependenciesOf<Operand>,
+  Kind extends "jsonSet"
+    ? ExpressionAst.JsonSetNode<Base, readonly unknown[], Operand>
+    : ExpressionAst.JsonInsertNode<Base, readonly unknown[], Operand>
+>

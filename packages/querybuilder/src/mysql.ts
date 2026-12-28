@@ -16,3 +16,5 @@ export * as Query from "./mysql/query-extension.js"
 export { type as Type } from "./mysql/type.js"
 /** MySQL-specialized built-in renderer entrypoint. */
 export * as Renderer from "./mysql/renderer.js"
+/** Compile reusable SQL and bind per-invocation parameters. */
+export * as Compiler from "./mysql/compiler.js"

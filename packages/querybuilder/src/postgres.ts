@@ -41,3 +41,5 @@ export * as ForeignKey from "./postgres/foreign-key.js"
 export * as Check from "./postgres/check.js"
 /** Postgres-specialized built-in renderer entrypoint. */
 export * as Renderer from "./postgres/renderer.js"
+/** Compile reusable SQL and bind per-invocation parameters. */
+export * as Compiler from "./postgres/compiler.js"

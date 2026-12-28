@@ -566,22 +566,39 @@ export type ExtractFunctionFieldInput<
 export type GenericFunctionNameInput<Name extends string> =
   Name extends "current_date" | "extract" ? never : SafeSqlIdentifierPathInput<Name>
 
-export type FunctionCallApi = {
-  (name: "current_date"): Expression.Any
+type FunctionCall<
+  Dialect extends string,
+  Name extends string,
+  Inputs extends readonly CoreQuery.ExpressionInput[],
+  Args extends readonly Expression.Any[] = {
+    readonly [K in keyof Inputs]: Inputs[K] extends Expression.Any ? Inputs[K] : Expression.Scalar<Inputs[K], Expression.DbType.Any>
+  }
+> = AstBackedExpression<
+  unknown,
+  Expression.DbType.Any,
+  "maybe",
+  Dialect | CoreQuery.DialectOf<Extract<Inputs[number], Expression.Any>>,
+  MergeAggregationTuple<Args>,
+  CoreQuery.TupleDependencies<Args>,
+  ExpressionAst.FunctionCallNode<Name, Args> & { readonly readOnly: Name extends "current_date" | "extract" ? true : false }
+>
+
+export type FunctionCallApi<Dialect extends string> = {
+  (name: "current_date"): FunctionCall<Dialect, "current_date", []>
   <Field extends string, Source extends CoreQuery.ExpressionInput>(
     name: "extract",
     field: SafeSqlIdentifierInput<Field>,
     source: Source
-  ): Expression.Any
+  ): FunctionCall<Dialect, "extract", [Field, Source]>
   <Field extends Expression.Any, Source extends CoreQuery.ExpressionInput>(
     name: "extract",
     field: Field & ExtractFunctionFieldInput<Field>,
     source: Source
-  ): Expression.Any
+  ): FunctionCall<Dialect, "extract", [Field, Source]>
   <Name extends string, Args extends readonly CoreQuery.ExpressionInput[]>(
     name: GenericFunctionNameInput<Name>,
     ...args: Args
-  ): Expression.Any
+  ): FunctionCall<Dialect, Name, Args>
 }
 
 /** Normalized expression tuple for generic string operator inputs. */

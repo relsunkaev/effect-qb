@@ -1,17 +1,114 @@
 /** Query capabilities directly modeled by the current plan AST. */
-export type QueryCapability = "read" | "write" | "ddl" | "transaction" | "locking"
+export type QueryCapability = "read" | "write" | "ddl" | "transaction" | "locking" | "opaque"
 
-/**
- * Capability or query-mode requirement associated with a dialect error.
- *
- * Not every requirement is currently expressible by query plans. The extra
- * vocabulary exists so dialect maps can stay stable as the plan surface grows.
- */
-export type QueryRequirement =
-  | QueryCapability
-  | "ddl"
-  | "transaction"
-  | "locking"
+export const supportedDialects = ["postgres", "mysql", "sqlite"] as const
+export type SupportedDialect = typeof supportedDialects[number]
+
+const postgresOnly = { postgres: true, mysql: false, sqlite: false } as const
+const mysqlOnly = { postgres: false, mysql: true, sqlite: false } as const
+const servers = { postgres: true, mysql: true, sqlite: false } as const
+const exceptMysql = { postgres: true, mysql: false, sqlite: true } as const
+const allEngines = { postgres: true, mysql: true, sqlite: true } as const
+
+/** Engine support for SQL syntax, independent of a query's read/write behavior. */
+export const sqlFeatures = {
+  returning: exceptMysql,
+  rowLocking: servers,
+  fullJoin: exceptMysql,
+  rightJoin: allEngines,
+  setIntersection: allEngines,
+  merge: postgresOnly,
+  setAll: servers,
+  regex: servers,
+  quantifiedComparison: servers,
+  lateral: servers,
+  modifyingCte: postgresOnly,
+  truncate: servers,
+  truncateOptions: postgresOnly,
+  transactionOptions: servers,
+  transactionIsolation: postgresOnly,
+  createIndexIfNotExists: exceptMysql,
+  dropIndexIfExists: exceptMysql,
+  createTableIfNotExists: allEngines,
+  dropTableIfExists: allEngines,
+  insertConflict: allEngines,
+  conflictWhere: exceptMysql,
+  conflictConstraint: postgresOnly,
+  joinedUpdate: allEngines,
+  joinedDelete: servers,
+  multiUpdate: mysqlOnly,
+  multiDelete: mysqlOnly,
+  mysqlMutationModifier: mysqlOnly,
+  mysqlMutationOrder: mysqlOnly,
+  mysqlMutationLimit: mysqlOnly,
+  distinctOn: postgresOnly,
+  generateSeries: postgresOnly
+} as const satisfies Record<string, Record<SupportedDialect, boolean>>
+
+export type SqlFeature = keyof typeof sqlFeatures
+export type QueryRequirement = QueryCapability | SqlFeature
+
+export const supportsFeature = (dialect: SupportedDialect, feature: SqlFeature): boolean =>
+  sqlFeatures[feature][dialect]
+
+// The reference renderer supports SQL-standard syntax without vendor-specific extensions.
+const standardFeatures = ["transactionOptions", "transactionIsolation", "rightJoin", "setIntersection"] as const
+export const supportsStandardFeature = (feature: SqlFeature): boolean =>
+  (standardFeatures as readonly SqlFeature[]).includes(feature)
+
+export type UnsupportedFeatures<Dialect extends string> =
+  Dialect extends SupportedDialect
+    ? { [Feature in SqlFeature]: typeof sqlFeatures[Feature][Dialect] extends false ? Feature : never }[SqlFeature]
+    : Dialect extends "standard" ? Exclude<SqlFeature, typeof standardFeatures[number]> : never
+
+const labels: Record<SqlFeature, string> = {
+  returning: "returning",
+  rowLocking: "row locking",
+  fullJoin: "full join",
+  rightJoin: "right join",
+  setIntersection: "set operator",
+  merge: "merge statement",
+  setAll: "set operator all variant",
+  regex: "regex operator",
+  quantifiedComparison: "quantified comparison",
+  lateral: "lateral source",
+  modifyingCte: "data-modifying cte",
+  truncate: "truncate statement",
+  truncateOptions: "truncate options",
+  transactionOptions: "transaction options",
+  transactionIsolation: "transaction isolation",
+  createIndexIfNotExists: "create index options",
+  dropIndexIfExists: "drop index options",
+  createTableIfNotExists: "create table options",
+  dropTableIfExists: "drop table options",
+  insertConflict: "insert conflict",
+  conflictWhere: "conflict predicate",
+  conflictConstraint: "named conflict target",
+  joinedUpdate: "joined update",
+  joinedDelete: "joined delete",
+  multiUpdate: "multi-table update",
+  multiDelete: "multi-table delete",
+  mysqlMutationModifier: "mutation modifier",
+  mysqlMutationOrder: "mutation order",
+  mysqlMutationLimit: "mutation limit",
+  distinctOn: "distinct on",
+  generateSeries: "generate_series"
+}
+
+export class UnsupportedCapabilityError extends Error {
+  readonly _tag = "UnsupportedCapabilityError"
+  constructor(readonly dialect: string, readonly feature: SqlFeature | "dialect") {
+    super(feature === "merge" ? `Unsupported merge statement for ${dialect}`
+      : feature === "generateSeries" ? "Unsupported table function source for SQL rendering"
+      : feature === "dialect" ? `Query is incompatible with the ${dialect} dialect`
+      : dialect === "standard" && feature === "regex" ? "Unsupported standard regular-expression predicates"
+      : dialect === "standard" && (feature === "joinedUpdate" || feature === "joinedDelete") ? "Unsupported standard joined mutation"
+      : `Unsupported ${dialect} ${labels[feature]}`)
+  }
+}
+
+export const isUnsupportedCapabilityError = (error: unknown): error is UnsupportedCapabilityError =>
+  error instanceof UnsupportedCapabilityError
 
 /** Runtime capability list for the current read-only query plans. */
 export const read_query_capabilities = ["read"] as const

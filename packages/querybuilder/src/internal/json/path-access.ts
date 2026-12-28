@@ -42,7 +42,7 @@ type JsonAccessParts<
   Depth["length"] extends 8 ? readonly [Value, Acc] :
     [JsonAccessAst<Value>] extends [never]
       ? readonly [Value, Acc]
-      : JsonAccessAst<Value> extends ExpressionAst.JsonAccessNode<any, infer Base extends Expression.Any, infer Segments>
+      : JsonAccessAst<Value> extends ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, infer Base extends Expression.Any, infer Segments>
       ? JsonAccessParts<Base, readonly [...SegmentTuple<Segments>, ...Acc], readonly [...Depth, unknown]>
       : readonly [Value, Acc]
 
@@ -317,7 +317,7 @@ const makePathExpression = (
       kind: jsonAccessKind(segments),
       base,
       segments
-    } satisfies ExpressionAst.JsonAccessNode<any, any, any>
+    } satisfies ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, any, any>
   ) as AnyJsonExpression)
 }
 

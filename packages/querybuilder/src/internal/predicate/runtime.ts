@@ -445,7 +445,7 @@ const jsonPathPredicateKeyOfExpression = (value: Expression.Any): string | undef
   }
 }
 
-const predicateKeyOfExpression = (value: Expression.Any): string | undefined =>
+export const predicateKeyOfExpression = (value: Expression.Any): string | undefined =>
   columnKeyOfExpression(value) ?? castPredicateKeyOfExpression(value) ?? jsonPathPredicateKeyOfExpression(value)
 
 const castPredicateKeyOfExpression = (value: Expression.Any): string | undefined => {
@@ -459,7 +459,7 @@ const castPredicateKeyOfExpression = (value: Expression.Any): string | undefined
     : undefined
 }
 
-const valueKeyOfLiteral = (value: unknown): string => {
+export const valueKeyOfLiteral = (value: unknown): string => {
   if (typeof value === "string") {
     return `string:${value}`
   }
@@ -810,3 +810,17 @@ export const guaranteedNullKeys = (assumptions: PredicateFormula): ReadonlySet<s
 
 export const guaranteedSourceNames = (assumptions: PredicateFormula): ReadonlySet<string> =>
   analyzeFormula(assumptions).sourceNames
+
+/** Reachable CASE outputs and the facts in scope when that output is selected. */
+export const caseResults = (ast: ExpressionAst.CaseNode, assumptions: PredicateFormula) => {
+  const results: Array<{ readonly expression: Expression.Any; readonly assumptions: PredicateFormula }> = []
+  for (const branch of ast.branches) {
+    const when = formulaOfExpression(branch.when)
+    if (contradictsFormula(assumptions, when)) continue
+    results.push({ expression: branch.then, assumptions: assumeFormulaTrue(assumptions, when) })
+    if (impliesFormula(assumptions, when)) return results
+    assumptions = assumeFormulaFalse(assumptions, when)
+  }
+  results.push({ expression: ast.else, assumptions })
+  return results
+}

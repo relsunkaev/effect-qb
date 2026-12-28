@@ -1,6 +1,5 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
-import * as Expression from "./scalar.js"
 import * as RowSet from "./row-set.js"
 import {
   type CompletePlan,
@@ -9,13 +8,15 @@ import {
   type DerivedSource,
   type LateralSource,
   type Plan,
-  getAst,
   makeExpression,
   currentRequiredList,
+  type ResultRow,
   type SelectionOfPlan
 } from "./query/plan.js"
 import * as ExpressionAst from "./expression-ast.js"
-import { flattenSelection } from "./projections.js"
+import { withJsonPathAccess } from "./json/path-access.js"
+import { setProjectionPath } from "./projections.js"
+import { inheritProjection, projectionColumns } from "./projection-model.js"
 
 const DerivedProto = {
   pipe(this: Pipeable) {
@@ -23,55 +24,24 @@ const DerivedProto = {
   }
 }
 
-const attachPipe = <Value extends object>(value: Value): Value => {
-  Object.defineProperty(value, "pipe", {
-    configurable: true,
-    writable: true,
-    value: function(this: Value) {
-      return pipeArguments(value, arguments)
-    }
-  })
-  return value
-}
-
-const setPath = (
-  target: Record<string, unknown>,
-  path: readonly string[],
-  value: unknown
-): void => {
-  let current = target
-  for (let index = 0; index < path.length - 1; index++) {
-    const segment = path[index]!
-    const existing = current[segment]
-    if (typeof existing === "object" && existing !== null && !Array.isArray(existing)) {
-      current = existing as Record<string, unknown>
-      continue
-    }
-    const next: Record<string, unknown> = {}
-    current[segment] = next
-    current = next
-  }
-  current[path[path.length - 1]!] = value
-}
-
-const reboundedColumns = <
+export const reboundedColumns = <
   PlanValue extends Plan.Any,
-  Alias extends string
+  Alias extends string,
+  Dialect extends string = never
 >(
   plan: PlanValue,
-  alias: Alias
-): DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias> => {
-  const ast = getAst(plan)
-  const selection = {} as Record<string, unknown>
-  const projections = flattenSelection(ast.select as Record<string, unknown>)
-  for (const projection of projections) {
-    const expression = projection.expression
-    setPath(selection, projection.path, makeExpression({
+  alias: Alias,
+  dialect?: Dialect
+): DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ResultRow<PlanValue>, Dialect> => {
+  const selection: Record<string, unknown> = {}
+  for (const projection of projectionColumns(plan)) {
+    const column = makeExpression({
       runtime: undefined as never,
-      dbType: expression[Expression.TypeId].dbType,
-      runtimeSchema: expression[Expression.TypeId].runtimeSchema,
-      nullability: expression[Expression.TypeId].nullability,
-      dialect: expression[Expression.TypeId].dialect,
+      dbType: projection.dbType,
+      runtimeSchema: projection.codec,
+      driverValueMapping: projection.driverValueMapping,
+      nullability: projection.nullability,
+      dialect: dialect ?? projection.dialect,
       kind: "scalar",
       dependencies: {
         [alias]: true
@@ -80,9 +50,10 @@ const reboundedColumns = <
       kind: "column",
       tableName: alias,
       columnName: projection.alias
-    } satisfies ExpressionAst.ColumnNode<Alias, string>))
+    } satisfies ExpressionAst.ColumnNode<Alias, string>)
+    setProjectionPath(selection, projection.path, withJsonPathAccess(inheritProjection(column, projection)))
   }
-  return selection as DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias>
+  return selection as DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ResultRow<PlanValue>, Dialect>
 }
 
 export const makeDerivedSource = <
@@ -93,16 +64,17 @@ export const makeDerivedSource = <
   alias: Alias
 ): DerivedSource<PlanValue, Alias> => {
   const columns = reboundedColumns(plan, alias)
-  const derived = attachPipe(Object.create(DerivedProto)) as Record<string, unknown>
-  Object.assign(derived, columns)
-  derived.kind = "derived"
-  derived.name = alias
-  derived.baseName = alias
-  derived.dialect = plan[RowSet.TypeId].dialect
-  derived.plan = plan
-  derived.required = undefined as never
-  derived.columns = columns
-  return derived as unknown as DerivedSource<PlanValue, Alias>
+  return {
+    ...DerivedProto,
+    ...columns,
+    kind: "derived",
+    name: alias,
+    baseName: alias,
+    dialect: plan[RowSet.TypeId].dialect,
+    plan,
+    required: undefined,
+    columns
+  } as unknown as DerivedSource<PlanValue, Alias>
 }
 
 export const makeCteSource = <
@@ -114,17 +86,18 @@ export const makeCteSource = <
   recursive = false
 ): CteSource<PlanValue, Alias> => {
   const columns = reboundedColumns(plan, alias)
-  const cte = attachPipe(Object.create(DerivedProto)) as Record<string, unknown>
-  Object.assign(cte, columns)
-  cte.kind = "cte"
-  cte.name = alias
-  cte.baseName = alias
-  cte.dialect = plan[RowSet.TypeId].dialect
-  cte.plan = plan
-  cte.recursive = recursive
-  cte.required = undefined as never
-  cte.columns = columns
-  return cte as unknown as CteSource<PlanValue, Alias>
+  return {
+    ...DerivedProto,
+    ...columns,
+    kind: "cte",
+    name: alias,
+    baseName: alias,
+    dialect: plan[RowSet.TypeId].dialect,
+    plan,
+    recursive,
+    required: undefined,
+    columns
+  } as unknown as CteSource<PlanValue, Alias>
 }
 
 export const makeLateralSource = <
@@ -135,14 +108,15 @@ export const makeLateralSource = <
   alias: Alias
 ): LateralSource<PlanValue, Alias> => {
   const columns = reboundedColumns(plan, alias)
-  const lateral = attachPipe(Object.create(DerivedProto)) as Record<string, unknown>
-  Object.assign(lateral, columns)
-  lateral.kind = "lateral"
-  lateral.name = alias
-  lateral.baseName = alias
-  lateral.dialect = plan[RowSet.TypeId].dialect
-  lateral.plan = plan
-  lateral.required = currentRequiredList(plan[RowSet.TypeId].required) as never
-  lateral.columns = columns
-  return lateral as unknown as LateralSource<PlanValue, Alias>
+  return {
+    ...DerivedProto,
+    ...columns,
+    kind: "lateral",
+    name: alias,
+    baseName: alias,
+    dialect: plan[RowSet.TypeId].dialect,
+    plan,
+    required: currentRequiredList(plan[RowSet.TypeId].required),
+    columns
+  } as unknown as LateralSource<PlanValue, Alias>
 }

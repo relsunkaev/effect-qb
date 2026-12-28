@@ -5,6 +5,7 @@ import type {
 } from "../../internal/query/dsl-expression-types.js"
 import type {
   JsonConversion as DialectJsonConversion,
+  JsonMutationResult,
   JsonValueExpression as DialectJsonValueExpression
 } from "../../internal/query/dsl-json-types.js"
 import type {
@@ -15,6 +16,8 @@ import type {
   HavingApi as DialectHavingApi,
   JoinApi as DialectJoinApi,
   LimitApi as DialectLimitApi,
+  LockApi as DialectLockApi,
+  TransactionApi as DialectTransactionApi,
   OffsetApi as DialectOffsetApi,
   OrderByApi as DialectOrderByApi,
   ReleaseSavepointApi as DialectReleaseSavepointApi,
@@ -24,6 +27,11 @@ import type {
   WhereApi as DialectWhereApi
 } from "../../internal/query/dsl-selection-types.js"
 import type {
+  CreateIndexApi as DialectCreateIndexApi,
+  CreateTableApi as DialectCreateTableApi,
+  DropIndexApi as DialectDropIndexApi,
+  DropTableApi as DialectDropTableApi,
+  TruncateApi as DialectTruncateApi,
   ConflictColumnTarget as DialectConflictColumnTarget,
   ConflictTargetPlanConstraint as DialectConflictTargetPlanConstraint,
   InsertRowInput as DialectInsertRowInput,
@@ -115,6 +123,7 @@ import {
   isJsonExpressionValue,
   isJsonPathValue,
   jsonDbTypeOf,
+  makeAliasedValuesSource,
   makeColumnReferenceSelection,
   mergeWindowExpressions,
   normalizeInsertSelectColumns,
@@ -136,14 +145,14 @@ import type {
   ConflictActionUpdateNonEmptyConstraint,
   ConflictConstraintNameConstraint,
   ConflictDialect,
-  ConflictRequired,CreateTableOptions,
+  ConflictRequired,
   DdlColumnInput,
   DistinctOnUnsupportedError,
-  DropTableOptions,GenerateSeriesOutputShape,
+  GenerateSeriesOutputShape,
   GenerateSeriesUnsupportedError,KnownMutationDialectFromValues,
   MergeRequiredFromPredicate,
   MergeWhenMatchedDelete,
-  MutationLockModeForStatement,MutationRequiredFromValues,
+  MutationRequiredFromValues,
   NestedMutationRequiredFromValues,
   NestedUpdateValuesNonEmptyConstraint,RequireInsertStatement,
   RequireMutationStatement,RequireSelectStatement,SourceDialectConstraint,
@@ -151,7 +160,6 @@ import type {
   UnnestColumnsInput,
   UnnestColumnsShapeInput,
   UnnestOutputShape,UpdateValuesNonEmptyConstraint,
-  ValidateDdlColumnInput,
   ValuesOutputShape,
   ValuesRowInput,
   ValuesRowsDialect,
@@ -174,7 +182,6 @@ import { makeCteSource,makeDerivedSource,makeLateralSource } from "../../interna
 import * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
 import { presenceWitnessesOfSourceLike } from "../../internal/implication-runtime.js"
-import type { JsonNode } from "../../internal/json/ast.js"
 import type { JsonPathUsageError } from "../../internal/json/errors.js"
 import { makeJsonMerge,type JsonMergeOperator } from "../../internal/json/merge.js"
 import { withJsonPathAccess } from "../../internal/json/path-access.js"
@@ -1050,21 +1057,26 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
 
 type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpression<Dialect, Value>
 
-  const toJsonValueExpression = <Value extends JsonValueInput>(
-    value: Value,
+  function toJsonValueExpression<Value extends JsonValueInput>(value: Value): JsonValueExpression<Value>
+  function toJsonValueExpression<
+    Value extends JsonValueInput,
+    Kind extends "jsonToJson" | "jsonToJsonb",
+    Db extends Expression.DbType.Json<any, any>
+  >(value: Value, kind: Kind, dbType: Db): JsonConversion<Value, Db, Kind>
+  function toJsonValueExpression(
+    value: JsonValueInput,
     kind: "jsonToJson" | "jsonToJsonb" = "jsonToJson",
     dbType: Expression.DbType.Json<any, any> = jsonDb
-  ): JsonValueExpression<Value> => {
-    const expression = isJsonExpressionValue(value)
+  ): Expression.Any {
+    return isJsonExpressionValue(value)
       ? value
       : isExpressionValue(value)
         ? wrapJsonExpression(value, kind, dbType)
-        : makeJsonLiteralExpression(value as JsonLiteralInput, dbType)
-    return expression as JsonValueExpression<Value>
+        : makeJsonLiteralExpression(value, dbType)
   }
 
-  const jsonQueryExpression = (query: CoreQuery.StringExpressionInput): Expression.Any =>
-    toDialectStringExpression(query as any)
+  const jsonQueryExpression = <Input extends CoreQuery.StringExpressionInput>(query: Input) =>
+    toDialectStringExpression(query)
 
   const jsonGet = <
     Base extends JsonExpressionLike<any>,
@@ -1079,7 +1091,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
     CoreQuery.DialectOf<Base>,
     CoreQuery.KindOf<Base>,
     CoreQuery.DependenciesOf<Base>,
-    JsonNode
+    ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, Base>
   > => {
     const segments = normalizeJsonPathInput(target)
     const kind = isJsonPathValue(target)
@@ -1104,7 +1116,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
       CoreQuery.DialectOf<Base>,
       CoreQuery.KindOf<Base>,
       CoreQuery.DependenciesOf<Base>,
-      JsonNode
+      ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, Base>
     >
   }
 
@@ -1336,7 +1348,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
     CoreQuery.DialectOf<Base>,
     CoreQuery.KindOf<Base>,
     CoreQuery.DependenciesOf<Base>,
-    JsonNode
+    ExpressionAst.JsonDeleteNode<"jsonDelete" | "jsonDeletePath", Base>
   > => {
     const segments = normalizeJsonPathInput(target)
     return buildJsonNodeExpression(
@@ -1358,7 +1370,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
       CoreQuery.DialectOf<Base>,
       CoreQuery.KindOf<Base>,
       CoreQuery.DependenciesOf<Base>,
-      JsonNode
+      ExpressionAst.JsonDeleteNode<"jsonDelete" | "jsonDeletePath", Base>
     >
   }
 
@@ -1375,7 +1387,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
     CoreQuery.DialectOf<Base>,
     CoreQuery.KindOf<Base>,
     CoreQuery.DependenciesOf<Base>,
-    JsonNode
+    ExpressionAst.JsonDeleteNode<"jsonRemove", Base>
   > => {
     const segments = normalizeJsonPathInput(target)
     return buildJsonNodeExpression(
@@ -1397,7 +1409,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
       CoreQuery.DialectOf<Base>,
       CoreQuery.KindOf<Base>,
       CoreQuery.DependenciesOf<Base>,
-      JsonNode
+      ExpressionAst.JsonDeleteNode<"jsonRemove", Base>
     >
   }
 
@@ -1412,15 +1424,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
     options: {
       readonly createMissing?: boolean
     } = {}
-  ): JsonExpression<
-    JsonSetOutputOf<StoredOf<Base>, Target, Next, "json.set">,
-    JsonDbOfExpression<Base>,
-    JsonNullabilityOf<JsonSetOutputOf<StoredOf<Base>, Target, Next, "json.set">>,
-    CoreQuery.DialectOf<Base>,
-    CoreQuery.KindOf<Base>,
-    CoreQuery.DependenciesOf<Base>,
-    JsonNode
-  > => {
+  ): JsonMutationResult<"jsonSet", JsonSetOutputOf<StoredOf<Base>, Target, Next, "json.set">, Base, Next> => {
     const segments = normalizeJsonPathInput(target)
     const newValue = toJsonValueExpression(next)
     return buildJsonNodeExpression(
@@ -1437,15 +1441,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
         newValue,
         createMissing: options.createMissing ?? true
       }
-    ) as JsonExpression<
-      JsonSetOutputOf<StoredOf<Base>, Target, Next, "json.set">,
-      JsonDbOfExpression<Base>,
-      JsonNullabilityOf<JsonSetOutputOf<StoredOf<Base>, Target, Next, "json.set">>,
-      CoreQuery.DialectOf<Base>,
-      CoreQuery.KindOf<Base>,
-      CoreQuery.DependenciesOf<Base>,
-      JsonNode
-    >
+    ) as unknown as JsonMutationResult<"jsonSet", JsonSetOutputOf<StoredOf<Base>, Target, Next, "json.set">, Base, Next>
   }
 
   const jsonInsert = <
@@ -1460,15 +1456,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
     options: {
       readonly insertAfter?: InsertAfter
     } = {}
-  ): JsonExpression<
-    JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">,
-    JsonDbOfExpression<Base>,
-    JsonNullabilityOf<JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">>,
-    CoreQuery.DialectOf<Base>,
-    CoreQuery.KindOf<Base>,
-    CoreQuery.DependenciesOf<Base>,
-    JsonNode
-  > => {
+  ): JsonMutationResult<"jsonInsert", JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">, Base, Next> => {
     const segments = normalizeJsonPathInput(target)
     const insert = toJsonValueExpression(next)
     const insertAfter = options.insertAfter ?? false
@@ -1486,15 +1474,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
         insert,
         insertAfter
       }
-    ) as JsonExpression<
-      JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">,
-      JsonDbOfExpression<Base>,
-      JsonNullabilityOf<JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">>,
-      CoreQuery.DialectOf<Base>,
-      CoreQuery.KindOf<Base>,
-      CoreQuery.DependenciesOf<Base>,
-      JsonNode
-    >
+    ) as unknown as JsonMutationResult<"jsonInsert", JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">, Base, Next>
   }
 
   const jsonBinary = makeJsonMerge(profile.dialect, jsonbDb, makeJsonLiteralExpression)
@@ -1581,11 +1561,11 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
 
   const jsonToJson = <const Value extends JsonValueInput>(
     value: Value
-  ) => toJsonValueExpression(value, "jsonToJson", jsonDb) as JsonConversion<Value, typeof jsonDb, "jsonToJson">
+  ) => toJsonValueExpression(value, "jsonToJson", jsonDb)
 
   const jsonToJsonb = <const Value extends JsonValueInput>(
     value: Value
-  ) => toJsonValueExpression(value, "jsonToJsonb", jsonbDb) as JsonConversion<Value, typeof jsonbDb, "jsonToJsonb">
+  ) => toJsonValueExpression(value, "jsonToJsonb", jsonbDb)
 
   const jsonTypeOf = <Base extends JsonExpressionLike<any>>(
     base: Base
@@ -1654,7 +1634,7 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
         }
       )
     }
-    const queryExpression = jsonQueryExpression(query as CoreQuery.StringExpressionInput)
+    const queryExpression = jsonQueryExpression(query as Query & CoreQuery.StringExpressionInput)
     return buildJsonNodeExpression(
       [base, queryExpression] as const,
       {
@@ -1708,7 +1688,7 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
         "postgres"
       )
     }
-    const queryExpression = jsonQueryExpression(query as CoreQuery.StringExpressionInput)
+    const queryExpression = jsonQueryExpression(query as Query & CoreQuery.StringExpressionInput)
     return buildJsonNodeExpression(
       [base, queryExpression] as const,
       {
@@ -2149,7 +2129,17 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
     plan: ScalarSubqueryInput<PlanValue, Dialect>,
     operator: Operator,
     quantifier: Quantifier
-  ): Expression.Any => {
+  ): SubqueryPredicateExpression<
+    Dialect | DialectOfDialectInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
+    CoreQuery.KindOf<DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
+    CoreQuery.DependencyRecord<RequiredFromDialectInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> | CoreQuery.OutstandingOfPlan<PlanValue>>,
+    ExpressionAst.QuantifiedComparisonNode<
+      Quantifier extends "any" ? "comparisonAny" : "comparisonAll",
+      Operator,
+      DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
+      PlanValue
+    >
+  > => {
     const leftExpression = toDialectExpression(left)
     const dependencies = Object.fromEntries(
       CoreQuery.currentRequiredList(plan[Plan.TypeId].required).map((name) => [name, true] as const)
@@ -2167,7 +2157,7 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
       Operator,
       DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
       PlanValue
-    >) as Expression.Any
+    >)
   }
 
   const compareAny = <
@@ -2178,7 +2168,7 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
     left: Left,
     plan: ScalarSubqueryInput<PlanValue, Dialect>,
     operator: Operator
-  ): Expression.Any => quantifiedComparison(left, plan, operator, "any") as Expression.Any
+  ) => quantifiedComparison(left, plan, operator, "any")
 
   const compareAll = <
     Left extends CoreQuery.ExpressionInput,
@@ -2188,7 +2178,7 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
     left: Left,
     plan: ScalarSubqueryInput<PlanValue, Dialect>,
     operator: Operator
-  ): Expression.Any => quantifiedComparison(left, plan, operator, "all") as Expression.Any
+  ) => quantifiedComparison(left, plan, operator, "all")
 
   const over = <
     Value extends Expression.Scalar<
@@ -2362,7 +2352,7 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
     >
   }
 
-  const call: FunctionCallApi = (
+  const call = ((
     name: string,
     ...args: readonly CoreQuery.ExpressionInput[]
   ): Expression.Any => {
@@ -2378,9 +2368,10 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
     }, {
       kind: "function",
       name,
+      readOnly: name === "extract" || name === "current_date",
       args: expressions
     }) as Expression.Any
-  }
+  }) as FunctionCallApi<Dialect>
 
   const uuidGenerateV4 = (): Expression.Scalar<
     string,
@@ -2620,44 +2611,6 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
     }
   }
 
-  const makeAliasedValuesSource = <
-    Rows extends ValuesRowsInput,
-    Alias extends string
-  >(
-    rows: readonly [Record<string, Expression.Any>, ...Record<string, Expression.Any>[]],
-    selection: ValuesOutputShape<Rows, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    alias: Alias
-  ): CoreQuery.ValuesSource<
-    Rows,
-    ValuesOutputShape<Rows, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    Alias,
-    Dialect
-  > => {
-    const columns = makeColumnReferenceSelection(alias, selection as Record<string, Expression.Any>) as unknown as ValuesOutputShape<
-      Rows,
-      Dialect,
-      TextDb,
-      NumericDb,
-      BoolDb,
-      TimestampDb,
-      NullDb
-    >
-    const source = {
-      kind: "values",
-      name: alias,
-      baseName: alias,
-      dialect: profile.dialect,
-      rows,
-      columns
-    }
-    return Object.assign(source, columns) as unknown as CoreQuery.ValuesSource<
-      Rows,
-      ValuesOutputShape<Rows, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      Alias,
-      Dialect
-    >
-  }
-
   const normalizeValuesRow = (row: ValuesRowInput): Record<string, Expression.Any> =>
     Object.fromEntries(
       Object.entries(row).map(([key, value]) => [key, toDialectExpression(value)])
@@ -2823,37 +2776,6 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
 
 type ValidateConflictColumnInput<Target extends MutationTargetLike, Columns extends DdlColumnInput, AllowPartial extends boolean> = DialectValidateConflictColumnInput<MutationTargetLike, Target, Columns, AllowPartial>
 
-type CreateIndexOptions<Name extends string = string> = {
-  readonly name?: NonEmptyStringInput<Name>
-  readonly unique?: boolean
-  readonly ifNotExists?: boolean
-}
-
-type DropIndexOptions<Name extends string = string> = {
-  readonly name?: NonEmptyStringInput<Name>
-  readonly ifExists?: boolean
-}
-
-type TruncateOptions = {
-  readonly restartIdentity?: boolean
-  readonly cascade?: boolean
-}
-
-type TransactionOptions = {
-  readonly isolationLevel?: "read committed" | "repeatable read" | "serializable"
-  readonly readOnly?: boolean
-}
-
-type LockOptions =
-  | {
-    readonly nowait?: boolean
-    readonly skipLocked?: false
-  }
-  | {
-    readonly nowait?: false
-    readonly skipLocked?: boolean
-  }
-
 type InsertRowInput<Target extends MutationTargetLike> = DialectInsertRowInput<MutationTargetLike, Target>
 
 type ValuesRowsDialectInput<
@@ -2900,7 +2822,7 @@ type DistinctOnApi<Dialect extends string> = Dialect extends "postgres"
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Values[number]>,
       CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | "distinctOn" | CoreQuery.ExpressionRequirements<Values[number]>,
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -3152,11 +3074,7 @@ type MergeSourceNameConstraint<
     }
     if ("kind" in value && value.kind === "values" && !("name" in value)) {
       const valuesInput = value as CoreQuery.AnyValuesInput
-      return makeAliasedValuesSource(
-        valuesInput.rows as readonly [Record<string, Expression.Any>, ...Record<string, Expression.Any>[]],
-        valuesInput.selection as any,
-        resolvedAlias
-      ) as unknown
+      return makeAliasedValuesSource(valuesInput, resolvedAlias)
     }
     return makeDerivedSource(value as CoreQuery.CompletePlan<CoreQuery.Plan.Any>, resolvedAlias)
   }
@@ -3257,7 +3175,8 @@ type MergeSourceNameConstraint<
   ) => CoreQuery.UnnestSource<
     UnnestOutputShape<Columns, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     Alias,
-    Dialect
+    Dialect,
+    Columns[keyof Columns]
   >
 
   export type GenerateSeriesApi = <
@@ -3275,7 +3194,8 @@ type MergeSourceNameConstraint<
         GenerateSeriesOutputShape<Start, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
         Alias,
         Dialect,
-        "generate_series"
+        "generate_series",
+        Start | Stop | Step
       >
     : GenerateSeriesUnsupportedError<Dialect>
 
@@ -3295,7 +3215,8 @@ type MergeSourceNameConstraint<
     },
     Alias,
     Dialect,
-    "generate_series"
+    "generate_series",
+    Start | Stop | Step
   >
 
   export type SelectApi = <const Selection extends CoreQuery.SelectionShape = {}>(
@@ -3309,7 +3230,7 @@ type MergeSourceNameConstraint<
     never,
     CoreQuery.ExtractRequired<Selection>,
     TrueFormula,
-    "read",
+    "read" | CoreQuery.SelectionRequirements<Selection>,
     "select",
     any,
     "ready",
@@ -3351,53 +3272,7 @@ type BinaryJoinApi<Kind extends QueryAst.JoinKind> = DialectBinaryJoinApi<Dialec
 
 type OrderByApi = DialectOrderByApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
-  interface LockApi {
-    (mode: "update" | "share", options?: LockOptions): <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & (CoreQuery.StatementOfPlan<PlanValue> extends "select" ? unknown : never)
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.RequiredOfPlan<PlanValue>,
-      CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      CoreQuery.OutstandingOfPlan<PlanValue>,
-      CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, "transaction">,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      CoreQuery.FactsOfPlan<PlanValue>
-    >
-    <Mode extends Dialect extends "mysql" ? "lowPriority" | "ignore" | "quick" : never>(
-      mode: Mode,
-      options?: LockOptions
-    ): <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & (
-        Dialect extends "mysql"
-          ? CoreQuery.StatementOfPlan<PlanValue> extends "update"
-            ? Mode extends MutationLockModeForStatement<"update", Dialect> ? unknown : never
-            : CoreQuery.StatementOfPlan<PlanValue> extends "delete"
-              ? Mode extends MutationLockModeForStatement<"delete", Dialect> ? unknown : never
-              : never
-          : never
-      )
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.RequiredOfPlan<PlanValue>,
-      CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      CoreQuery.OutstandingOfPlan<PlanValue>,
-      CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, "transaction">,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      CoreQuery.FactsOfPlan<PlanValue>
-    >
-  }
+type LockApi = DialectLockApi<Dialect>
 
 type LimitApi = DialectLimitApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
@@ -3443,16 +3318,16 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     buildSetOperation("union", true, left as never, right as never)) as SetOperationApi
 
   const intersect = ((left, right) =>
-    buildSetOperation("intersect", false, left as never, right as never)) as SetOperationApi
+    buildSetOperation("intersect", false, left as never, right as never)) as DialectSetOperationApi<Dialect, "setIntersection">
 
   const intersectAll = ((left, right) =>
-    buildSetOperation("intersect", true, left as never, right as never)) as SetOperationApi
+    buildSetOperation("intersect", true, left as never, right as never)) as DialectSetOperationApi<Dialect, "setAll">
 
   const except = ((left, right) =>
-    buildSetOperation("except", false, left as never, right as never)) as SetOperationApi
+    buildSetOperation("except", false, left as never, right as never)) as DialectSetOperationApi<Dialect, "setIntersection">
 
   const exceptAll = ((left, right) =>
-    buildSetOperation("except", true, left as never, right as never)) as SetOperationApi
+    buildSetOperation("except", true, left as never, right as never)) as DialectSetOperationApi<Dialect, "setAll">
 
   const innerJoin = ((table, on) => (join as any)("inner", table, on)) as BinaryJoinApi<"inner">
 
@@ -3475,7 +3350,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Values[number]>,
       CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | "distinctOn" | CoreQuery.ExpressionRequirements<Values[number]>,
       CoreQuery.StatementOfPlan<PlanValue>
     > => {
       const current = plan[Plan.TypeId]
@@ -3530,7 +3405,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
       CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | "returning" | CoreQuery.SelectionRequirements<Selection>,
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -3569,7 +3444,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       CoreQuery.SourceNameOf<Target>,
       Exclude<MutationRequiredFromValues<Values>, CoreQuery.SourceNameOf<Target>>,
       TrueFormula,
-      "write",
+      "write" | CoreQuery.MutationRequirements<Values>,
       "insert",
       Target,
       "ready",
@@ -3598,7 +3473,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
       Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | ConflictRequired<UpdateValues, Options, ConflictTarget>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
       CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
+      CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ConflictRequirements<ConflictTarget, Options>,
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -3618,7 +3493,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       CoreQuery.MutationTargetNamesOf<Targets>,
       Exclude<NestedMutationRequiredFromValues<Values>, CoreQuery.MutationTargetNamesOf<Targets>>,
       TrueFormula,
-      "write",
+      "write" | "multiUpdate" | CoreQuery.MutationRequirements<Values[keyof Values]>,
       "update",
       any,
       "ready",
@@ -3636,7 +3511,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       CoreQuery.SourceNameOf<Target>,
       Exclude<MutationRequiredFromValues<Values>, CoreQuery.SourceNameOf<Target>>,
       TrueFormula,
-      "write",
+      "write" | CoreQuery.MutationRequirements<Values>,
       "update",
       any,
       "ready",
@@ -3665,7 +3540,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     CoreQuery.SourceNameOf<Target>,
     Exclude<MutationRequiredFromValues<Values> | MutationRequiredFromValues<Exclude<UpdateValues, undefined>>, CoreQuery.SourceNameOf<Target>>,
     TrueFormula,
-    "write",
+    "write" | "insertConflict" | CoreQuery.MutationRequirements<Values | UpdateValues>,
     "insert",
     Target,
     "ready",
@@ -3701,7 +3576,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       CoreQuery.MutationTargetNamesOf<Targets>,
       never,
       TrueFormula,
-      "write",
+      "write" | "multiDelete",
       "delete",
       any,
       "ready",
@@ -3709,24 +3584,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     >
   }
 
-  type TruncateApi = <Target extends MutationTargetLike>(
-    target: Target & TableDialectConstraint<Target, Dialect>,
-    options?: TruncateOptions
-  ) => CoreQuery.QueryPlan<
-    {},
-    never,
-    {},
-    CoreQuery.TableDialectOf<Target>,
-    never,
-    never,
-    never,
-    TrueFormula,
-    "write",
-    "truncate",
-    any,
-    "ready",
-    EmptyFacts
-  >
+type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
 
   type MergeApi = <
     Target extends MutationTargetLike,
@@ -3778,7 +3636,9 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       CoreQuery.SourceNameOf<Target> | CoreQuery.SourceNameOf<Source>
     >,
     TrueFormula,
-    CoreQuery.MergeCapabilities<"write", CoreQuery.SourceCapabilitiesOf<Source>>,
+    "write" | "merge" | CoreQuery.SourceRequirements<Source>
+      | CoreQuery.ExpressionRequirements<On | MatchedPredicate | NotMatchedPredicate>
+      | CoreQuery.MutationRequirements<MatchedValues | InsertValues>,
     "merge",
     any,
     "ready",
@@ -3831,26 +3691,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     target: MutationTargetInput
   ) => mutationRuntime.delete_(target)) as DeleteApi
 
-  const truncate: TruncateApi = <
-    Target extends MutationTargetLike
-  >(
-    target: Target,
-    options: TruncateOptions = {}
-  ): CoreQuery.QueryPlan<
-    {},
-    never,
-    {},
-    CoreQuery.TableDialectOf<Target>,
-    never,
-    never,
-    never,
-    TrueFormula,
-    "write",
-    "truncate",
-    any,
-    "ready",
-    EmptyFacts
-  > => mutationRuntime.truncate(target, options)
+  const truncate: TruncateApi = (target, options) => mutationRuntime.truncate(target, options ?? {})
 
   const merge = ((
     target: MutationTargetLike,
@@ -3859,18 +3700,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     options: Record<string, unknown>
   ) => mutationRuntime.merge(target, source, on, options)) as MergeApi
 
-  type TransactionApi = (options?: TransactionOptions) => CoreQuery.QueryPlan<
-    {},
-    never,
-    {},
-    Dialect,
-    never,
-    never,
-    never,
-    TrueFormula,
-    "transaction",
-    "transaction"
-  >
+type TransactionApi = DialectTransactionApi<Dialect>
 
 type CommitApi = DialectCommitApi<Dialect>
 
@@ -3882,71 +3712,10 @@ type RollbackToApi = DialectRollbackToApi<Dialect>
 
 type ReleaseSavepointApi = DialectReleaseSavepointApi<Dialect>
 
-  type CreateTableApi = <Target extends CoreQuery.SchemaTableLike>(
-    target: Target & TableDialectConstraint<Target, Dialect>,
-    options?: CreateTableOptions
-  ) => CoreQuery.QueryPlan<
-    {},
-    never,
-    {},
-    CoreQuery.NormalizeDialect<CoreQuery.TableDialectOf<Target> | Table.CheckDialectsOf<Target>>,
-    never,
-    never,
-    never,
-    TrueFormula,
-    "ddl",
-    "createTable"
-  >
-
-  type DropTableApi = <Target extends CoreQuery.SchemaTableLike>(
-    target: Target & TableDialectConstraint<Target, Dialect>,
-    options?: DropTableOptions
-  ) => CoreQuery.QueryPlan<
-    {},
-    never,
-    {},
-    CoreQuery.TableDialectOf<Target>,
-    never,
-    never,
-    never,
-    TrueFormula,
-    "ddl",
-    "dropTable"
-  >
-
-  type CreateIndexApi = <Target extends CoreQuery.SchemaTableLike, const Columns extends DdlColumnInput, Name extends string = string>(
-    target: Target & TableDialectConstraint<Target, Dialect>,
-    columns: Columns & ValidateDdlColumnInput<Target, Columns>,
-    options?: CreateIndexOptions<Name>
-  ) => CoreQuery.QueryPlan<
-    {},
-    never,
-    {},
-    CoreQuery.TableDialectOf<Target>,
-    never,
-    never,
-    never,
-    TrueFormula,
-    "ddl",
-    "createIndex"
-  >
-
-  type DropIndexApi = <Target extends CoreQuery.SchemaTableLike, const Columns extends DdlColumnInput, Name extends string = string>(
-    target: Target & TableDialectConstraint<Target, Dialect>,
-    columns: Columns & ValidateDdlColumnInput<Target, Columns>,
-    options?: DropIndexOptions<Name>
-  ) => CoreQuery.QueryPlan<
-    {},
-    never,
-    {},
-    CoreQuery.TableDialectOf<Target>,
-    never,
-    never,
-    never,
-    TrueFormula,
-    "ddl",
-    "dropIndex"
-  >
+type CreateTableApi = DialectCreateTableApi<Dialect>
+type DropTableApi = DialectDropTableApi<Dialect>
+type CreateIndexApi = DialectCreateIndexApi<Dialect>
+type DropIndexApi = DialectDropIndexApi<Dialect>
 
   const {
     transaction,

@@ -8,6 +8,7 @@ import * as Expression from "../scalar.js"
 type DslQueryRuntimeContext = {
   readonly profile: {
     readonly dialect: string
+    readonly numericDb: Expression.DbType.Any
   }
   readonly ValuesInputProto: object
   readonly normalizeValuesRow: (row: any) => Record<string, Expression.Any>
@@ -90,7 +91,8 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       columnNames.map((columnName) => [columnName, sourceColumnMetadata(normalizedColumns[columnName]!)])
     ) as Record<string, Expression.Any>
     const columnsSelection = ctx.makeColumnReferenceSelection(alias, selection)
-    const source = {
+    return {
+      ...columnsSelection,
       kind: "unnest",
       name: alias,
       baseName: alias,
@@ -99,18 +101,27 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       arrays: normalizedColumns,
       columns: columnsSelection
     }
-    return Object.assign(source, columnsSelection)
   }
 
   const generateSeries = (start: any, stop: any, step?: any, alias = "series") => {
     const startExpression = ctx.toDialectNumericExpression(start)
     const stopExpression = ctx.toDialectNumericExpression(stop)
     const stepExpression = step === undefined ? undefined : ctx.toDialectNumericExpression(step)
-    const valueSelection = {
-      value: startExpression
-    } as Record<string, Expression.Any>
-    const columns = ctx.makeColumnReferenceSelection(alias, valueSelection)
-    const source = {
+    // The range can contain many values. Its result codec is independent of
+    // the first argument's literal schema or custom column mapping.
+    const columns = ctx.makeColumnReferenceSelection(alias, {
+      value: makeExpression({
+        runtime: undefined,
+        dbType: ctx.profile.numericDb,
+        runtimeSchema: Schema.Number,
+        nullability: "never",
+        dialect: ctx.profile.dialect,
+        kind: "scalar",
+        dependencies: {}
+      }, { kind: "column", tableName: alias, columnName: "value" })
+    })
+    return {
+      ...columns,
       kind: "tableFunction",
       name: alias,
       baseName: alias,
@@ -121,7 +132,6 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
         : [startExpression, stopExpression, stepExpression] as readonly Expression.Any[],
       columns
     }
-    return Object.assign(source, columns)
   }
 
   const select = (selection: any = {}) => {

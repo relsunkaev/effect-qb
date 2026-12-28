@@ -4,6 +4,7 @@ import type * as QueryAst from "./ast.js"
 import { makeRuntimePlan, getAst, getQueryState, currentRequiredList } from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
+import { flattenSelection } from "../projections.js"
 
 type DslPlanRuntimeContext = {
   readonly profile: {
@@ -65,13 +66,20 @@ export const makeWhere = (toExpression: (value: Query.PredicateInput) => Express
 
 export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
   const sourceRequiredList = (source: any): readonly string[] =>
-    typeof source === "object" && source !== null && "required" in source
+    typeof source === "object" && source !== null && source.kind === "lateral"
       ? currentRequiredList(source.required)
       : []
 
   const buildSetOperation = (kind: QueryAst.SetOperatorKind, all: boolean, left: any, right: any) => {
     const leftState = left[Plan.TypeId]
     const leftAst = getAst(left)
+    // SQL pairs columns by position. Object types alone cannot distinguish reversed key order.
+    const expected = flattenSelection(leftState.selection)
+    const actual = flattenSelection(right[Plan.TypeId].selection)
+    if (actual.length !== expected.length || actual.some(({ path }, index) =>
+      JSON.stringify(path) !== JSON.stringify(expected[index]!.path))) {
+      throw new Error("Set operation operands must select matching paths in the same order")
+    }
     const basePlan = leftAst.kind === "set"
       ? leftAst.setBase ?? left
       : left

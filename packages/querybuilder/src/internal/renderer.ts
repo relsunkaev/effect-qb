@@ -1,4 +1,7 @@
 import * as Query from "./query/plan.js"
+import { analyze } from "./query/analysis.js"
+import { assertBound } from "./parameter.js"
+import { supportsFeature, supportsStandardFeature, UnsupportedCapabilityError } from "./query/requirements.js"
 import * as Expression from "./scalar.js"
 import { flattenSelection, type Projection, validateProjections } from "./projections.js"
 
@@ -115,7 +118,21 @@ const makeRenderer = <Dialect extends string>(
   return {
     dialect,
     render(plan) {
+      const engine: string = dialect
+      let incompatible = false
+      if (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite") {
+        const analysis = analyze(plan)
+        for (const feature of analysis.requirements) {
+          if (engine === "standard" ? !supportsStandardFeature(feature) : !supportsFeature(engine, feature)) {
+            throw new UnsupportedCapabilityError(engine, feature)
+          }
+        }
+        incompatible = engine !== "standard" && !analysis.dialects.includes(engine)
+      }
+      // Keep more specific diagnostics from dialect serializers (e.g. unsupported DDL options).
       const rendered = render(plan)
+      assertBound(plan, rendered.params)
+      if (incompatible) throw new UnsupportedCapabilityError(dialect, "dialect")
       const projections = rendered.projections ?? []
       if (validate) {
         validateProjections(projections)

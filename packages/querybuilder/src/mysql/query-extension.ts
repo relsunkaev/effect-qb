@@ -6,13 +6,13 @@
 import { lock } from "./internal/query.js"
 
 /** MySQL-only mutation modifier for UPDATE IGNORE. */
-export const ignore = lock("ignore")
+export const ignore: ReturnType<typeof lock<"ignore">> = lock("ignore")
 
 /** MySQL-only mutation modifier for DELETE QUICK. */
-export const quick = lock("quick")
+export const quick: ReturnType<typeof lock<"quick">> = lock("quick")
 
 /** MySQL-only mutation modifier for LOW_PRIORITY mutations. */
-export const lowPriority = lock("lowPriority")
+export const lowPriority: ReturnType<typeof lock<"lowPriority">> = lock("lowPriority")
 
 /** MySQL-only mutation ordering and limiting. */
 export { orderBy, limit } from "./internal/query.js"

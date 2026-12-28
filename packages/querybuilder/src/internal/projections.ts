@@ -35,12 +35,6 @@ const pathKeyOf = (path: readonly string[]): string => JSON.stringify(path)
 
 const formatProjectionPath = (path: readonly string[]): string => path.join(".")
 
-const isPrefixPath = (
-  left: readonly string[],
-  right: readonly string[]
-): boolean =>
-  left.length < right.length && left.every((segment, index) => segment === right[index])
-
 /**
  * Flattens a nested selection object into leaf expressions with decode paths
  * and resolved SQL aliases.
@@ -77,6 +71,7 @@ export const validateProjections = (projections: readonly Projection[]): void =>
   const seen = new Set<string>()
   const pathKeys = new Set<string>()
   for (const projection of projections) {
+    if (projection.path.length === 0) throw new Error("Projection path cannot be empty")
     if (seen.has(projection.alias)) {
       throw new Error(`Duplicate projection alias: ${projection.alias}`)
     }
@@ -87,15 +82,37 @@ export const validateProjections = (projections: readonly Projection[]): void =>
     }
     pathKeys.add(pathKey)
   }
-  for (let index = 0; index < projections.length; index++) {
-    const current = projections[index]!
-    for (let compareIndex = index + 1; compareIndex < projections.length; compareIndex++) {
-      const other = projections[compareIndex]!
-      if (isPrefixPath(current.path, other.path) || isPrefixPath(other.path, current.path)) {
+  // Check only each path's ancestors instead of comparing every pair of columns.
+  for (const { path } of projections) {
+    for (let length = 1; length < path.length; length++) {
+      const prefix = path.slice(0, length)
+      if (pathKeys.has(pathKeyOf(prefix))) {
         throw new Error(
-          `Conflicting projection paths: ${formatProjectionPath(current.path)} conflicts with ${formatProjectionPath(other.path)}`
+          `Conflicting projection paths: ${formatProjectionPath(prefix)} conflicts with ${formatProjectionPath(path)}`
         )
       }
     }
+  }
+}
+
+/** Write only own properties, including for names inherited from Object.prototype. */
+export const setProjectionPath = (
+  target: Record<string, unknown>,
+  path: readonly string[],
+  value: unknown
+): void => {
+  let current = target
+  for (let i = 0; i < path.length; i++) {
+    const key = path[i]!
+    const leaf = i === path.length - 1
+    if (leaf || !Object.hasOwn(current, key)) {
+      const next = leaf ? value : {}
+      if (key === "__proto__") {
+        Object.defineProperty(current, key, { value: next, writable: true, enumerable: true, configurable: true })
+      } else {
+        current[key] = next
+      }
+    }
+    if (!leaf) current = current[key] as Record<string, unknown>
   }
 }

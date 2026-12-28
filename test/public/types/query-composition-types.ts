@@ -232,7 +232,7 @@ Q.select({
 Q.lock("exclusive")
 
 type LockPlanCapabilities = Q.CapabilitiesOfPlan<typeof lockPlan>
-const lockPlanCapability: LockPlanCapabilities = "transaction"
+const lockPlanCapability: LockPlanCapabilities = "locking"
 void lockPlanCapability
 
 const upsertPlan = Q.upsert(users, {
