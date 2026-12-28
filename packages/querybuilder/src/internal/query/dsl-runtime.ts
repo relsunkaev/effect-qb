@@ -310,11 +310,6 @@ export const makeAliasedValuesSource = (input: CoreQuery.AnyValuesInput, alias: 
   }
 }
 
-export const getMutationColumn = (
-  columns: Record<string, unknown>,
-  columnName: string
-): Expression.Any => columns[columnName] as Expression.Any
-
 export const defaultIndexName = (
   tableName: string,
   columns: readonly string[],

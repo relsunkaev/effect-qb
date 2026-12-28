@@ -1,9 +1,11 @@
 import { isArray } from "../datatypes/guards.js"
-import type { InsertSourceClause } from "./ast.js"
-import { getMutationColumn, isExpressionValue, toMutationValueExpression } from "./dsl-runtime.js"
+import type { AssignmentClause, InsertSourceClause } from "./ast.js"
+import { isExpressionValue, toMutationValueExpression } from "./dsl-runtime.js"
 import { makeRuntimePlan, getAst, getQueryState, currentRequiredList } from "./plan.js"
+import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
+import * as Table from "../table.js"
 import { normalizeStatementFlag } from "./statements.js"
 
 type DslMutationRuntimeContext = {
@@ -11,7 +13,6 @@ type DslMutationRuntimeContext = {
     readonly dialect: string
   }
   readonly toDialectExpression: (value: any) => Expression.Any
-  readonly buildMutationAssignments: (target: any, values: Record<string, unknown>) => readonly any[]
   readonly buildConflictTarget: (target: any, input: any) => any
   readonly mutationTargetClauses: (target: any) => readonly any[]
   readonly mutationAvailableSources: (target: any) => Record<string, any>
@@ -30,33 +31,62 @@ export const expectConflictClause = <
   conflict: Conflict
 ): Conflict => conflict
 
-type TargetColumns = Record<string, Expression.Any>
-type InsertRow = Record<string, unknown>
+type TargetColumns = Table.AnyTable & Record<string, Expression.Any>
+type MutationRow = Record<string, unknown>
 
-const insertColumns = (record: InsertRow): [string, ...string[]] => {
-  const [head, ...tail] = Object.keys(record)
+const writableColumns = (target: Table.AnyTable, record: MutationRow, action: "insert" | "update") => {
+  Table.assertWritable(target)
+  const { fields } = target[Table.TypeId]
+  const columns = Object.keys(record)
+  for (const name of columns) {
+    if (!Object.hasOwn(fields, name)) throw new Error(`unknown ${action} column '${name}'`)
+    if (fields[name]!.metadata.generated) throw new Error(`cannot write to generated column '${name}'`)
+  }
+  return columns
+}
+
+const assignmentsFor = (
+  target: TargetColumns, values: MutationRow, action: "insert" | "update", tableName?: string
+): readonly AssignmentClause[] =>
+  writableColumns(target, values, action).map(columnName => ({
+    ...(tableName === undefined ? {} : { tableName }),
+    columnName,
+    value: toMutationValueExpression(values[columnName], target[columnName]!)
+  }))
+
+const insertColumns = (target: Table.AnyTable, record: MutationRow): [string, ...string[]] => {
+  const [head, ...tail] = writableColumns(target, record, "insert")
   if (head === undefined) throw new Error("insert source requires at least one column")
   return [head, ...tail]
 }
 
-const insertRows = (target: TargetColumns, first: InsertRow, rest: readonly InsertRow[]): InsertSourceClause => {
-  const columns = insertColumns(first)
+const insertQuery = (target: Table.AnyTable, source: Query.Plan.Any): InsertSourceClause => {
+  const kind = getQueryState(source)?.statement
+  if (kind !== "select" && kind !== "set") throw new Error("expected a SELECT, VALUES or UNNEST as the INSERT source")
+  const selection: MutationRow = source[Plan.TypeId].selection
+  const columns = insertColumns(target, selection)
+  if (!columns.every(key => isExpressionValue(selection[key]))) throw new Error("INSERT source requires a flat projection")
+  return { kind: "query", columns, query: source }
+}
+
+const insertRows = (target: TargetColumns, first: MutationRow, rest: readonly MutationRow[]): InsertSourceClause => {
+  const columns = insertColumns(target, first)
   // Align by key even when rows were constructed in different property orders.
-  const normalize = (row: InsertRow) => ({
+  const normalize = (row: MutationRow) => ({
     values: columns.map(columnName => ({
       columnName,
-      value: toMutationValueExpression(row[columnName], getMutationColumn(target, columnName))
+      value: toMutationValueExpression(row[columnName], target[columnName]!)
     }))
   })
   return { kind: "values", columns, rows: [normalize(first), ...rest.map(normalize)] }
 }
 
 const insertArrays = (target: TargetColumns, input: Record<string, readonly unknown[]>): InsertSourceClause => {
-  const columns = insertColumns(input)
+  const columns = insertColumns(target, input)
   const values = columns.map(columnName => ({ columnName, values: input[columnName]! }))
   // PostgreSQL UNNEST flattens multidimensional arrays and cannot transport SQL
   // expressions. Preserve row boundaries and target codecs via ordinary VALUES.
-  if (values.some(entry => isArray(getMutationColumn(target, entry.columnName)[Expression.TypeId].dbType)
+  if (values.some(entry => isArray(target[entry.columnName]![Expression.TypeId].dbType)
     || entry.values.some(isExpressionValue))) {
     const row = (i: number) => Object.fromEntries(values.map(entry => [entry.columnName, entry.values[i]]))
     return insertRows(target, row(0), values[0]!.values.slice(1).map((_, i) => row(i + 1)))
@@ -69,7 +99,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     const { sourceName, sourceBaseName } = ctx.targetSourceDetails(target)
     const assignments = values === undefined
       ? []
-      : ctx.buildMutationAssignments(target, values)
+      : assignmentsFor(target, values, "insert")
     const required = assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
     const insertState = values === undefined ? "missing" : "ready"
     return makeRuntimePlan({
@@ -111,7 +141,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       ? insertRows(target, source.rows[0], source.rows.slice(1))
       : source?.kind === "unnest"
         ? insertArrays(target, source.values)
-        : { kind: "query", columns: insertColumns(source[Plan.TypeId].selection), query: source }
+        : insertQuery(target, source)
 
     return makeRuntimePlan({
       selection: current.selection,
@@ -136,14 +166,14 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       const current = plan[Plan.TypeId]
       const currentAst = getAst(plan)
       const currentQuery = getQueryState(plan)
-      const insertTarget = currentAst.into!.source
+      const insertTarget = currentAst.into!.source as TargetColumns
       const conflictTarget = expectConflictClause({
         kind: "conflict",
         action: "doNothing",
         target: ctx.buildConflictTarget(insertTarget, target)
       }).target
       const updateAssignments = options.update
-        ? ctx.buildMutationAssignments(insertTarget, options.update)
+        ? assignmentsFor(insertTarget, options.update, "update")
         : []
       const updateWhere = options.where === undefined
         ? undefined
@@ -182,7 +212,10 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
   const update = (target: any, values: Record<string, unknown>) => {
     const targets = ctx.mutationTargetClauses(target)
     const primaryTarget = targets[0]!
-    const assignments = ctx.buildMutationAssignments(target, values)
+    const assignments = Array.isArray(target)
+      ? targets.flatMap(({ source, tableName }) =>
+          assignmentsFor(source, (values as Record<string, MutationRow>)[tableName] ?? {}, "update", tableName))
+      : assignmentsFor(target, values, "update")
     const targetNames = new Set(targets.map((entry: any) => entry.tableName))
     const required = assignments
       .flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
@@ -206,8 +239,8 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
 
   const upsert = (target: any, values: Record<string, unknown>, conflictColumns: string | readonly string[], updateValues?: Record<string, unknown>) => {
     const { sourceName, sourceBaseName } = ctx.targetSourceDetails(target)
-    const assignments = ctx.buildMutationAssignments(target, values)
-    const updateAssignments = updateValues ? ctx.buildMutationAssignments(target, updateValues) : []
+    const assignments = assignmentsFor(target, values, "insert")
+    const updateAssignments = updateValues ? assignmentsFor(target, updateValues, "update") : []
     const required = [
       ...assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies)),
       ...updateAssignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
@@ -306,11 +339,11 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     const notMatched = options.whenNotMatched
     const matchedPredicate = matched?.predicate ? ctx.toDialectExpression(matched.predicate) : undefined
     const matchedAssignments = matched && "update" in matched && matched.update
-      ? ctx.buildMutationAssignments(target, matched.update)
+      ? assignmentsFor(target, matched.update, "update")
       : []
     const notMatchedPredicate = notMatched?.predicate ? ctx.toDialectExpression(notMatched.predicate) : undefined
     const notMatchedAssignments = notMatched
-      ? ctx.buildMutationAssignments(target, notMatched.values)
+      ? assignmentsFor(target, notMatched.values, "insert")
       : []
     const required = [
       ...Object.keys(onExpression[Expression.TypeId].dependencies),

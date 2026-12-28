@@ -88,9 +88,9 @@ const catalog = Schema.Struct({
 })
 
 export type Catalog = typeof catalog.Type
-export type ColumnSnapshot = typeof column.Type
-export type OptionSnapshot = typeof options.Type
-export type TableSnapshot = typeof table.Type
+export type TableSnapshot = Catalog["tables"][number]
+export type ColumnSnapshot = TableSnapshot["columns"][number]
+export type OptionSnapshot = TableSnapshot["options"][number]
 
 const strict = { onExcessProperty: "error" } as const
 const readCatalog = Schema.decodeUnknownSync(catalog, strict)

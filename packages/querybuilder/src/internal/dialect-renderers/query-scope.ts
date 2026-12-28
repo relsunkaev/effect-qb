@@ -46,22 +46,15 @@ export const renderSqliteOperand = (
 const nameKey = (name: string, dialect: SqlDialect): string =>
   dialect.name === "sqlite" || dialect.name === "mysql" ? name.toLowerCase() : name
 
-const assertWritable = (source: unknown): void => {
-  if (typeof source === "object" && source !== null && Table.TypeId in source &&
-    (source[Table.TypeId] as { readonly kind?: string }).kind === "view") {
-    throw new Error("Cannot mutate a read-only view")
-  }
-}
-
 const renderBodyWithDependencies = (
   render: RenderBody,
   ast: Ast,
   state: RenderState,
   dialect: SqlDialect
 ): RenderedAst => {
-  assertWritable(ast.into?.source)
-  assertWritable(ast.target?.source)
-  for (const target of ast.targets ?? []) assertWritable(target.source)
+  Table.assertWritable(ast.into?.source)
+  Table.assertWritable(ast.target?.source)
+  for (const target of ast.targets ?? []) Table.assertWritable(target.source)
   registerQuerySources(ast, state)
 
   const entries = directCtes(ast)

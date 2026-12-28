@@ -13,7 +13,7 @@ import type {
 } from "../json/types.js"
 import type * as Expression from "../scalar.js"
 import type { LiteralStringInput } from "../table-options.js"
-import type { AstBackedExpression } from "./dsl-expression-types.js"
+import type { AstBackedExpression, MergeAggregationTuple } from "./dsl-expression-types.js"
 import type * as CoreQuery from "./plan.js"
 
 export type JsonRuntime<Value> = NormalizeJsonLiteral<Value> extends never
@@ -83,6 +83,32 @@ export type JsonQueryInput = JsonPath.Path<any> | CoreQuery.StringExpressionInpu
 
 export type JsonQueryValue<Query extends JsonQueryInput> =
   Query extends string ? LiteralStringInput<Query> : Query
+
+type JsonPredicateBranch<
+  Kind extends ExpressionAst.JsonQueryPredicateKind,
+  Db extends Expression.DbType.Any,
+  Nullable extends Expression.Nullability,
+  Inputs extends readonly [Expression.Any, ...Expression.Any[]],
+  Query extends Expression.Any | JsonPath.Path<any>
+> = AstBackedExpression<
+  boolean, Db, Nullable,
+  CoreQuery.TupleDialect<Inputs>,
+  MergeAggregationTuple<Inputs>,
+  CoreQuery.TupleDependencies<Inputs>,
+  { kind: Kind, base: Inputs[0], query: Query }
+>
+
+/** Only expression-backed paths add an input to the enclosing SQL expression. */
+export type JsonPathPredicate<
+  Kind extends ExpressionAst.JsonQueryPredicateKind,
+  Db extends Expression.DbType.Any,
+  Nullable extends Expression.Nullability,
+  Base extends JsonExpressionLike<any>,
+  Query extends JsonQueryInput,
+  PathExpression extends Expression.Any
+> =
+  | JsonPredicateBranch<Kind, Db, Nullable, readonly [Base], JsonQueryValue<Query> & JsonPath.Path<any>>
+  | JsonPredicateBranch<Kind, Db, Nullable, readonly [Base, PathExpression], PathExpression>
 
 export type JsonPathOutputOf<
   Root,

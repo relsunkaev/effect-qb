@@ -2,7 +2,7 @@ import { Query, Scalar } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import * as My from "effect-qb/mysql"
 import {
-  analysis, description, metadata, sequence, magnitudes, allIds, arrays, byTitle, docs, fromDocs, fromView, grouped, insertDoc, joined, maybeFirst, nestedPages, onlyFirst, pageSize,
+  analysis, description, duplicateKey, metadata, sequence, magnitudes, allIds, arrays, byTitle, docs, fromDocs, fromView, grouped, insertDoc, joined, maybeFirst, nestedPages, onlyFirst, pageSize,
   read, readIds, readWhere, returnId, rows, score, token, updateDoc, withExtra
 } from "./dist/query.js"
 
@@ -54,3 +54,11 @@ My.Renderer.make().render(fromView)
 Pg.Renderer.make().render(nestedPages)
 // @ts-expect-error nested functions retain their engine constraints
 My.Renderer.make().render(nestedPages)
+
+declare const failure: Pg.PostgresDriverError
+const duplicate = duplicateKey(failure)
+if (duplicate) {
+  const code: "23505" = duplicate.code
+  const tag: "@postgres/integrity-constraint-violation/unique-violation" = duplicate._tag
+  const fields: readonly ["schemaName", "tableName", "constraintName", "detail"] = duplicate.primaryFields
+}

@@ -106,7 +106,9 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   const conformanceTypes = [
     "types/conformance-types.ts", "types/ddl-conformance-types.ts", "types/write-conformance-types.ts",
     "types/recursive-cte-types.ts", "types/projection-metadata-types.ts", "types/compiled-execution-types.ts",
-    "types/window-defaults-types.ts", "types/json-mutation-schema-types.ts"
+    "types/window-defaults-types.ts", "types/json-mutation-schema-types.ts",
+    "types/conditional-query-types.ts", "types/sql-features-types.ts", "types/executor-policy-types.ts",
+    "types/postgres-errors-types.ts", "types/mysql-error-catalog-types.ts", "types/driver-value-mapping-types.ts"
   ]
   for (const fixture of ["conformance/scenarios.ts", "conformance/ddl.ts", "conformance/writes.ts", ...conformanceTypes]) {
     await Bun.write(join(consumerDir, fixture), Bun.file(join(cwd, "test", "public", fixture)))

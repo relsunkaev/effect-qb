@@ -4,7 +4,7 @@ import {
   dependencies, identity, objectKey, type ObjectId, type OptionSnapshot
 } from "../postgres/catalog.js"
 import { optionName } from "./postgres-catalog-graph.js"
-import { countTableReferences } from "./postgres-catalog-refs.js"
+import { countTableReferences, generatedColumnInputs } from "./postgres-catalog-refs.js"
 import {
   assessChange, operationId, type PendingChange, type ScheduledChange
 } from "./postgres-operation.js"
@@ -120,6 +120,8 @@ const orderMembers = (order: Ordering) => {
         if (prior) order.after(change, prior)
         previousAlter.set(change.member!, change)
       }
+      const inputs = change.kind === "addColumn" && change.after.generatedSql
+        ? generatedColumnInputs(change.after.generatedSql) : undefined
       for (const other of group) {
         if (other.kind === "createTable" || other.kind === "renameTable") order.after(change, other)
         if (change.kind === "validateConstraint" && (other.kind === "alterDomain" ||
@@ -142,10 +144,30 @@ const orderMembers = (order: Ordering) => {
           usesColumn(change.after, columnName(other)!)) order.after(change, other)
         // Only generation expressions read other columns. An always-generated
         // identity is a possible input, just like an ordinary column.
-        if (change.kind === "dropColumn" && !change.before.generatedSql &&
-          other.kind === "dropColumn" && other.before.generatedSql) order.after(change, other)
         if (change.kind === "addColumn" && change.after.generatedSql && isColumnDefinition(other) &&
-          !(other.kind === "addColumn" && other.after.generatedSql)) order.after(change, other)
+          !(other.kind === "addColumn" && other.after.generatedSql) &&
+          (!inputs || inputs.has(columnName(other)!))) order.after(change, other)
+      }
+    }
+  }
+}
+
+// PostgreSQL rejects even a varchar widening while a generation expression
+// references the input. Only an explicit drop can release this dependency.
+const orderGeneratedColumns = (order: Ordering, database: SchemaModel) => {
+  for (const table of database.tables) {
+    const group = order.previous({ kind: "table", schema: table.schemaName ?? "public", name: table.name })
+    const affected = group.filter(c =>
+      (c.kind === "alterColumnType" || c.kind === "dropColumn") && !c.before.generatedSql)
+    if (!affected.length) continue
+    for (const column of table.columns) {
+      if (!column.generatedSql) continue
+      const inputs = generatedColumnInputs(column.generatedSql)
+      const release = group.find(c => c.kind === "dropColumn" && c.member === column.name)
+      for (const change of affected) {
+        if (inputs && !inputs.has(change.member!)) continue
+        if (release) order.prepare(change, release)
+        else order.manual.set(change, `review dependent generated column ${column.name} first`)
       }
     }
   }
@@ -393,6 +415,7 @@ export const scheduleChanges = (
 ): readonly ScheduledChange[] => {
   const order = new Ordering(changes)
   orderMembers(order)
+  orderGeneratedColumns(order, database)
   orderForeignKeys(order, source, database)
   orderNames(order, database)
   orderObjects(order, source, database)

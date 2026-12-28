@@ -291,8 +291,12 @@ export const selectionMetadata = (selection: SelectionShape, dialect = "standard
 
 /** Extracts the single top-level expression from a scalar subquery selection. */
 export const extractSingleSelectedExpressionRuntime = (selection: SelectionShape): Expression.Any => {
-  const record = selection as Record<string, Expression.Any>
-  return record[Object.keys(record)[0]!]!
+  const values = Object.values(selection)
+  const output = values[0]
+  if (values.length !== 1 || !output || !(Expression.TypeId in output)) {
+    throw new Error("scalar and quantified subqueries must project exactly one top-level expression")
+  }
+  return output
 }
 
 /** Converts the plan's runtime `required` metadata into a mutable string list. */

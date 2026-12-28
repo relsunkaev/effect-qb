@@ -27,9 +27,9 @@ const fixtures: readonly BundleFixture[] = [
   { name: "mysql renderer", maxBytes: 130000, entry: "./mysql", member: "Renderer", call: "make", forbidden: ["/errors/", "pgsql-ast-parser"] },
   { name: "postgres renderer", maxBytes: 130000, entry: "./postgres", member: "Renderer", call: "make", forbidden: ["/errors/", "pgsql-ast-parser"] },
   { name: "postgres compiler", maxBytes: 130000, entry: "./postgres", member: "Compiler", call: "compile", args: "globalThis.plan", forbidden: ["/errors/", "pgsql-ast-parser"] },
-  { name: "postgres executor", maxBytes: 250000, entry: "./postgres", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser"] },
+  { name: "postgres executor", maxBytes: 195000, entry: "./postgres", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser"] },
   { name: "sqlite executor", maxBytes: 180000, entry: "./sqlite", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser", "/mysql/errors/", "/postgres/errors/"] },
-  { name: "mysql executor", maxBytes: 1200000, entry: "./mysql", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser"], required: ["/mysql/errors/catalog.js"] },
+  { name: "mysql executor", maxBytes: 1000000, entry: "./mysql", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser"], required: ["/mysql/errors/catalog.js"] },
   { name: "postgres schema parsing", maxBytes: 400000, entry: "./postgres", member: "SchemaExpression", call: "parseExpression", args: '"1 + 2"', forbidden: [], required: ["pgsql-ast-parser"] }
 ]
 

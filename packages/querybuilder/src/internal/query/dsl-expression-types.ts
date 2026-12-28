@@ -1,3 +1,4 @@
+import type { StoredJson } from "../json/storage.js"
 import type { RuntimeOfDbType } from "../coercion/analysis.js"
 import type { CastTargetError,OperandCompatibilityError } from "../coercion/errors.js"
 import type { CanCastDbType,CanCompareDbTypes,CanContainDbTypes,CanTextuallyCoerceDbType } from "../coercion/rules.js"
@@ -157,6 +158,18 @@ export type ComparableGuard<
       : never
     : never
 
+// The predicate builder binds a raw literal through the opposite column's
+// codec. Two expressions still require native SQL operand compatibility.
+type EncodedComparison<Column, Value, Dialect extends string, Operator extends string> =
+  Column extends Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode }
+    ? Expression.DbTypeOf<Column> extends infer Db extends Expression.DbType.Any & StoredJson<unknown>
+      ? Db extends Expression.DbType.Json<any, any> ? false
+        : [Value] extends [CoreQuery.LiteralValue & Expression.RuntimeOf<Column>]
+          ? CanCompareDbTypes<Db, Db, Dialect, Operator>
+          : false
+      : false
+    : false
+
 export type ComparableInput<
   Left extends CoreQuery.ExpressionInput,
   Right extends CoreQuery.ExpressionInput,
@@ -168,7 +181,12 @@ export type ComparableInput<
   NullDb extends Expression.DbType.Any,
   Operator extends string
 > = ComparableGuard<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator> extends infer Guard
-  ? Guard extends true ? Right : Guard
+  ? Guard extends true ? Right
+    : Operator extends "match" ? Guard
+    : EncodedComparison<Left, Right, Dialect, Operator> extends true ? Right
+    : Operator extends "in" | "notIn" | "between" ? Guard
+    : EncodedComparison<Right, Left, Dialect, Operator> extends true ? Right
+    : Guard
   : never
 
 export type ComparableArgs<
@@ -333,51 +351,11 @@ export type BetweenArgs<
   BoolDb extends Expression.DbType.Any,
   TimestampDb extends Expression.DbType.Any,
   NullDb extends Expression.DbType.Any
-> = ComparableGuard<
-  Value,
-  Lower,
-  Dialect,
-  TextDb,
-  NumericDb,
-  BoolDb,
-  TimestampDb,
-  NullDb,
-  "between"
-> extends true
-  ? ComparableGuard<
-      Value,
-      Upper,
-      Dialect,
-      TextDb,
-      NumericDb,
-      BoolDb,
-      TimestampDb,
-      NullDb,
-      "between"
-    > extends true
-      ? readonly [value: Value, lower: Lower, upper: Upper]
-      : readonly [ComparableGuard<
-          Value,
-          Upper,
-          Dialect,
-          TextDb,
-          NumericDb,
-          BoolDb,
-          TimestampDb,
-          NullDb,
-          "between"
-        >]
-  : readonly [ComparableGuard<
-      Value,
-      Lower,
-      Dialect,
-      TextDb,
-      NumericDb,
-      BoolDb,
-      TimestampDb,
-      NullDb,
-      "between"
-    >]
+> = readonly [
+  value: Value,
+  lower: Lower & ComparableInput<NoInfer<Value>, NoInfer<Lower>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "between">,
+  upper: Upper & ComparableInput<NoInfer<Value>, NoInfer<Upper>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "between">
+]
 
 /** Dialect carried by a dialect-specialized scalar input. */
 export type DialectOfDialectInput<

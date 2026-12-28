@@ -296,6 +296,68 @@ test("deleting generated columns precedes deleting columns they may read", () =>
   expect(diff(desired, db).changes.map(c => c.member)).toEqual(["z", "a"])
 })
 
+test("generated columns block changes to their inputs until explicitly dropped", () => {
+  const label = col("Label", { ddlType: "varchar(10)", dbTypeKind: "varchar" })
+  const extra = { ...label, name: "extra" }
+  const derived = col("derived", {
+    ddlType: "text", dbTypeKind: "text", generated: true, generatedSql: `lower("Label"::text) || 'extra'`
+  })
+  const wider = { ...label, ddlType: "varchar(20)", nullable: true }
+  const database = model(table("items", [], [label, extra, derived]))
+  const plan = diff(model(table("items", [], [wider, { ...extra, ddlType: "varchar(40)" }, derived])), database)
+  expect(plan.safeChanges.map(c => c.member)).toEqual(["extra"])
+  expect(plan.manualChanges.map(c => c.kind)).toEqual(["alterColumnType", "dropNotNull"])
+  expect(plan.manualChanges[0]?.summary).toContain("derived")
+  expect(selectedPostgresSchemaChanges(plan, true)).toEqual(plan.safeChanges)
+
+  const removing = diff(model(table("items", [], [wider, extra])), database)
+  expect(removing.safeChanges).toEqual([])
+  expect(removing.executableChanges.map(c => c.kind)).toEqual(["dropColumn", "alterColumnType", "dropNotNull"])
+  expect(removing.changes[1]?.blockedBy).toEqual([removing.changes[0]!.id])
+  const changed = { ...derived, generatedSql: "lower(extra::text)" }
+  const blocked = diff(model(table("items", [], [extra, changed])), database)
+  expect(blocked.executableChanges).toEqual([])
+  expect(blocked.manualChanges.map(c => c.kind).sort()).toEqual(["dropColumn", "manual"])
+})
+
+test("quoted identifiers in generation expressions and type casts match catalog names", () => {
+  const label = col('a"b', { ddlType: "varchar(10)", dbTypeKind: "varchar" })
+  const other = { ...label, name: 'a""b' }
+  const derived = col("derived", {
+    ddlType: "text", dbTypeKind: "text", generated: true, generatedSql: 'lower("a""b")'
+  })
+  const before = model(table("t", [], [label, other, derived]))
+  const after = model(table("t", [], [{ ...label, ddlType: "varchar(20)" }, { ...other, ddlType: "varchar(20)" }, derived]))
+  const plan = diff(after, before)
+  expect(plan.manualChanges.map(c => c.member)).toEqual([label.name])
+  expect(plan.safeChanges.map(c => c.member)).toEqual([other.name])
+
+  const state = { kind: "enum", name: 's"t', schemaName: 'a"b', values: ["draft"] } as const
+  const status = col("status", {
+    ddlType: "text", dbTypeKind: "text", hasDefault: true, defaultSql: `'draft'::"a""b"."s""t"::text`
+  })
+  const target = model(table("t", [], [status]))
+  const removal = diff(target, { ...target, enums: [state] })
+  expect(removal.manualChanges.map(c => c.kind)).toEqual(["dropEnum"])
+})
+
+test("a new generation expression depends on actual inputs and falls back conservatively on unknown SQL", () => {
+  const label = col("label", { ddlType: "text", dbTypeKind: "text" })
+  const database = model(table("t", [], [label, col("extra")]))
+  const desired = (generatedSql: string) => model(table("t", [], [
+    label,
+    { ...label, name: "extra" }, // changing integer to text is manual
+    { ...label, name: "derived", generated: true, generatedSql }
+  ]))
+  const independent = diff(desired("lower(label)"), database)
+  expect(independent.safeChanges.map(c => c.member)).toEqual(["derived"])
+  for (const expression of ["lower(extra)", 'extra COLLATE "C"']) {
+    const dependent = diff(desired(expression), database)
+    expect(dependent.executableChanges).toEqual([])
+    expect(dependent.manualChanges.map(c => c.member)).toEqual(["extra", "derived"])
+  }
+})
+
 test("a cyclic table being replaced by a view must be dropped after its constraints and before that view", () => {
   const database = model(table("x", [primary, fk("y")]), table("y", [primary, fk("x")]))
   const source = { ...model(), views: [{ kind: "view", name: "x", materialized: false, sql: "select 1", dependencies: [] }] } as const

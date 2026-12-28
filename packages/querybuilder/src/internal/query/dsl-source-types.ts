@@ -435,6 +435,30 @@ export type ConflictActionUpdateNonEmptyConstraint<Options> =
 export type ConflictTargetPredicate<Target> =
   Target extends { readonly where?: infer Predicate } ? Extract<Predicate, CoreQuery.PredicateInput> : never
 
+// An action may be built before its target is known. Check the actual table
+// when the modifier is applied, including every branch of a conditional action.
+type InvalidAssignment<Mode extends "insert" | "update", Target, Values> =
+  Target extends CoreQuery.MutationTargetLike
+    ? Values extends Record<string, unknown>
+      ? Values extends CoreQuery.MutationValuesInput<Mode, Target, Values>
+        ? never
+        : { readonly __effect_qb_error__: "effect-qb: invalid mutation assignments"
+            readonly __effect_qb_expected__: CoreQuery.MutationValuesInput<Mode, Target, Values> }
+      : never
+    : never
+
+export type ActionConstraint<Mode extends "insert" | "update", Target, Values> =
+  RequireNoErrors<InvalidAssignment<Mode, Target, Values>>
+
+export type ConflictUpdateConstraint<Target, Options> =
+  ActionConstraint<"update", Target, Options extends { readonly update?: infer Values } ? Values : never>
+
+export type MultiUpdateConstraint<Targets extends readonly CoreQuery.MutationTargetLike[], Values> =
+  RequireNoErrors<{
+    [T in Targets[number] as CoreQuery.SourceNameOf<T>]:
+      InvalidAssignment<"update", T, Values[CoreQuery.SourceNameOf<T> & keyof Values]>
+  }[CoreQuery.SourceNameOf<Targets[number]>]>
+
 export type ConflictActionPredicate<Options> =
   Options extends { readonly where?: infer Predicate } ? Extract<Predicate, CoreQuery.PredicateInput> : never
 
@@ -787,40 +811,54 @@ export type AsCurriedResult<
         >
         : never
 
+type InsertRowsSource = CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource
+type InsertFromSource = CoreQuery.Plan.Any | InsertRowsSource
+type RequireNoErrors<Errors> = [Errors] extends [never] ? unknown : Errors
+
+// Collect only the failing pairs. A successful branch returning unknown would
+// absorb the errors from every other possible source or target in the union.
+type InsertFromErrors<
+  MutationTable extends Table.AnyTable<string>,
+  Target extends MutationTable,
+  Source extends InsertFromSource,
+  Dialect extends string
+> = Target extends unknown
+  ? Source extends unknown
+    ? InsertSourceOfTargetInput<MutationTable, Target, Source, Dialect> extends infer Expected
+      ? Source extends Expected ? never : Expected
+      : never
+    : never
+  : never
+
 export type InsertFromConstraint<
   MutationTable extends Table.AnyTable<string>,
   PlanValue extends CoreQuery.Plan.Any,
   CurrentSource,
   Dialect extends string
-> =
-  RequirePendingInsertStatement<PlanValue> &
-  (CurrentSource extends InsertSourceOfPlanInput<MutationTable, PlanValue, CurrentSource, Dialect>
-    ? unknown
-    : InsertSourceOfPlanInput<MutationTable, PlanValue, CurrentSource, Dialect>)
+> = [CurrentSource] extends [InsertFromSource]
+  ? CoreQuery.MutationTargetOfPlan<PlanValue> extends infer Target extends MutationTable
+    ? RequirePendingInsertStatement<PlanValue> &
+      SourceDialectConstraint<Extract<CurrentSource, CoreQuery.SourceLike>, Dialect> &
+      RequireNoErrors<InsertFromErrors<MutationTable, Target, CurrentSource, Dialect>>
+    : never
+  : never
 
 export type FromPlanConstraint<
   MutationTable extends Table.AnyTable<string>,
   PlanValue extends CoreQuery.Plan.Any,
   CurrentSource extends FromInput,
   Dialect extends string
-> =
-  CurrentSource extends CoreQuery.SourceLike
+> = CoreQuery.StatementOfPlan<PlanValue> extends "insert"
+  ? InsertFromConstraint<MutationTable, PlanValue, CurrentSource, Dialect>
+  : [CurrentSource] extends [CoreQuery.SourceLike]
     ? SourceDialectConstraint<CurrentSource, Dialect> & (
         CoreQuery.StatementOfPlan<PlanValue> extends "select"
           ? SelectFromConstraint<PlanValue, CurrentSource>
           : CoreQuery.StatementOfPlan<PlanValue> extends "update"
             ? UpdateFromConstraint<PlanValue, CurrentSource>
-            : CoreQuery.StatementOfPlan<PlanValue> extends "insert"
-              ? CurrentSource extends CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource
-                ? InsertFromConstraint<MutationTable, PlanValue, CurrentSource, Dialect>
-                : never
-              : never
+            : never
       )
-    : CurrentSource extends InsertDirectSource
-      ? CoreQuery.StatementOfPlan<PlanValue> extends "insert"
-        ? InsertFromConstraint<MutationTable, PlanValue, CurrentSource, Dialect>
-        : never
-      : never
+    : never
 
 export type PublicStructuredFromConstraint<
   MutationTable extends Table.AnyTable<string>,
@@ -946,7 +984,7 @@ export type InsertShapeCompatibilityError<
 type InsertRowsSourceInput<
   MutationTable extends Table.AnyTable<string>,
   Target extends MutationTable,
-  Source extends CoreQuery.AnyValuesSource | CoreQuery.AnyValuesInput | CoreQuery.AnyUnnestSource,
+  Source extends InsertRowsSource,
   Row = Source extends CoreQuery.AnyValuesInput
     ? CoreQuery.OutputOfSelection<Source["selection"], {}>
     : Source extends CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource
@@ -991,18 +1029,16 @@ export type InsertSourceInput<
   | InsertRowsSourceInput<MutationTable, Target, CoreQuery.AnyUnnestSource>
   | InsertSelectSource<MutationTable, Target, PlanValue, Dialect>
 
-export type InsertSourceOfPlanInput<
+type InsertSourceOfTargetInput<
   MutationTable extends Table.AnyTable<string>,
-  PlanValue extends CoreQuery.Plan.Any,
+  Target extends MutationTable,
   Source,
   Dialect extends string
-> = CoreQuery.MutationTargetOfPlan<PlanValue> extends infer Target extends MutationTable
-  ? Source extends CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource
-    ? InsertRowsSourceInput<MutationTable, Target, Source>
-    : Source extends CoreQuery.Plan.Any
-      ? InsertSelectSource<MutationTable, Target, Source, Dialect>
-      : never
-  : never
+> = Source extends InsertRowsSource
+  ? InsertRowsSourceInput<MutationTable, Target, Source>
+  : Source extends CoreQuery.Plan.Any
+    ? InsertSelectSource<MutationTable, Target, Source, Dialect>
+    : never
 
 export type ConflictColumnTarget<
   MutationTable extends Table.AnyTable<string>,

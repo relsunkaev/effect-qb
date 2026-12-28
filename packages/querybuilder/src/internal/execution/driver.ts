@@ -85,7 +85,10 @@ const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, 
             throw new Error(`Cannot run a ${request.dialect} statement on ${dialect}`)
           }
           notify({ stage: "compiled", cached: true })
-          bound = isBoundQuery(request) ? request : request.bind(input)
+          // A driver may consume its arguments. A caller-supplied binding can be run again.
+          bound = isBoundQuery(request)
+            ? Object.freeze({ ...request, params: [...request.params] })
+            : request.bind(input)
         } else {
           const cached = cache.get(request)
           const template = cached ?? compile(renderer, request, call.analysis)

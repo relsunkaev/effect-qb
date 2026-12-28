@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Column, ForeignKey, Json, PrimaryKey, Query as Q, Table, Unique } from "effect-qb"
+import { SqliteClient } from "@effect/sql-sqlite-bun"
+import * as Effect from "effect/Effect"
+import { Column, ForeignKey, Json, PrimaryKey, Query as Q, Statement, Table, Unique } from "effect-qb"
 import * as My from "effect-qb/mysql"
 import * as Pg from "effect-qb/postgres"
 import * as Sq from "effect-qb/sqlite"
@@ -25,7 +27,7 @@ describe("SQL feature requirements", () => {
     const profiles = Table.make("profiles", {
       id: Column.int().pipe(Pg.Column.identityByDefault),
       tags: Column.text().pipe(Pg.Column.array()),
-      title: Column.text().pipe(Column.unique.options({ deferrable: true }))
+      title: Column.text().pipe(Pg.Column.unique.options({ deferrable: true }))
     })
     expect(Q.analyze(Q.createTable(profiles))).toMatchObject({
       requirements: ["identityColumn", "arrayColumn", "deferrableUnique"], dialects: ["postgres"]
@@ -69,6 +71,85 @@ describe("SQL feature requirements", () => {
       expect(Q.analyze(plan).requirements).toEqual(["rowLocking"])
       expect(() => sqlite.render(plan as never)).toThrow(Q.UnsupportedCapabilityError)
     }
+  })
+
+  test("scalar and quantified subqueries reject invalid projections before rendering", () => {
+    const wide = Q.select({ id: items.id, title: items.title }).pipe(Q.from(items))
+    const nested = Q.select({ item: { id: items.id } }).pipe(Q.from(items))
+    for (const invalid of [wide, nested, Q.select()]) {
+      expect(() => Q.scalar(invalid as never)).toThrow(/exactly one top-level expression/)
+      expect(() => Q.inSubquery(1, invalid as never)).toThrow(/exactly one top-level expression/)
+      expect(() => Q.compareAny(1, invalid as never, "eq")).toThrow(/exactly one top-level expression/)
+      expect(() => Q.compareAll(1, invalid as never, "eq")).toThrow(/exactly one top-level expression/)
+    }
+    expect(() => Q.exists(wide)).not.toThrow()
+  })
+
+  test("untyped insert sources reject extra and generated columns", () => {
+    const target = Table.make("target", { id: Column.int(), generated: Column.int().pipe(Column.generated(Q.literal(2))) })
+    const insert = Q.insert(target)
+    for (const extra of [
+      Q.select({ id: items.id, title: items.title }).pipe(Q.from(items)),
+      Q.values([{ id: 1, title: "extra" }]),
+      Q.unnest({ id: [1], title: ["extra"] }, "values")
+    ]) {
+      expect(() => Q.from(extra)(insert as never)).toThrow(/unknown insert column 'title'/)
+    }
+    expect(() => Q.from(Q.values([{ id: 1, generated: 2 }]))(insert as never)).toThrow(/generated column 'generated'/)
+    const nested = Q.select({ id: { value: items.id } }).pipe(Q.from(items))
+    expect(() => Q.from(nested)(insert as never)).toThrow(/flat projection/)
+    expect(() => Q.from(items)(insert as never)).toThrow(/INSERT source/)
+  })
+
+  test("updates validate writable columns across direct, conflict, multi-table and merged writes", () => {
+    const target = Table.make("target", { id: Column.int().pipe(Column.primaryKey), derived: Column.int().pipe(Column.generated(Q.literal(2))) })
+    const changes = { derived: 2 } as never
+    expect(() => Q.update(target, changes)).toThrow(/generated column 'derived'/)
+    expect(() => Q.update(target, { absent: Q.literal(1) } as never)).toThrow(/unknown update column 'absent'/)
+    expect(() => My.Query.update([target, items] as const, { target: changes } as never)).toThrow(/generated column 'derived'/)
+    expect(() => Q.upsert(target, { id: 1 }, "id", changes)).toThrow(/generated column 'derived'/)
+    expect(() => Q.insert(target, { id: 1 }).pipe(Q.onConflict("id", { update: changes }))).toThrow(/generated column 'derived'/)
+    expect(() => Q.merge(target, items, Q.eq(target.id, items.id), {
+      whenMatched: { update: changes }
+    })).toThrow(/generated column 'derived'/)
+  })
+
+  test("insert validation distinguishes overridable and generated identity columns", () => {
+    const log = Table.make("log", {
+      id: Column.int().pipe(Pg.Column.identityAlways, Column.primaryKey),
+      position: Column.int().pipe(Pg.Column.identityByDefault)
+    })
+    const renderer = Pg.Renderer.make()
+    expect(renderer.render(Q.insert(log, { position: 1 })).params).toEqual([1])
+    expect(renderer.render(Q.insert(log).pipe(Q.from(Q.values([{ position: 2 }])))).params).toEqual([2])
+    expect(() => Q.insert(log, { id: 1 } as never)).toThrow(/generated column 'id'/)
+    expect(() => Q.upsert(log, { id: 1 } as never, "id")).toThrow(/generated column 'id'/)
+    expect(() => Q.merge(log, items, Q.eq(log.id, items.id), {
+      whenNotMatched: { values: { id: items.id } as never }
+    })).toThrow(/generated column 'id'/)
+  })
+
+  test("prepared statements check the chosen insert source and nested lock at execution", async () => {
+    const insert = (fromSelect: boolean) => Statement.make({ id: items.id, title: items.title }, (row) =>
+      Q.insert(items).pipe(Q.from(fromSelect ? Q.select(row) : Q.values([row]))))
+    const lookup = (lock: boolean) => Statement.make({ id: items.id }, ({ id }) =>
+      Q.select({ found: Q.exists(ids.pipe(Q.where(Q.eq(items.id, id)), Q.when(lock, Q.lock("update")))) }))
+
+    await Effect.runPromise(Effect.gen(function*() {
+      const db = Sq.Executor.make()
+      yield* db.execute(Q.createTable(items))
+      yield* db.prepare(insert(true)).execute({ id: 1, title: "first" })
+      yield* db.prepare(insert(false)).execute({ id: 2, title: "second" })
+      // Simulate untyped callers where only the selected branch is known.
+      const find = db.prepare(lookup(false) as never)
+      expect(yield* find.execute({ id: 1 })).toEqual([{ found: true }])
+      expect(yield* find.execute({ id: 2 })).toEqual([{ found: true }])
+      expect(yield* find.execute({ id: 3 })).toEqual([{ found: false }])
+      const locked = db.prepare(lookup(true) as never)
+      expect(yield* Effect.flip(locked.execute({ id: 1 }))).toMatchObject({
+        dialect: "sqlite", feature: "rowLocking"
+      })
+    }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))))
   })
 
   test("restricts DDL options and mutations without narrowing portable plans", () => {

@@ -1,6 +1,6 @@
 export * from "./catalog.js"
 export * from "./fields.js"
-export { SerializationFailureError } from "./generated.js"
+export { SerializationFailureError, type PostgresErrorForCode } from "./known-error.js"
 export * from "./normalize.js"
 export * from "./requirements.js"
 export * from "./types.js"

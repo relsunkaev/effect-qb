@@ -10,7 +10,7 @@ describe("postgres driver value mappings", () => {
   const events = StdRoot.Table.make("driver_value_events", {
     id: StdRoot.Column.text().pipe(StdRoot.Column.primaryKey),
     happenedOn: StdRoot.Column.date().pipe(StdRoot.Column.schema(Schema.DateFromString)),
-    amount: StdRoot.Column.number({ precision: 10, scale: 4 }),
+    amount: StdRoot.Column.number({ precision: 10, scale: 4 }).pipe(StdRoot.Column.schema(Schema.String)),
     note: StdRoot.Column.text()
   })
 
@@ -78,6 +78,12 @@ describe("postgres driver value mappings", () => {
     ))
 
     expect(rendered.params).toEqual(["2026-03-18"])
+    const reversed = Q.select({ id: events.id }).pipe(Q.from(events), Q.where(Q.eq(happenedOn, events.happenedOn)))
+    expect(Renderer.make().render(reversed).params).toEqual(["2026-03-18"])
+    const range = Q.select({ id: events.id }).pipe(
+      Q.from(events), Q.where(Q.between(events.happenedOn, happenedOn, new Date("2026-03-20T00:00:00Z")))
+    )
+    expect(Renderer.make().render(range).params).toEqual(["2026-03-18", "2026-03-20"])
   })
 
   test("casts precision-sensitive values before postgres JSON construction", () => {
@@ -166,6 +172,27 @@ describe("postgres driver value mappings", () => {
     )))
 
     expect(rows).toEqual([{ value: "mapped:one" }])
+  })
+
+  test("resolves each mapping independently and reruns it for every render", () => {
+    const labels = Table.make("labels", {
+      name: StdRoot.Column.text().pipe(StdRoot.Column.driverValueMapping({
+        toDriver: value => String(value).toUpperCase()
+      }))
+    })
+    let rendered = 0
+    const renderer = Renderer.make({
+      valueMappings: {
+        text: { selectSql: sql => `wrap${++rendered}(${sql})`, toDriver: () => "wrong" }
+      }
+    })
+    const plan = Q.select({ name: labels.name }).pipe(Q.from(labels), Q.where(Q.eq(labels.name, "blue")))
+    const first = renderer.render(plan)
+    const second = renderer.render(plan)
+    expect(first.sql).toContain('wrap1("labels"."name")')
+    expect(second.sql).toContain('wrap2("labels"."name")')
+    expect(first.params).toEqual(["BLUE"])
+    expect(second.params).toEqual(["BLUE"])
   })
 
   test("applies executor-level driver value mappings before driver execution", async () => {

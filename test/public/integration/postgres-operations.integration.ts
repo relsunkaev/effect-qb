@@ -52,6 +52,40 @@ test("postgres applies and reverses ALTER COLUMN without erasing rows or recreat
   }
 }, 30000)
 
+test("postgres widens a generated column's input only after its dependent is explicitly removed", async () => {
+  const schema = namespace()
+  const table = `"${schema}".entries`
+  try {
+    await execPostgres(`create schema "${schema}";
+      create table ${table} ("a""b" varchar(10), extra varchar(10),
+        derived text generated always as (lower("a""b")) stored);
+      insert into ${table} ("a""b", extra) values ('Original', 'kept')`)
+    const before = await inspect(schema)
+    const desired = (keepDerived: boolean): SchemaModel => ({
+      ...before,
+      tables: before.tables.map(t => ({
+        ...t,
+        columns: t.columns.filter(c => keepDerived || !c.generated)
+          .map(c => c.generated ? c : { ...c, ddlType: "varchar(40)" })
+      }))
+    })
+    const partial = diff(desired(true), before)
+    expect(partial.manualChanges.map(c => c.member)).toEqual(['a"b'])
+    expect(partial.safeChanges.map(c => c.member)).toEqual(["extra"])
+    await execPostgres(partial.safeChanges[0]!.sql)
+    expect(await execPostgres(`select * from ${table}`)).toEqual([{ 'a"b': "Original", extra: "kept", derived: "original" }])
+
+    const plan = diff(desired(false), await inspect(schema))
+    expect(plan.safeChanges).toEqual([])
+    expect(plan.executableChanges.map(c => c.kind)).toEqual(["dropColumn", "alterColumnType"])
+    await execPostgres(renderMigrationFile(plan.executableChanges))
+    expect(diff(desired(false), await inspect(schema)).changes).toEqual([])
+    expect(await execPostgres(`select * from ${table}`)).toEqual([{ 'a"b': "Original", extra: "kept" }])
+  } finally {
+    await execPostgres(`drop schema if exists "${schema}" cascade`)
+  }
+}, 30000)
+
 test("postgres orders cyclic and self references, a referenced unique index and their inverse operations", async () => {
   const schemaName = namespace()
   const primary = { kind: "primaryKey", columns: ["id"] } as const

@@ -22,6 +22,54 @@ const dialectOf = <P extends Q.Plan.Any, D extends string>(plan: P, dialect: D) 
   return Q.concreteDialect(dialect, plan[RowSet.TypeId].dialect) as Q.MergeDialect<D, Q.PlanDialectOf<P>>
 }
 
+type Profile = QueryDialectProfile<
+  string, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any
+>
+
+type Input<D extends Profile, L extends Q.ExpressionInput> = DialectAsExpression<
+  L, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"]
+>
+
+type Operand<D extends Profile, L extends Q.ExpressionInput, P extends Q.Plan.Any, Op extends string> =
+  ScalarSubqueryInput<P, D["dialect"]> & (
+    ComparableGuard<
+      L, Q.ScalarOutputOfPlan<P>, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], Op
+    > extends infer Guard
+      ? Guard extends true ? unknown : Guard
+      : never
+  )
+
+type Predicate<D extends Profile, L extends Expression.Any, P extends Q.Plan.Any, Node extends Ast.Any> =
+  SubqueryPredicateExpression<
+    D["boolDb"], Q.MergeDialect<Q.DialectOf<L>, Q.PlanDialectOf<P>>,
+    Expression.KindOf<L>, Expression.DependenciesOf<L> | Q.OutstandingOfPlan<P>, Node
+  >
+
+type Quantified<D extends Profile, Kind extends "comparisonAny" | "comparisonAll"> =
+  <L extends Q.ExpressionInput, P extends Q.Plan.Any, Op extends QuantifiedComparisonOperator>(
+    value: L, plan: Operand<D, L, P, Op>, operator: Op
+  ) => Predicate<D, Input<D, L>, P, Ast.QuantifiedComparisonNode<Kind, Op, Input<D, L>, P>>
+
+// Keep the function signatures generic until a consumer calls them. Deriving this
+// object from the factory's ReturnType instantiates every dialect type on import.
+export interface SubqueryApi<D extends Profile> {
+  exists: <P extends Q.Plan.Any>(plan: Q.DialectCompatibleNestedPlan<P, D["dialect"]>) => AstBackedExpression<
+    boolean, D["boolDb"], "never", Q.MergeDialect<D["dialect"], Q.PlanDialectOf<P>>,
+    "scalar", Q.OutstandingOfPlan<P>, Ast.ExistsNode<P>
+  >
+  scalar: <P extends Q.Plan.Any>(plan: ScalarSubqueryInput<P, D["dialect"]>) => AstBackedExpression<
+    Expression.RuntimeOf<Q.ScalarOutputOfPlan<P>> | null,
+    Expression.DbTypeOf<Q.ScalarOutputOfPlan<P>>,
+    "maybe", Q.MergeDialect<D["dialect"], Q.PlanDialectOf<P>>,
+    "scalar", Q.OutstandingOfPlan<P>, Ast.ScalarSubqueryNode<P>
+  >
+  inSubquery: <L extends Q.ExpressionInput, P extends Q.Plan.Any>(
+    value: L, plan: Operand<D, L, P, "in">
+  ) => Predicate<D, Input<D, L>, P, Ast.InSubqueryNode<Input<D, L>, P>>
+  compareAny: Quantified<D, "comparisonAny">
+  compareAll: Quantified<D, "comparisonAll">
+}
+
 export const bindSubqueries = <
   Dialect extends string,
   TextDb extends Expression.DbType.Any,
@@ -33,13 +81,12 @@ export const bindSubqueries = <
   profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
   toExpression: <Value extends Q.ExpressionInput>(value: Value) =>
     DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-) => {
+): SubqueryApi<typeof profile> => {
+  type D = typeof profile
+
   const exists = <P extends Q.Plan.Any>(
     plan: Q.DialectCompatibleNestedPlan<P, Dialect>
-  ): AstBackedExpression<
-    boolean, BoolDb, "never", Q.MergeDialect<Dialect, Q.PlanDialectOf<P>>,
-    "scalar", Q.OutstandingOfPlan<P>, Ast.ExistsNode<P>
-  > => Q.makeExpression({
+  ) => Q.makeExpression({
     runtime: true as boolean,
     dbType: profile.boolDb,
     nullability: "never",
@@ -50,12 +97,7 @@ export const bindSubqueries = <
 
   const scalar = <P extends Q.Plan.Any>(
     plan: ScalarSubqueryInput<P, Dialect>
-  ): AstBackedExpression<
-    Expression.RuntimeOf<Q.ScalarOutputOfPlan<P>> | null,
-    Expression.DbTypeOf<Q.ScalarOutputOfPlan<P>>,
-    "maybe", Q.MergeDialect<Dialect, Q.PlanDialectOf<P>>,
-    "scalar", Q.OutstandingOfPlan<P>, Ast.ScalarSubqueryNode<P>
-  > => {
+  ) => {
     const output = Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection as Q.SelectionShape)
     const state = output[Expression.TypeId]
     return Q.makeExpression({
@@ -70,20 +112,10 @@ export const bindSubqueries = <
     }, { kind: "scalarSubquery", plan, visitQuery })
   }
 
-  type Input<L extends Q.ExpressionInput> = DialectAsExpression<L, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-  type Operand<L extends Q.ExpressionInput, P extends Q.Plan.Any, Op extends string> =
-    ScalarSubqueryInput<P, Dialect> & (
-      ComparableGuard<L, Q.ScalarOutputOfPlan<P>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Op> extends infer Guard
-        ? Guard extends true ? unknown : Guard
-        : never
-    )
-
   const predicate = <L extends Expression.Any, P extends Q.Plan.Any, Node extends Ast.Any>(
     left: L, plan: P, node: Node
-  ): SubqueryPredicateExpression<
-    BoolDb, Q.MergeDialect<Q.DialectOf<L>, Q.PlanDialectOf<P>>,
-    Expression.KindOf<L>, Expression.DependenciesOf<L> | Q.OutstandingOfPlan<P>, Node
-  > => {
+  ): Predicate<D, L, P, Node> => {
+    Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection)
     const state = left[Expression.TypeId]
     return Q.makeExpression({
       runtime: true as boolean,
@@ -96,18 +128,18 @@ export const bindSubqueries = <
   }
 
   const inSubquery = <L extends Q.ExpressionInput, P extends Q.Plan.Any>(
-    value: L, plan: Operand<L, P, "in">
+    value: L, plan: Operand<D, L, P, "in">
   ) => {
     const left = toExpression(value)
-    return predicate<Input<L>, P, Ast.InSubqueryNode<Input<L>, P>>(left, plan, { kind: "inSubquery", left, plan, visitQuery })
+    return predicate<Input<D, L>, P, Ast.InSubqueryNode<Input<D, L>, P>>(left, plan, { kind: "inSubquery", left, plan, visitQuery })
   }
 
   const quantified = <Kind extends "comparisonAny" | "comparisonAll">(kind: Kind) =>
     <L extends Q.ExpressionInput, P extends Q.Plan.Any, Op extends QuantifiedComparisonOperator>(
-      value: L, plan: Operand<L, P, Op>, operator: Op
+      value: L, plan: Operand<D, L, P, Op>, operator: Op
     ) => {
       const left = toExpression(value)
-      return predicate<Input<L>, P, Ast.QuantifiedComparisonNode<Kind, Op, Input<L>, P>>(
+      return predicate<Input<D, L>, P, Ast.QuantifiedComparisonNode<Kind, Op, Input<D, L>, P>>(
         left, plan, { kind, operator, left, plan, visitQuery }
       )
     }
