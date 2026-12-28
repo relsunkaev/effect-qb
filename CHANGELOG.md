@@ -4,25 +4,53 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
-### Query compilation and execution
+## 0.27.0 - 2026-12-28
 
-- Compile a query once and bind named inputs with `Statement.make` and the dialect's `Compiler`.
-- Inspect reads, writes, dependencies, SQL requirements and result columns. Check a target's known version and extensions with `effect-qb/inspection`.
-- Reuse projection codecs and derive a schema for decoded results with `Query.resultSchema`.
-- Compose read-only and mutation policies, observation and tracing on executors. Render and binding failures now reach the Effect error channel.
-- Preserve CTE scopes and parameter order, including nested writes, grouped expressions and expression-backed inserts.
+### Breaking Changes
 
-### Compatibility
+- feat(query)!: compile typed statements and projections for guarded execution
 
-- Rendering and execution now reject unsupported SQL features, including those inside nested queries. Row locks carry the `locking` capability. Opaque SQL requires a permissive executor.
-- Use `.columns` for derived fields whose names collide with source metadata. Set operands must project matching paths in the same order.
-- Exported query plans and prepared statements support composite declaration emit. New packed checks cover strict optional properties, downstream imports and isolated CLI installation.
+### Features
 
-### PostgreSQL
+- feat(postgres): define typed routines and inspect extension requirements
+- feat(postgres): declare domains, standalone sequences and typed views
+- feat(database): plan dependency-ordered changes from PostgreSQL catalogs
+- feat(cli): review snapshots and verify migrations against a disposable database
 
-- Define custom SQL types, scalar functions, aggregates and binary operators. Import trigram expressions from `effect-qb/postgres/trigram`.
-- Declare domains, standalone sequences and typed views, including materialized views. Inspect dependency order, risks and available rollback SQL before applying changes.
-- Save versioned catalogs, compare snapshots offline, check drift and verify migrations on a disposable database. Dry runs and checks leave the migration ledger untouched.
+### Fixes
+
+- fix(types): support exact optional properties in emitted declarations
+- fix(renderer): bind in SQL order and scope CTEs across expressions
+- fix(types): retain stored JSON, joined fields and unbound plan markers
+- fix(database): stabilize repeated pulls and preserve collated expressions
+- fix(query): preserve decoded fields when filtering stored JSON text
+- fix(projection): keep renamed JSON filters independent of sibling codecs
+- fix(packaging): validate emitted declarations before packing both packages
+- fix(query): share insert normalization and preserve array row boundaries
+- fix(json): honor explicit JSON and JSONB conversions across dialects
+- fix(db): preserve catalog dependencies and guard migration history and rollback order
+- fix(executor): share the SQL transport and decode each projected value once
+- fix(schema): validate PostgreSQL definitions, column modifiers and routine inputs
+- fix(query): preserve dialect, predicate and projection facts through composition
+
+### Docs
+
+- docs: explain reusable queries, SQL extensions and migration reviews
+
+### Tests
+
+- test(integration): bind database fixtures to loopback
+- test(conformance): exercise dialect contracts, packed consumers and inference budgets
+- test: verify pg_jsonschema, isolated pnpm dry runs and Effect 4.2.2
+- test(packaging): verify reusable query declarations and isolated CLI consumers
+
+### Chores
+
+- chore(beads): close declaration release and track integration timeout
+- chore(beads): track query and migration foundations
+- chore(beads): record query and migration verification
+- chore(beads): record pre-merge review and verification
+- chore(beads): track the 0.27.0 package release
 
 ## 0.26.1 - 2026-12-11
 
