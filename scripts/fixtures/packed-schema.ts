@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema"
-import { Column, Table, Unique } from "effect-qb"
-import { Column as PgColumn, Executor, Schema as PgSchema } from "effect-qb/postgres"
+import { Column, Query, Table, Unique } from "effect-qb"
+import { Column as PgColumn, Executor, Function as PgFunction, Schema as PgSchema } from "effect-qb/postgres"
 
 const Profile = Schema.Struct({ count: Schema.NumberFromString })
 
@@ -36,3 +36,16 @@ export const measurements = PgSchema.make("lab").table("measurements", {
 
 export const insertMeasurements = (rows: readonly Table.InsertOf<typeof measurements>[]) =>
   Executor.insertMany(measurements, rows)
+
+const metrics = PgSchema.make("metrics")
+export const readingIds = metrics.sequence("reading_ids", { start: 10 })
+export const positive = metrics.domain("positive", Column.int(), value => Query.gt(value, 0))
+export const readings = metrics.table("readings", {
+  id: PgColumn.int8().pipe(Column.default(PgFunction.nextVal(readingIds))),
+  amount: positive.column(),
+  profile: PgColumn.jsonb(Profile)
+})
+export const recent = metrics.view("recent", Query.select({
+  value: readings.amount,
+  detail: { profile: readings.profile }
+}).pipe(Query.from(readings), Query.where(Query.gt(readings.amount, 3))))

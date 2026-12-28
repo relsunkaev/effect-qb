@@ -51,7 +51,7 @@ const databaseTarballPath = async () => {
 }
 
 const run = async (
-  command: readonly string[],
+  command: string[],
   workdir: string,
   env: Record<string, string | undefined> = process.env
 ) => {
@@ -76,19 +76,47 @@ const consumerInstallEnv = (home: string) => ({
 })
 
 const verifyTypeExports = async (packageDir: string) => {
-  const { exports } = await Bun.file(join(packageDir, "package.json")).json() as {
+  const { name, exports } = await Bun.file(join(packageDir, "package.json")).json() as {
+    name: string
     exports: Record<string, string | { types?: string }>
   }
+  const publicModules: string[] = []
   for (const [subpath, entry] of Object.entries(exports)) {
     if (typeof entry === "string") continue
     if (!entry.types?.endsWith(".d.ts") || !await Bun.file(join(packageDir, entry.types)).exists()) {
-      throw new Error(`effect-qb export ${subpath} must resolve to a packed declaration file`)
+      throw new Error(`${name} export ${subpath} must resolve to a packed declaration file`)
     }
+    publicModules.push(subpath.replace(/^\./, name))
   }
+  return publicModules
+}
+
+// The standalone builder must typecheck without Node globals. The CLI also
+// references the PostgreSQL driver, which needs Node's stream and TLS types.
+const verifyDeclarations = async (consumerDir: string, includeDatabase = false) => {
+  const modules = await verifyTypeExports(join(consumerDir, "node_modules", "effect-qb"))
+  if (includeDatabase) modules.push(...await verifyTypeExports(join(consumerDir, "node_modules", "effect-db")))
+  await Bun.write(join(consumerDir, "public.ts"),
+    modules.map((name, index) => `export * as api${index} from "${name}"`).join("\n"))
+  await Bun.write(join(consumerDir, "tsconfig.public.json"), JSON.stringify({
+    compilerOptions: {
+      target: "ESNext",
+      module: "NodeNext",
+      strict: true,
+      exactOptionalPropertyTypes: true,
+      skipLibCheck: false,
+      noEmit: true,
+      types: includeDatabase ? ["node"] : []
+    },
+    files: ["public.ts"]
+  }))
+  await run([tsgo, "-p", "tsconfig.public.json"], consumerDir)
 }
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
-  for (const name of ["schema", "writes"]) {
+  const producers = ["schema", "writes", "statement", "query"]
+  const consumers = ["schema", "statement", "query"]
+  for (const name of producers) {
     await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
   }
   const compilerOptions = {
@@ -101,22 +129,26 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   }
   await Bun.write(join(consumerDir, "tsconfig.schema.json"), JSON.stringify({
     compilerOptions: { ...compilerOptions, composite: true, emitDeclarationOnly: true, outDir: "dist" },
-    files: ["schema.ts", "writes.ts"]
+    files: producers.map((name) => `${name}.ts`)
   }))
   await run([tsgo, "-p", "tsconfig.schema.json"], consumerDir)
 
-  for (const name of ["schema", "writes"]) {
+  for (const name of producers) {
     const declaration = await Bun.file(join(consumerDir, "dist", `${name}.d.ts`)).text()
-    if (/node_modules|effect-qb\/dist\/|effect-qb\/src\//.test(declaration)) {
+    if (/node_modules|effect-qb\/(?:dist|src)\/|\/internal\//.test(declaration)) {
       throw new Error(`Packed ${name} declaration references private package paths:\n${declaration}`)
     }
   }
 
-  const useSchema = await Bun.file(join(cwd, "scripts", "fixtures", "packed-schema-consumer.ts")).text()
-  await Bun.write(join(consumerDir, "use-schema.ts"), useSchema)
+  for (const name of consumers) {
+    await Bun.write(join(consumerDir, `use-${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}-consumer.ts`)))
+  }
+  for (const fixture of ["conformance/scenarios.ts", "types/conformance-types.ts"]) {
+    await Bun.write(join(consumerDir, fixture), Bun.file(join(cwd, "test", "public", fixture)))
+  }
   await Bun.write(join(consumerDir, "tsconfig.schema-consumer.json"), JSON.stringify({
     compilerOptions: { ...compilerOptions, noEmit: true },
-    files: ["use-schema.ts"]
+    files: [...consumers.map((name) => `use-${name}.ts`), "types/conformance-types.ts"]
   }))
   await run([tsgo, "-p", "tsconfig.schema-consumer.json"], consumerDir)
 }
@@ -152,6 +184,7 @@ overrides:
       "install", "--registry=https://registry.npmjs.org"
     ], consumerDir, consumerInstallEnv(installHome))
 
+    await verifyDeclarations(consumerDir)
     await verifyCompositeConsumer(consumerDir)
 
     for (const modules of ["node_modules", "node_modules/.pnpm/node_modules"]) {
@@ -205,7 +238,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
         noEmit: true,
         skipLibCheck: true
       },
-      include: ["index.ts", "node-sqlite.ts"]
+      include: ["index.ts", "node-sqlite.ts", "conformance/node.ts"]
     }, null, 2)}\n`)
 
     await Bun.write(join(consumerDir, "index.ts"), [
@@ -358,10 +391,13 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
     await Bun.write(join(consumerDir, "node-sqlite.ts"), await Bun.file(join(cwd, "scripts", "fixtures", "node-sqlite.ts")).text())
     console.log(`Checking packed consumers on Effect ${effectVersion}`)
     const installedQuerybuilder = join(consumerDir, "node_modules", "effect-qb")
-    await verifyTypeExports(installedQuerybuilder)
+    await verifyDeclarations(consumerDir, true)
     console.log(await verifyRuntimeBundles(installedQuerybuilder))
-    await run([tsgo, "-p", "tsconfig.json"], consumerDir)
     await verifyCompositeConsumer(consumerDir)
+    for (const fixture of ["live.ts", "node.ts"]) {
+      await Bun.write(join(consumerDir, "conformance", fixture), Bun.file(join(cwd, "test", "public", "conformance", fixture)))
+    }
+    await run([tsgo, "-p", "tsconfig.json"], consumerDir)
 
     const nodePath = Bun.which("node")
     if (nodePath === null) {
@@ -372,10 +408,20 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { loadPostgresConfig } from "effect-db"
+import * as Catalog from "effect-db/postgres/catalog"
 import { applyMigrationFiles, readMigrationFiles, writeMigrationFile } from "effect-db/postgres/migrate"
 import { applyPullPlan } from "effect-db/postgres/pull"
+import { Column, Table } from "effect-qb"
+import { fromDiscoveredValues } from "effect-qb/postgres/metadata"
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
+
+const table = Table.make("samples", { id: Column.int().pipe(Column.primaryKey) })
+const snapshot = Catalog.encode(Catalog.fromModel(fromDiscoveredValues([table])))
+const restored = Catalog.toModel(Catalog.decode(snapshot))
+if (restored.tables[0]?.name !== "samples" || restored.tables[0]?.columns[0]?.name !== "id") {
+  throw new Error("packed PostgreSQL catalog did not round-trip querybuilder metadata")
+}
 
 // Exercise the private WASM parser through the packed migration API under Node.
 const executed = []
@@ -414,15 +460,17 @@ await applyPullPlan({ updates: [{ filePath: pulledPath, before: "", after: "expo
 if (await readFile(pulledPath, "utf8") !== "export {}\\n") throw new Error("failed to apply pull plan under Node.js")
 `)
     await run([nodePath, "node-smoke.mjs"], consumerDir)
-    await build({
-      entryPoints: [join(consumerDir, "node-sqlite.ts")],
-      outfile: join(consumerDir, "node-sqlite.mjs"),
-      platform: "node",
-      format: "esm",
-      bundle: true,
-      packages: "external"
-    })
-    await run([nodePath, "node-sqlite.mjs"], consumerDir)
+    for (const fixture of ["node-sqlite", "conformance/node"]) {
+      await build({
+        entryPoints: [join(consumerDir, `${fixture}.ts`)],
+        outfile: join(consumerDir, `${fixture}.mjs`),
+        platform: "node",
+        format: "esm",
+        bundle: true,
+        packages: "external"
+      })
+      await run([nodePath, `${fixture}.mjs`], consumerDir)
+    }
     const runCli = async (args: readonly string[]) => {
       const cli = Bun.spawn([
         join(consumerDir, "node_modules", ".bin", "effectdb"),
