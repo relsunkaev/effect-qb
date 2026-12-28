@@ -4,10 +4,25 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
-- Re-export uncalled PostgreSQL, MySQL and SQLite helpers from composite TypeScript projects without leaking private package types into declaration files.
+## 0.28.0 - 2026-12-28
+
+### Query composition and diagnostics
+
 - Select fields with Effect’s `Struct` functions and use `Selection.optional` to distinguish a missing joined row from an object containing null values.
 - Match normalized failures across PostgreSQL, MySQL and SQLite with `effect-qb/errors`. Opt into `Executor.withNormalizedTransaction` on each dialect to include transaction setup and cleanup.
 - Inspect the encoded document and its limitations with `effect-qb/postgres/json-schema`. Use `deriveStrict` to require review when the generated constraint may differ from the decoder.
+
+### Write safeguards and TypeScript
+
+- When using `Executor.requireMutationFilter`, opt into an intentional full-table write with `Query.allowAllRows`. Each nested write needs its own approval.
+- Catch invalid conditional write targets, nullable primary keys and unsupported PostgreSQL row locks earlier. Existing schemas with nullable primary keys must make those columns non-nullable.
+- Re-export uncalled PostgreSQL, MySQL and SQLite helpers from composite TypeScript projects without leaking private package types into declaration files.
+- Keep precise error types with smaller PostgreSQL and MySQL error catalogs.
+
+### PostgreSQL migrations in `effect-db`
+
+- Order changes around generated columns and flag changes to inputs that still have dependent columns.
+- Preserve decimal scale in expressions and track dependencies on quoted enum types, including casts with a collation.
 
 ## 0.27.0 - 2026-12-28
 
