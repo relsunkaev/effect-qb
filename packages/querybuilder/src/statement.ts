@@ -39,7 +39,7 @@ export interface ExecutablePlan<
 > {}
 
 export type Resolved<P extends Plan.Any> = P extends Plan.Any ? ExecutablePlan<
-  Query.ResultRow<P>, Query.PlanDialectOf<P>, Query.PlanRequirements<P>, Query.StatementOfPlan<P>
+  Query.ResultRow<P>, Query.PlanDialectOf<P>, Query.NestedRequirements<P>, Query.StatementOfPlan<P>
 > : never
 
 interface Definition {

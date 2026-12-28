@@ -59,11 +59,21 @@ const familyOfDbType = (
   return dbType.family
 }
 
+// JSON.stringify silently rewrites non-finite numbers to null and omits
+// undefined properties. Validate both fixed literals and bound inputs.
+export const encodeJson = (value: unknown): string => {
+  if (!isJsonValue(value)) throw new TypeError("Expected a JSON value")
+  return JSON.stringify(value)
+}
+
 const findMapping = <Key extends MappingKey>(
   { driverValueMapping, dbType, valueMappings }: DriverValueContext,
   key: Key
 ): DriverValueMapping[Key] | undefined => {
-  const direct = driverValueMapping?.[key] ?? dbType?.driverValueMapping?.[key]
+  // Built-in JSON witnesses expose the default encoder. Only an explicit
+  // column or type mapping takes priority over a renderer override.
+  const typeMapping = dbType?.driverValueMapping?.[key]
+  const direct = driverValueMapping?.[key] ?? (typeMapping === encodeJson ? undefined : typeMapping)
   if (direct !== undefined || !dbType || !valueMappings) return direct
   const byKind = valueMappings[dbType.kind]?.[key]
   if (byKind !== undefined) return byKind
@@ -116,6 +126,16 @@ const validateDate = (value: unknown): void => {
   }
 }
 
+// A codec can reuse a scratch buffer and a driver can consume its arguments.
+// Copy mutable SQL values at both boundaries, leaving opaque codec objects intact.
+export const copyParameter = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(copyParameter)
+  // Buffer.slice() shares storage. The typed-array method copies and preserves Buffer.
+  if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value)
+  if (value instanceof Date) return new Date(value.getTime())
+  return value
+}
+
 const transport = (
   current: unknown,
   context: DriverValueContext,
@@ -124,11 +144,11 @@ const transport = (
 ): unknown => {
   const dbType = context.dbType
   if (custom !== undefined && dbType !== undefined) {
-    return custom(current, dbType)
+    const result = custom(current, dbType)
+    if (result === undefined) throw new TypeError("Parameter has no driver representation")
+    return copyParameter(result)
   }
-  if (isJsonDbType(dbType)) {
-    return JSON.stringify(current)
-  }
+  if (isJsonDbType(dbType)) return encodeJson(current)
   // SQLite stores booleans as integers; node:sqlite on Node 22 cannot bind them.
   if (context.dialect === "sqlite" && typeof current === "boolean") {
     return current ? 1 : 0
@@ -162,9 +182,6 @@ export const compileDriverEncoder = (context: DriverValueContext & {
     if (value === null && context.nullable) return { sql: null, json: "null" }
     validateDate(value)
     const encoded = encode(value)
-    if (jsonDb && !context.driverValueMapping?.toDriver && !isJsonValue(encoded)) {
-      throw new TypeError("Expected a JSON value")
-    }
     const sql = transport(encoded, context, custom, true)
     // SQLite binds booleans as integers, but a JSON boolean must stay boolean.
     const jsonScalar = context.dialect === "sqlite" && !custom && typeof encoded === "boolean" ? encoded : sql

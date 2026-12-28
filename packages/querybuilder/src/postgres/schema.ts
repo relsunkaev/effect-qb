@@ -21,26 +21,14 @@ type ValidatePostgresSchemaFields<Fields extends TableFieldMap> = {
   [K in keyof Fields]: Exclude<FieldDialect<Fields[K]>, "standard" | "postgres"> extends never ? Fields[K] : never
 }
 
-type ApplySchemaTableOptions<
-  Name extends string,
-  Fields extends TableFieldMap,
-  PrimaryKeyColumns extends keyof Fields & string,
-  SchemaName extends string,
-  Options extends BaseTable.DeclaredTableOptions
-> = BaseTable.ApplyDeclaredOptions<
-  BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName>,
-  Options
-> extends BaseTable.TableDefinition<
-  any,
-  any,
-  infer AppliedPrimaryKeyColumns extends keyof Fields & string,
-  "schema",
-  any,
-  infer AppliedConflictArbiters extends BaseTable.ConflictArbiter,
-  infer AppliedCheckDialects
->
-  ? BaseTable.TableDefinition<Name, Fields, AppliedPrimaryKeyColumns, "schema", SchemaName, AppliedConflictArbiters, AppliedCheckDialects>
-  : BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName>
+// Leave the fields parameter bare for contextual selector inference. When
+// it is an intersection, a second option can receive an untyped row.
+type CheckedName<Name extends string, Fields extends TableFieldMap> = BaseTable.NonEmptyStringInput<Name> &
+  (Fields extends BaseTable.NonEmptyFieldMap<Fields> & ValidatePostgresSchemaFields<Fields> ? unknown : never)
+
+type OptionSpec = BaseTable.DeclaredTableOptions[number]["option"]
+type SchemaTable<Name extends string, Fields extends TableFieldMap, SchemaName extends string> =
+  BaseTable.TableDefinition<Name, Fields, InlinePrimaryKeyKeys<Fields>, "schema", SchemaName>
 
 type ValidatePostgresSchemaTable<
   Table extends BaseTable.TableDefinition<any, any, any, any, any, any>
@@ -50,16 +38,28 @@ type ValidatePostgresSchemaTable<
 
 export type SchemaNamespace<SchemaName extends string> = Pipeable & {
   readonly schemaName: SchemaName
-  readonly table: <
-    Name extends string,
-    Fields extends TableFieldMap,
-    const Options extends BaseTable.DeclaredTableOptions,
-    PrimaryKeyColumns extends keyof Fields & string = InlinePrimaryKeyKeys<Fields>
-  >(
-    name: BaseTable.NonEmptyStringInput<Name>,
-    fields: Fields & BaseTable.NonEmptyFieldMap<Fields> & ValidatePostgresSchemaFields<Fields>,
-    ...options: Options & BaseTable.ValidateDeclaredOptions<BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName>, Options>
-  ) => ApplySchemaTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, Options>
+  // Contextualize selectors in the same way as table.pipe.
+  readonly table: {
+    <Name extends string, Fields extends TableFieldMap, const A extends OptionSpec, const B extends OptionSpec, const Options extends BaseTable.DeclaredTableOptions>(
+      name: CheckedName<Name, Fields>,
+      fields: Fields,
+      first: BaseTable.PipeOption<A, SchemaTable<Name, Fields, SchemaName>>,
+      second: BaseTable.PipeOption<B, SchemaTable<Name, Fields, SchemaName>>,
+      ...options: Options & BaseTable.ValidateDeclaredOptions<SchemaTable<Name, Fields, SchemaName>, Options>
+    ): BaseTable.ApplyDeclaredOptions<SchemaTable<Name, Fields, SchemaName>, [{ readonly option: A }, { readonly option: B }, ...Options]>
+    <Name extends string, Fields extends TableFieldMap, const Spec extends OptionSpec>(
+      name: CheckedName<Name, Fields>,
+      fields: Fields,
+      option: BaseTable.PipeOption<Spec, SchemaTable<Name, Fields, SchemaName>>
+    ): BaseTable.ApplyDeclaredOptions<SchemaTable<Name, Fields, SchemaName>, [{ readonly option: Spec }]>
+    <Name extends string, Fields extends TableFieldMap, const Options extends BaseTable.DeclaredTableOptions>(
+      name: BaseTable.NonEmptyStringInput<Name>,
+      fields: Fields & BaseTable.NonEmptyFieldMap<Fields> & ValidatePostgresSchemaFields<Fields>,
+      ...options: Options & BaseTable.ValidateDeclaredOptions<SchemaTable<Name, Fields, SchemaName>, Options>
+    ): BaseTable.ApplyDeclaredOptions<
+      BaseTable.TableDefinition<Name, Fields, InlinePrimaryKeyKeys<Fields>, "schema", SchemaName>, Options
+    >
+  }
   readonly domain: DomainFactory<SchemaName>
   readonly view: ReturnType<typeof viewForSchema>
   readonly enum: <

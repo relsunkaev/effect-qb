@@ -6,6 +6,33 @@ import { Column, Function, Query, Statement, Table } from "#standard"
 import * as Pg from "#postgres"
 import { runPostgres } from "./helpers.ts"
 
+test("PostgreSQL MERGE leaves both matched and missing rows alone for false or null actions", async () => {
+  const current = Table.make("existing_rows", { id: Column.int() })
+  const incoming = Table.make("incoming_rows", { id: Column.int() })
+  await runPostgres(Pg.Executor.withTransaction(Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql.unsafe("create temporary table existing_rows (id int) on commit drop")
+    yield* sql.unsafe("create temporary table incoming_rows (id int) on commit drop")
+    yield* sql.unsafe("insert into existing_rows values (1)")
+    yield* sql.unsafe("insert into incoming_rows values (1), (2)")
+    const db = Pg.Executor.make()
+    const count = Query.count(incoming.id)
+    const grouped = Query.select({ id: incoming.id, above: Query.gt(count, incoming.id) }).pipe(
+      Query.from(incoming), Query.orderBy(incoming.id), Query.having(Query.gt(incoming.id, 0)),
+      Query.groupBy(incoming.id)
+    )
+    expect(yield* db.prepare(grouped).execute).toEqual([{ id: 1, above: false }, { id: 2, above: false }])
+    for (const predicate of [false, null]) {
+      const merge = Query.merge(current, incoming, Query.eq(current.id, incoming.id), {
+        whenMatched: { predicate, delete: true },
+        whenNotMatched: { predicate, values: { id: incoming.id } }
+      })
+      yield* db.prepare(merge).execute
+      expect(yield* sql.unsafe("select id from existing_rows")).toEqual([{ id: 1 }])
+    }
+  })))
+})
+
 test("PostgreSQL resolves array indexes as integers and preserves CHAR and BIT input lengths", async () => {
   const request = Statement.make({
     items: Pg.Column.jsonb(Schema.Array(Schema.String)),

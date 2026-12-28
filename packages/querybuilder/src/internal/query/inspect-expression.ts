@@ -1,8 +1,10 @@
 import { hasSubtype, isArray, isComposite, isDomain } from "../datatypes/guards.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
+import { flattenSelection } from "../projections.js"
 import * as Table from "../table.js"
 import * as Ast from "./ast.js"
+import type { Plan } from "./plan.js"
 import type { QueryCapability, SqlFeature } from "./requirements.js"
 import { expressionNode, expressionWalker, type QueryScope, type QueryVisitor } from "./visitor.js"
 
@@ -14,12 +16,29 @@ export const statementCapability = {
   rollbackTo: "transaction", releaseSavepoint: "transaction"
 } as const satisfies Record<Ast.QueryStatement, QueryCapability>
 
+// PostgreSQL propagates row locks through FROM subqueries and lateral sources,
+// but not into a WITH definition or a subquery evaluated as an expression.
+const restrictsRowLock = (ast: QueryScope["ast"]): boolean => {
+  if (ast.kind === "set" || ast.distinct || ast.distinctOn?.length || ast.groupBy.length ||
+    ast.having.length || ast.joins.some(({ kind }) => kind === "left" || kind === "right" || kind === "full") ||
+    ast.orderBy.some(({ value }) => value[Expression.TypeId].kind !== "scalar") ||
+    flattenSelection(ast.select).some(({ expression }) => expression[Expression.TypeId].kind !== "scalar")) return true
+  const restricted = ({ source }: Ast.FromClause | Ast.JoinClause): boolean =>
+    typeof source === "object" && source !== null && "kind" in source &&
+    (source.kind === "derived" || source.kind === "lateral") && "plan" in source &&
+    restrictsRowLock((source.plan as Plan.Any)[Ast.TypeId])
+  return (ast.from !== undefined && restricted(ast.from)) || ast.joins.some(restricted)
+}
+
 const collectRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature>): void => {
   if (ast.distinctOn?.length) features.add("distinctOn")
   if (ast.lock) features.add(ast.kind === "select" ? "rowLocking" : "mysqlMutationModifier")
+  if (ast.kind === "select" && ast.lock && restrictsRowLock(ast)) features.add("extendedRowLocking")
+  if (ast.setBase && (ast.setBase as Plan.Any)[Ast.TypeId].lock) features.add("extendedRowLocking")
   if (ast.joins.some((join) => join.kind === "full")) features.add("fullJoin")
   if (ast.joins.some((join) => join.kind === "right")) features.add("rightJoin")
   for (const operation of ast.setOperations ?? []) {
+    if ((operation.query as Plan.Any)[Ast.TypeId].lock) features.add("extendedRowLocking")
     if (operation.kind !== "union") features.add(operation.all ? "setAll" : "setIntersection")
   }
   if (ast.kind === "merge") features.add("merge")

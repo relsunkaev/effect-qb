@@ -296,7 +296,7 @@ const makeColumnModel = (row: ColumnRow): ColumnModel => ({
   name: row.column_name,
   ddlType: row.type_kind === "d" ? qualify(row.type_schema, row.db_type_kind) : canonicalizePostgresTypeName(row.ddl_type),
   dbTypeKind: row.type_kind === "d" || row.type_kind === "e" ? row.db_type_kind : row.ddl_type.trim().endsWith("[]")
-    ? inferPostgresTypeKind(row.ddl_type.trim().replace(/\s+/g, " ").toLowerCase())
+    ? inferPostgresTypeKind(row.ddl_type)
     : inferPostgresTypeKind(row.db_type_kind),
   typeKind: row.type_kind,
   typeSchema: row.type_schema,

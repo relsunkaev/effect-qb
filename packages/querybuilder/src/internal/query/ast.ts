@@ -278,6 +278,8 @@ export interface Ast<
   readonly into?: FromClause
   readonly target?: FromClause
   readonly targets?: readonly FromClause[]
+  /** Explicit full-table intent for this statement only. Never changes rendered SQL. */
+  readonly allowAllRows?: true
   readonly using?: FromClause
   readonly values?: readonly AssignmentClause[]
   readonly insertSource?: InsertSourceClause

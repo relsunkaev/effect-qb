@@ -23,6 +23,8 @@ export interface ColumnNode<
 export interface LiteralNode<Value = unknown> {
   readonly kind: "literal"
   readonly value: Value
+  /** Construction can inspect a write even when its literal cannot be encoded. */
+  readonly encodingFailure?: { readonly cause: unknown }
 }
 
 /** A bind slot with a value supplied at execution time. */

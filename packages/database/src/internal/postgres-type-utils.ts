@@ -93,6 +93,21 @@ export const canonicalizePostgresTypeName = (value: string): string => {
   if (trimmed.endsWith("[]")) {
     return `${canonicalizePostgresTypeName(trimmed.slice(0, -2))}[]`
   }
+  // Resolve names before normalizing built-ins. A leading underscore on a
+  // schema is unrelated to the catalog's naming convention for array types.
+  const rawBase = trimmed.replace(/\s*\([^()]+\)$/, "")
+  const suffix = trimmed.slice(rawBase.length).trimStart()
+  const qualified = parseQualifiedTypeName(rawBase)
+  if (qualified) return `${qualified.schemaName}.${qualified.name}${suffix}`
+  // Quoted names are case and whitespace sensitive. PostgreSQL also resolves
+  // "integer" as an identifier, whereas unquoted INTEGER aliases int4.
+  const identifier = parseIdentifierPart(rawBase, 0)
+  if (identifier?.quoted && identifier.next === rawBase.length) {
+    const name = canonicalBaseType(identifier.value) !== identifier.value
+      ? rawBase
+      : renderCanonicalIdentifier(identifier.value, true)
+    return name + suffix
+  }
   const normalized = normalize(trimmed)
   const arrayPrefix = /^_+/.exec(normalized)
   if (arrayPrefix !== null) {
@@ -100,21 +115,20 @@ export const canonicalizePostgresTypeName = (value: string): string => {
     const base = stripOuterQuotes(normalized.slice(depth))
     return `${canonicalBaseType(base)}${"[]".repeat(depth)}`
   }
-  const rawBase = trimmed.replace(/\(.+\)$/, "")
-  const qualifiedTypeName = parseQualifiedTypeName(rawBase)
-  if (qualifiedTypeName !== undefined) {
-    return `${qualifiedTypeName.schemaName}.${qualifiedTypeName.name}${trimmed.slice(rawBase.length)}`
-  }
-  const base = normalized.replace(/\(.+\)$/, "")
+  const base = normalize(rawBase)
   const unquotedBase = stripOuterQuotes(base)
   if (unquotedBase === "character" || unquotedBase === "bpchar") {
-    const suffix = normalized === base && base === unquotedBase
-      ? "(1)"
-      : normalized.slice(base.length)
-    return `${canonicalBaseType(unquotedBase)}${suffix}`
+    return `${canonicalBaseType(unquotedBase)}${suffix || "(1)"}`
   }
-  return `${canonicalBaseType(unquotedBase)}${normalized.slice(base.length)}`
+  return `${canonicalBaseType(unquotedBase)}${suffix}`
 }
+
+/** PostgreSQL reports an explicit zero scale even when the source omits it. */
+export const comparableTypeName = (value: string): string =>
+  canonicalizePostgresTypeName(value).replace(
+    /^numeric\(\s*(\d+)\s*(?:,\s*(-?\d+)\s*)?\)(?=(?:\[\])*$)/,
+    (_, precision, scale) => `numeric(${precision},${scale ?? "0"})`
+  )
 
 export const inferPostgresTypeKind = (ddlType: string): string => {
   const trimmed = ddlType.trim()
@@ -123,7 +137,7 @@ export const inferPostgresTypeKind = (ddlType: string): string => {
   }
   const normalized = normalize(trimmed)
   const arrayPrefix = /^_+/.exec(normalized)
-  if (arrayPrefix !== null) {
+  if (arrayPrefix !== null && !normalized.includes(".")) {
     const depth = arrayPrefix[0].length
     const base = stripOuterQuotes(normalized.slice(depth))
     return `${canonicalBaseType(base)}${"[]".repeat(depth)}`

@@ -1,4 +1,3 @@
-import * as StdRoot from "effect-qb"
 import * as Std from "effect-qb"
 import * as Mysql from "effect-qb/mysql";
 import * as Postgres from "effect-qb/postgres";
@@ -78,7 +77,7 @@ Q.merge(users, incomingUsers, Q.eq(users.id, incomingUsers.id), {
 const badMergeMysqlPredicate = Q.merge(
   users,
   incomingUsers,
-  StdRoot.Query.literal(true),
+  Q.eq(Mysql.Function.upper("x"), "X"),
   {
     whenMatched: {
       delete: true,
@@ -99,7 +98,7 @@ const badMergeMatchedPredicate = Q.merge(
   {
     whenMatched: {
       delete: true,
-      predicate: StdRoot.Query.literal(true),
+      predicate: Q.eq(Mysql.Function.upper("x"), "X"),
     },
   },
 );
@@ -113,7 +112,7 @@ void badMergeMatchedPredicateRendered;
 const badMergeMatchedUpdate = Q.merge(users, incomingUsers, Q.eq(users.id, incomingUsers.id), {
   whenMatched: {
     update: {
-      email: StdRoot.Query.literal("alice@example.com"),
+      email: Mysql.Function.lower("ALICE@EXAMPLE.COM"),
     },
   },
 });
@@ -130,7 +129,7 @@ const badMergeNotMatchedPredicate = Q.merge(
   Q.eq(users.id, incomingUsers.id),
   {
     whenNotMatched: {
-      predicate: StdRoot.Query.literal(true),
+      predicate: Q.eq(Mysql.Function.upper("x"), "X"),
       values: {
         id: incomingUsers.id,
         email: incomingUsers.email,
@@ -149,7 +148,7 @@ const badMergeNotMatchedValues = Q.merge(users, incomingUsers, Q.eq(users.id, in
   whenNotMatched: {
     values: {
       id: incomingUsers.id,
-      email: StdRoot.Query.literal("alice@example.com"),
+      email: Mysql.Function.lower("ALICE@EXAMPLE.COM"),
     },
   },
 });

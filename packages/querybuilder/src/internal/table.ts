@@ -206,7 +206,7 @@ type OptionInputConstraint<
   Table extends TableDefinition<any, any, any, "schema", any, any>,
   Spec extends TableOptionSpec
 > = Spec extends { readonly kind: "primaryKey"; readonly columns: infer Columns extends readonly string[] }
-  ? HasBroadColumns<Columns> extends true ? unknown : ValidatePrimaryKeyColumns<Table[typeof TypeId]["fields"], Columns> extends never ? never : unknown
+  ? ValidatePrimaryKeyColumns<Table[typeof TypeId]["fields"], Columns> extends never ? never : unknown
   : Spec extends { readonly kind: "index" }
     ? Spec extends { readonly columns: infer Columns extends readonly string[] }
       ? HasBroadColumns<Columns> extends true ? unknown : ValidateIndexOptionColumns<Table[typeof TypeId]["fields"], Spec> extends never ? never : unknown
@@ -289,13 +289,12 @@ type SchemaTable<
   CheckDialects extends string
 > = TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters, CheckDialects>
 
-/** Every option's validation argument in turn: empty when all of them fit the table. */
-type OptionsValidationArgs<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
-  Specs extends readonly TableOptionSpec[]
-> = Specs extends readonly [infer Head extends TableOptionSpec, ...infer Tail extends readonly TableOptionSpec[]]
-  ? [...OptionValidationArgs<Table, Head>, ...OptionsValidationArgs<Table, Tail>]
-  : []
+// A unary signature supplies the table context before TypeScript infers the
+// selector. Validate the inferred option on its metadata so inference cannot
+// fall back to a generic Effect pipe overload with an unchecked argument.
+export type PipeOption<Spec extends TableOptionSpec, Table extends SchemaTableDefinition> = {
+  readonly option: Spec & OptionInputConstraint<Table, Spec>
+} & ((table: Table) => unknown)
 
 /**
  * `pipe` on a schema table. Effect's generic `Pipeable.pipe` cannot type a
@@ -315,76 +314,67 @@ type TableOptionPipe<
 > = Kind extends "schema"
   ? {
       pipe<Spec extends TableOptionSpec>(
-        option: TableOption<Spec, TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionValidationArgs<TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters, CheckDialects>, Spec>
+        option: PipeOption<Spec, TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOption<TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters, CheckDialects>, Spec>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec>(
-        o1: TableOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o2: TableOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionsValidationArgs<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, [S1, S2]>
+        o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects, [S1, S2]>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec>(
-        o1: TableOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o2: TableOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o3: TableOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionsValidationArgs<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, [S1, S2, S3]>
+        o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o3: PipeOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects, [S1, S2, S3]>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec>(
-        o1: TableOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o2: TableOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o3: TableOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o4: TableOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionsValidationArgs<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, [S1, S2, S3, S4]>
+        o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o3: PipeOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o4: PipeOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects, [S1, S2, S3, S4]>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec>(
-        o1: TableOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o2: TableOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o3: TableOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o4: TableOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o5: TableOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionsValidationArgs<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, [S1, S2, S3, S4, S5]>
+        o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o3: PipeOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o4: PipeOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o5: PipeOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects, [S1, S2, S3, S4, S5]>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec, S6 extends TableOptionSpec>(
-        o1: TableOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o2: TableOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o3: TableOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o4: TableOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o5: TableOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o6: TableOption<S6, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionsValidationArgs<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, [S1, S2, S3, S4, S5, S6]>
+        o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o3: PipeOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o4: PipeOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o5: PipeOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o6: PipeOption<S6, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects, [S1, S2, S3, S4, S5, S6]>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec, S6 extends TableOptionSpec, S7 extends TableOptionSpec>(
-        o1: TableOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o2: TableOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o3: TableOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o4: TableOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o5: TableOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o6: TableOption<S6, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o7: TableOption<S7, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionsValidationArgs<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, [S1, S2, S3, S4, S5, S6, S7]>
+        o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o3: PipeOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o4: PipeOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o5: PipeOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o6: PipeOption<S6, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o7: PipeOption<S7, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects, [S1, S2, S3, S4, S5, S6, S7]>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec, S6 extends TableOptionSpec, S7 extends TableOptionSpec, S8 extends TableOptionSpec>(
-        o1: TableOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o2: TableOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o3: TableOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o4: TableOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o5: TableOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o6: TableOption<S6, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o7: TableOption<S7, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o8: TableOption<S8, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionsValidationArgs<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, [S1, S2, S3, S4, S5, S6, S7, S8]>
+        o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o3: PipeOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o4: PipeOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o5: PipeOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o6: PipeOption<S6, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o7: PipeOption<S7, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o8: PipeOption<S8, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects, [S1, S2, S3, S4, S5, S6, S7, S8]>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec, S6 extends TableOptionSpec, S7 extends TableOptionSpec, S8 extends TableOptionSpec, S9 extends TableOptionSpec>(
-        o1: TableOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o2: TableOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o3: TableOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o4: TableOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o5: TableOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o6: TableOption<S6, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o7: TableOption<S7, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o8: TableOption<S8, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        o9: TableOption<S9, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
-        ...validation: OptionsValidationArgs<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, [S1, S2, S3, S4, S5, S6, S7, S8, S9]>
+        o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o3: PipeOption<S3, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o4: PipeOption<S4, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o5: PipeOption<S5, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o6: PipeOption<S6, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o7: PipeOption<S7, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o8: PipeOption<S8, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
+        o9: PipeOption<S9, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
       ): ApplyTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects, [S1, S2, S3, S4, S5, S6, S7, S8, S9]>
     }
   : {}
@@ -519,7 +509,7 @@ export type TableDefinition<
   SchemaName extends string | undefined = DefaultSchemaName,
   ConflictArbiters extends ConflictArbiter = InlineConflictArbiters<Fields>,
   CheckDialects extends string = string
-> = Pipeable & TableOptionPipe<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects> & {
+> = TableOptionPipe<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects> & Pipeable & {
   readonly name: Name
   readonly columns: BoundColumns<Name, Fields>
   readonly schemas: TableSchemas<Name, Fields, PrimaryKeyColumns> & AnyTableSchemas
@@ -649,12 +639,12 @@ type CheckSpec<Name extends string, Predicate extends CheckExpression> = {
   readonly predicate: Predicate
 }
 
-type SingleCheckSource<Source extends string, All = Source> =
+type SingleTableName<Source extends string, All = Source> =
   Source extends unknown ? [All] extends [Source] ? Source : never : never
 
 type CheckTarget<Spec> = Spec extends { readonly kind: "check"; readonly predicate: infer Predicate extends AnyExpression }
   ? [Expression.DependenciesOf<Predicate>] extends [never] ? unknown
-    : { readonly name: SingleCheckSource<Expression.DependenciesOf<Predicate>> }
+    : { readonly name: SingleTableName<Expression.DependenciesOf<Predicate>> }
   : unknown
 
 /** Public table-option builder type used by `Table.index`, `Table.primaryKey`, and friends. */
@@ -667,10 +657,9 @@ export type TableOption<
   readonly [ResolveOptionSymbol]?: (table: TableDefinition<any, any, any, "schema", any>) => Spec
 } & (Spec extends { readonly kind: "primaryKey" }
   ? {
-  <Table extends TableContext & CheckTarget<Spec>>(
-    table: Table,
-    ...validation: OptionValidationArgs<Table, Spec>
-  ): ApplyOption<Table, Spec>
+    <Table extends TableContext>(
+      table: OptionInputTable<Table, Spec>
+    ): ApplyOption<Table, Spec>
   }
   : {
     <Table extends TableContext & CheckTarget<Spec>>(
@@ -753,7 +742,7 @@ const buildArtifacts = <
 ): BuildArtifacts<Name, Fields, keyof Fields & string> => {
   const normalizedOptions = [...collectInlineOptions(fields), ...declaredOptions]
   validateFieldDialects(name, fields)
-  validateOptions(name, fields, declaredOptions)
+  validateOptions(name, fields, normalizedOptions)
   const primaryKey = resolvePrimaryKeyColumns(fields, declaredOptions) as readonly (keyof Fields & string)[]
   const conflictArbiters = conflictArbitersFromOptions(normalizedOptions)
   const columns = Object.fromEntries(
@@ -1109,7 +1098,7 @@ const makeResolvedOption = <
   )) as unknown as TableOption<Spec, TableContext>
 }
 
-export const option = <Spec extends TableOptionSpec>(spec: Spec): TableOption<Spec> =>
+export const option = <const Spec extends TableOptionSpec>(spec: Spec): TableOption<Spec> =>
   makeOption(spec)
 
 export const optionFromTable = <
@@ -1434,10 +1423,29 @@ type SelectionSpec<Kind extends "primaryKey" | "unique" | "index", Selection ext
   readonly columns: SelectedColumns<Selection>
 }
 
+// A captured column still belongs to its original table. Only a selector
+// whose table is unknown until application can be reused across tables.
+type SelectionOwner<Selection extends AnyColumnSelection> =
+  Selection extends readonly AnyBoundColumn[] ? Selection[number][typeof BoundColumnTypeId]["tableName"]
+    : Selection extends AnyBoundColumn ? Selection[typeof BoundColumnTypeId]["tableName"] : never
+
+type SelectionTable<Selection extends AnyColumnSelection> =
+  string extends SelectionOwner<Selection> ? SchemaTableDefinition
+    : TableDefinition<SingleTableName<SelectionOwner<Selection>>, any, any, "schema", any, any>
+
 type SelectionInput = AnyColumnSelection | ((table: SchemaTableDefinition) => AnyColumnSelection)
 
-const resolveSelection = (table: SchemaTableDefinition, selection: SelectionInput): AnyColumnSelection =>
-  typeof selection === "function" ? selection(table) : selection
+const resolveSelection = (table: SchemaTableDefinition, selection: SelectionInput): AnyColumnSelection => {
+  const selected = typeof selection === "function" ? selection(table) : selection
+  const owner = table[TypeId]
+  for (const column of selectionArray(selected)) {
+    const bound = column[BoundColumnTypeId]
+    if (bound.tableName !== owner.name || bound.baseTableName !== owner.baseName || bound.schemaName !== owner.schemaName) {
+      throw new Error(`Column '${bound.tableName}.${bound.columnName}' does not belong to table '${owner.name}'`)
+    }
+  }
+  return selected
+}
 
 const selectionOption = (
   kind: "primaryKey" | "unique" | "index",
@@ -1450,25 +1458,35 @@ const selectionOption = (
   columns: selectedColumnList(resolveSelection(table, columns))
 }))
 
-/** Declares a table-level primary key. */
+type KeyColumn<Table extends SchemaTableDefinition> =
+  Extract<TableColumn<Table>, { readonly metadata: { readonly nullable: false } }>
+
+type KeySelection<Table extends SchemaTableDefinition> =
+  KeyColumn<Table> | readonly [KeyColumn<Table>, ...KeyColumn<Table>[]]
+
+/**
+ * Declares a table-level primary key. A table pipe infers the selector's input.
+ * For a separately stored selector on a table with nullable fields, annotate
+ * the selector's parameter or use the table-first form.
+ */
 export function primaryKey<
   Table extends SchemaTableDefinition,
-  Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
+  const Selection extends KeySelection<Table> = KeySelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<SelectionSpec<"primaryKey", Selection>, Table>
+): TableOption<SelectionSpec<"primaryKey", Selection>, Table> &
+  ((table: Table) => ApplyOption<Table, SelectionSpec<"primaryKey", Selection>>)
 export function primaryKey<
-  Selection extends AnyColumnSelection
+  const Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
-): TableOption<SelectionSpec<"primaryKey", Selection>>
+): TableOption<SelectionSpec<"primaryKey", Selection>, SelectionTable<Selection>>
 export function primaryKey<
   Table extends SchemaTableDefinition,
-  const Selection extends TableColumnSelection<NoInfer<Table>>
+  const Selection extends KeySelection<NoInfer<Table>>
 >(
   table: Table,
-  columns: Selection | ((table: NoInfer<Table>) => Selection),
-  ...validation: OptionValidationArgs<NoInfer<Table>, SelectionSpec<"primaryKey", Selection>>
+  columns: Selection | ((table: NoInfer<Table>) => Selection)
 ): ApplyOption<Table, SelectionSpec<"primaryKey", Selection>>
 export function primaryKey(
   tableOrColumns: SchemaTableDefinition | ((table: SchemaTableDefinition) => AnyColumnSelection),
@@ -1491,7 +1509,7 @@ export function unique<
   Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
-): TableOption<SelectionSpec<"unique", Selection>>
+): TableOption<SelectionSpec<"unique", Selection>, SelectionTable<Selection>>
 export function unique<
   Table extends SchemaTableDefinition,
   const Selection extends TableColumnSelection<NoInfer<Table>>
@@ -1521,7 +1539,7 @@ export function index<
   Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
-): TableOption<SelectionSpec<"index", Selection>>
+): TableOption<SelectionSpec<"index", Selection>, SelectionTable<Selection>>
 export function index<
   Table extends SchemaTableDefinition,
   const Selection extends TableColumnSelection<NoInfer<Table>>
@@ -1566,7 +1584,7 @@ export function foreignKey<
 >(
   columns: (table: LooseTableSelection) => LocalSelection,
   target: () => TargetSelection
-): TableOption<ForeignKeySelectionSpec<LocalSelection, TargetSelection>>
+): TableOption<ForeignKeySelectionSpec<LocalSelection, TargetSelection>, SelectionTable<LocalSelection>>
 export function foreignKey<
   Table extends SchemaTableDefinition,
   const LocalSelection extends TableColumnSelection<NoInfer<Table>>,

@@ -31,6 +31,18 @@ const renderPostgres = (plan: unknown) => Postgres.Renderer.make().render(unsafe
 const renderMysql = (plan: unknown) => Mysql.Renderer.make().render(unsafeAny(plan))
 
 describe("select sources behavior", () => {
+  test("a partially bound selection requires a join instead of a second FROM", () => {
+    const partial = StdRoot.Query.select({ email: pgUsers.email, title: pgPosts.title }).pipe(StdRoot.Query.from(pgUsers))
+    expect(() => partial.pipe(unsafeAny(StdRoot.Query.from(pgPosts)))).toThrow("one FROM")
+    const joined = StdRoot.Query.select({ title: pgPosts.title }).pipe(
+      StdRoot.Query.from(pgUsers),
+      StdRoot.Query.leftJoin(pgPosts, StdRoot.Query.eq(pgPosts.userId, pgUsers.id))
+    )
+    expect(renderPostgres(joined).sql).toBe(
+      'select "posts"."title" as "title" from "users" left join "posts" on ("posts"."userId" = "users"."id")'
+    )
+  })
+
   test("values and unnest cannot reference tables missing from their SQL scope", () => {
     const row = unsafeAny({ id: pgUsers.id })
     const columns = unsafeAny({ id: [pgUsers.id] })

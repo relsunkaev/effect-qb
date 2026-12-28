@@ -32,8 +32,10 @@ independently of the code they measure.
 2. Run `bun test --coverage` and `bun run test:types` for behavior, public
    inference and production code under Node.
 3. Run `GOMAXPROCS=2 bun run test:budgets`. Keep the five historical workloads
-   intact and measure composition and nesting separately. Record five-sample
-   medians for compiler check time, types, instantiations and memory.
+   intact. Measure composition, nesting, MySQL errors, wide schemas, deep JSON,
+   bulk inserts, complex mutations, nested CTEs, public imports and declaration
+   generation separately. Record five-sample medians for compiler check time,
+   types, instantiations and memory, plus declaration emit time and size.
    Enforce limits on check time, compiler work, memory, declarations for both packages,
    browser imports and Node entry points. Check render latency and decoded
    rows per CPU second against a same-process codec in both schema modes.

@@ -144,7 +144,7 @@ import type {
   DistinctOnUnsupportedError,
   GenerateSeriesOutputShape,
   GenerateSeriesUnsupportedError,KnownMutationDialectFromValues,
-  MergeRequiredFromPredicate,
+  InlineMutationValues, MergeResult,
   MergeWhenMatchedDelete,
   MutationRequiredFromValues,
   NestedMutationRequiredFromValues,
@@ -2882,7 +2882,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
   export interface InsertApi {
     <Target extends MutationTargetLike>(
       target: Target & TableDialectConstraint<Target, Dialect>
-    ): CoreQuery.QueryPlan<
+    ): Target extends unknown ? CoreQuery.QueryPlan<
       {},
       never,
       CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
@@ -2896,25 +2896,25 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       Target,
       "missing",
       EmptyFacts
-    >
+    > : never
     <Target extends MutationTargetLike, Values extends Record<string, unknown>>(
       target: Target & TableDialectConstraint<Target, Dialect>,
-      values: CoreQuery.MutationValuesInput<"insert", Target, Values> & MutationValuesDialectConstraint<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    ): CoreQuery.QueryPlan<
+      values: InlineMutationValues<"insert", Target, Values> & MutationValuesDialectConstraint<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+    ): Target extends unknown ? CoreQuery.QueryPlan<
       {},
-      Exclude<MutationRequiredFromValues<Values>, CoreQuery.SourceNameOf<Target>>,
+      MutationRequiredFromValues<Values>,
       CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
       CoreQuery.TableDialectOf<Target> | KnownMutationDialectFromValues<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
       never,
       CoreQuery.SourceNameOf<Target>,
-      Exclude<MutationRequiredFromValues<Values>, CoreQuery.SourceNameOf<Target>>,
+      MutationRequiredFromValues<Values>,
       TrueFormula,
       "write" | CoreQuery.MutationRequirements<Values>,
       "insert",
       Target,
       "ready",
       EmptyFacts
-    >
+    > : never
   }
 
   type OnConflictApi = <
@@ -2931,27 +2931,27 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       plan: PlanValue & RequireInsertStatement<PlanValue> &
         ConflictTargetPlanConstraint<CoreQuery.MutationTargetOfPlan<PlanValue>, ConflictTarget> &
         ConflictUpdateConstraint<CoreQuery.MutationTargetOfPlan<PlanValue>, Options>
-    ) => CoreQuery.QueryPlan<
+    ) => PlanValue extends unknown ? CoreQuery.QueryPlan<
       CoreQuery.SelectionOfPlan<PlanValue>,
-      Exclude<CoreQuery.RequiredOfPlan<PlanValue> | ConflictRequired<UpdateValues, Options, ConflictTarget>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
+      CoreQuery.RequiredOfPlan<PlanValue> | Exclude<ConflictRequired<Options, ConflictTarget>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
       CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue> | ConflictDialect<UpdateValues, Options, ConflictTarget, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
+      CoreQuery.PlanDialectOf<PlanValue> | ConflictDialect<Options, ConflictTarget>,
       CoreQuery.GroupedOfPlan<PlanValue>,
       CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | ConflictRequired<UpdateValues, Options, ConflictTarget>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
+      CoreQuery.OutstandingOfPlan<PlanValue> | Exclude<ConflictRequired<Options, ConflictTarget>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
       CoreQuery.AssumptionsOfPlan<PlanValue>,
       CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ConflictRequirements<ConflictTarget, Options>,
       CoreQuery.StatementOfPlan<PlanValue>,
       CoreQuery.MutationTargetOfPlan<PlanValue>,
       CoreQuery.InsertSourceStateOfPlan<PlanValue>,
       CoreQuery.FactsOfPlan<PlanValue>
-    >
+    > : never
 
   interface UpdateApi {
     <Targets extends MutationTargetTuple, Values extends CoreQuery.UpdateInputOfTarget<Targets>>(
       target: Dialect extends "mysql" ? Targets & MutationTargetTupleDialectConstraint<Targets, Dialect> & MutationTargetTupleUniqueNamesConstraint<Targets> : never,
       values: Values & MultiUpdateConstraint<Targets, Values> & NestedUpdateValuesNonEmptyConstraint<Values> & MutationValuesDialectConstraint<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    ): CoreQuery.QueryPlan<
+    ): Targets extends unknown ? CoreQuery.QueryPlan<
       {},
       Exclude<NestedMutationRequiredFromValues<Values>, CoreQuery.MutationTargetNamesOf<Targets>>,
       CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Targets>>,
@@ -2965,11 +2965,11 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       any,
       "ready",
       EmptyFacts
-    >
+    > : never
     <Target extends MutationTargetLike, Values extends Record<string, unknown>>(
       target: Target & TableDialectConstraint<Target, Dialect>,
-      values: CoreQuery.MutationValuesInput<"update", Target, Values> & UpdateValuesNonEmptyConstraint<Values> & MutationValuesDialectConstraint<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    ): CoreQuery.QueryPlan<
+      values: InlineMutationValues<"update", Target, Values> & UpdateValuesNonEmptyConstraint<Values> & MutationValuesDialectConstraint<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+    ): Target extends unknown ? CoreQuery.QueryPlan<
       {},
       Exclude<MutationRequiredFromValues<Values>, CoreQuery.SourceNameOf<Target>>,
       CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
@@ -2983,7 +2983,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       any,
       "ready",
       EmptyFacts
-    >
+    > : never
   }
 
   type UpsertApi = <
@@ -2996,28 +2996,28 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     values: Values & ActionConstraint<"insert", Target, Values> & MutationValuesDialectConstraint<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     conflictColumns: ValidateConflictColumnInput<Target, Columns, false>,
     updateValues?: UpdateValues & ActionConstraint<"update", Target, UpdateValues> & UpdateValuesNonEmptyConstraint<Exclude<UpdateValues, undefined>> & MutationValuesDialectConstraint<Exclude<UpdateValues, undefined>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-  ) => CoreQuery.QueryPlan<
+  ) => Target extends unknown ? CoreQuery.QueryPlan<
     {},
-    Exclude<MutationRequiredFromValues<Values> | MutationRequiredFromValues<Exclude<UpdateValues, undefined>>, CoreQuery.SourceNameOf<Target>>,
+    MutationRequiredFromValues<Values> | Exclude<MutationRequiredFromValues<UpdateValues>, CoreQuery.SourceNameOf<Target>>,
     CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
     | CoreQuery.TableDialectOf<Target>
     | KnownMutationDialectFromValues<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
     | KnownMutationDialectFromValues<Exclude<UpdateValues, undefined>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     never,
     CoreQuery.SourceNameOf<Target>,
-    Exclude<MutationRequiredFromValues<Values> | MutationRequiredFromValues<Exclude<UpdateValues, undefined>>, CoreQuery.SourceNameOf<Target>>,
+    MutationRequiredFromValues<Values> | Exclude<MutationRequiredFromValues<UpdateValues>, CoreQuery.SourceNameOf<Target>>,
     TrueFormula,
     "write" | "insertConflict" | CoreQuery.MutationRequirements<Values | UpdateValues>,
     "insert",
     Target,
     "ready",
     EmptyFacts
-  >
+  > : never
 
   interface DeleteApi {
     <Target extends MutationTargetLike>(
       target: Target & TableDialectConstraint<Target, Dialect>
-    ): CoreQuery.QueryPlan<
+    ): Target extends unknown ? CoreQuery.QueryPlan<
       {},
       never,
       CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
@@ -3031,10 +3031,10 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       any,
       "ready",
       EmptyFacts
-    >
+    > : never
     <Targets extends MutationTargetTuple>(
       target: Dialect extends "mysql" ? Targets & MutationTargetTupleDialectConstraint<Targets, Dialect> & MutationTargetTupleUniqueNamesConstraint<Targets> : never
-    ): CoreQuery.QueryPlan<
+    ): Targets extends unknown ? CoreQuery.QueryPlan<
       {},
       never,
       CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Targets>>,
@@ -3048,7 +3048,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       any,
       "ready",
       EmptyFacts
-    >
+    > : never
   }
 
 type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
@@ -3063,8 +3063,8 @@ type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
     Target extends MutationTargetLike,
     Source extends CoreQuery.SourceLike,
     On extends CoreQuery.PredicateInput,
-    MatchedValues extends CoreQuery.MutationInputOf<Table.UpdateOf<Target>> = CoreQuery.MutationInputOf<Table.UpdateOf<Target>>,
-    InsertValues extends CoreQuery.MutationInputOf<Table.InsertOf<Target>> = CoreQuery.MutationInputOf<Table.InsertOf<Target>>,
+    MatchedValues extends CoreQuery.MutationInputOf<Table.UpdateOf<Target>> = never,
+    InsertValues extends CoreQuery.MutationInputOf<Table.InsertOf<Target>> = never,
     MatchedPredicate extends CoreQuery.PredicateInput | undefined = undefined,
     NotMatchedPredicate extends CoreQuery.PredicateInput | undefined = undefined
   >(
@@ -3074,49 +3074,7 @@ type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
     ) & SourceDialectConstraint<Source, Dialect>,
     on: On,
     options: MergeOptions<Target, MatchedValues, InsertValues, MatchedPredicate, NotMatchedPredicate>
-  ) => CoreQuery.QueryPlan<
-    {},
-    Exclude<
-      CoreQuery.AddExpressionRequired<
-        MergeRequiredFromPredicate<
-          MatchedPredicate,
-          CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>
-        > | MergeRequiredFromPredicate<
-          NotMatchedPredicate,
-          CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>
-        > | MutationRequiredFromValues<MatchedValues> | MutationRequiredFromValues<InsertValues>,
-        CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>,
-        On
-      >,
-      CoreQuery.SourceNameOf<Target> | CoreQuery.SourceNameOf<Source>
-    >,
-    CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>,
-    CoreQuery.TableDialectOf<Target> | CoreQuery.SourceDialectOf<Source>,
-    never,
-    CoreQuery.SourceNameOf<Target> | CoreQuery.SourceNameOf<Source>,
-    Exclude<
-      CoreQuery.AddExpressionRequired<
-        MergeRequiredFromPredicate<
-          MatchedPredicate,
-          CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>
-        > | MergeRequiredFromPredicate<
-          NotMatchedPredicate,
-          CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>
-        > | MutationRequiredFromValues<MatchedValues> | MutationRequiredFromValues<InsertValues>,
-        CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>,
-        On
-      >,
-      CoreQuery.SourceNameOf<Target> | CoreQuery.SourceNameOf<Source>
-    >,
-    TrueFormula,
-    "write" | "merge" | CoreQuery.SourceRequirements<Source>
-      | CoreQuery.ExpressionRequirements<On | MatchedPredicate | NotMatchedPredicate>
-      | CoreQuery.MutationRequirements<MatchedValues | InsertValues>,
-    "merge",
-    any,
-    "ready",
-    EmptyFacts
-  >
+  ) => MergeResult<Target, Source, On | MatchedPredicate, MatchedValues, NotMatchedPredicate, InsertValues>
 
   type MergeApi = Dialect extends "postgres" ? MergeSupportedApi : MergeUnsupportedError<Dialect>
 
@@ -3168,8 +3126,8 @@ type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
     Target extends MutationTargetLike,
     Source extends CoreQuery.SourceLike,
     On extends CoreQuery.PredicateInput,
-    MatchedValues extends CoreQuery.MutationInputOf<Table.UpdateOf<Target>> = CoreQuery.MutationInputOf<Table.UpdateOf<Target>>,
-    InsertValues extends CoreQuery.MutationInputOf<Table.InsertOf<Target>> = CoreQuery.MutationInputOf<Table.InsertOf<Target>>,
+    MatchedValues extends CoreQuery.MutationInputOf<Table.UpdateOf<Target>> = never,
+    InsertValues extends CoreQuery.MutationInputOf<Table.InsertOf<Target>> = never,
     MatchedPredicate extends CoreQuery.PredicateInput | undefined = undefined,
     NotMatchedPredicate extends CoreQuery.PredicateInput | undefined = undefined
   >(
@@ -3179,49 +3137,7 @@ type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
     ),
     on: On,
     options: MergeOptions<Target, MatchedValues, InsertValues, MatchedPredicate, NotMatchedPredicate>
-  ): CoreQuery.QueryPlan<
-    {},
-    Exclude<
-      CoreQuery.AddExpressionRequired<
-        MergeRequiredFromPredicate<
-          MatchedPredicate,
-          CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>
-        > | MergeRequiredFromPredicate<
-          NotMatchedPredicate,
-          CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>
-        > | MutationRequiredFromValues<MatchedValues> | MutationRequiredFromValues<InsertValues>,
-        CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>,
-        On
-      >,
-      CoreQuery.SourceNameOf<Target> | CoreQuery.SourceNameOf<Source>
-    >,
-    CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>,
-    CoreQuery.TableDialectOf<Target> | CoreQuery.SourceDialectOf<Source>,
-    never,
-    CoreQuery.SourceNameOf<Target> | CoreQuery.SourceNameOf<Source>,
-    Exclude<
-      CoreQuery.AddExpressionRequired<
-        MergeRequiredFromPredicate<
-          MatchedPredicate,
-          CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>
-        > | MergeRequiredFromPredicate<
-          NotMatchedPredicate,
-          CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>
-        > | MutationRequiredFromValues<MatchedValues> | MutationRequiredFromValues<InsertValues>,
-        CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>,
-        On
-      >,
-      CoreQuery.SourceNameOf<Target> | CoreQuery.SourceNameOf<Source>
-    >,
-    TrueFormula,
-    "write" | "merge" | CoreQuery.SourceRequirements<Source>
-      | CoreQuery.ExpressionRequirements<On | MatchedPredicate | NotMatchedPredicate>
-      | CoreQuery.MutationRequirements<MatchedValues | InsertValues>,
-    "merge",
-    any,
-    "ready",
-    EmptyFacts
-  > => mutationRuntime.merge(target, source, on, options)) as unknown as MergeApi
+  ): MergeResult<Target, Source, On | MatchedPredicate, MatchedValues, NotMatchedPredicate, InsertValues> => mutationRuntime.merge(target, source, on, options)) as unknown as MergeApi
 
 type TransactionApi = DialectTransactionApi<Dialect>
 

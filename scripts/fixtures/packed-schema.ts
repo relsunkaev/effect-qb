@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { Column, Query, Table, Unique } from "effect-qb"
+import { Column, Index, PrimaryKey, Query, Table, Unique } from "effect-qb"
 import { Column as PgColumn, Executor, Function as PgFunction, Schema as PgSchema } from "effect-qb/postgres"
 
 const Profile = Schema.Struct({ count: Schema.NumberFromString })
@@ -17,6 +17,11 @@ export const documents = Table.make("documents", {
 export const archived = PgSchema.make("archive").table("accounts", {
   profile: PgColumn.jsonb(Profile).pipe(PgColumn.checkJsonSchema())
 })
+
+export const indexed = PgSchema.make("archive").table("indexed", {
+  id: Column.int(),
+  label: Column.text().pipe(Column.nullable)
+}, Index.make(t => t.label), PrimaryKey.make(t => t.id))
 
 export const nullableDocuments = Table.make("nullable_documents", {
   payload: Column.json(Profile).pipe(Column.nullable)

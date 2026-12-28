@@ -108,6 +108,8 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
     "types/recursive-cte-types.ts", "types/projection-metadata-types.ts", "types/compiled-execution-types.ts",
     "types/window-defaults-types.ts", "types/json-mutation-schema-types.ts",
     "types/conditional-query-types.ts", "types/sql-features-types.ts", "types/executor-policy-types.ts",
+    "types/primary-key-nullability-types.ts", "types/read-scope-types.ts", "types/row-lock-types.ts",
+    "types/group-clauses-types.ts",
     "types/postgres-errors-types.ts", "types/mysql-error-catalog-types.ts", "types/driver-value-mapping-types.ts"
   ]
   for (const fixture of ["conformance/scenarios.ts", "conformance/ddl.ts", "conformance/writes.ts", ...conformanceTypes]) {

@@ -375,21 +375,20 @@ export type UpdateValuesNonEmptyError<Values> = Values & {
 }
 
 export type UpdateValuesNonEmptyConstraint<Values> =
-  [Extract<keyof Values, string>] extends [never]
+  {} extends Values
     ? UpdateValuesNonEmptyError<Values>
     : unknown
 
+// A multi-table SET may skip a target, but every branch needs at least one
+// target whose assignment object cannot be empty.
+type NestedAssignments<Values> = Values extends unknown
+  ? true extends {
+      [K in RequiredKeys<Values>]: {} extends Values[K] ? false : true
+    }[RequiredKeys<Values>] ? true : false
+  : never
+
 export type NestedUpdateValuesNonEmptyConstraint<Values> =
-  [Extract<keyof Values, string>] extends [never]
-    ? UpdateValuesNonEmptyError<Values>
-    : true extends {
-      [K in Extract<keyof Values, string>]:
-        Values[K] extends Record<string, unknown>
-          ? [Extract<keyof Values[K], string>] extends [never] ? false : true
-          : false
-    }[Extract<keyof Values, string>]
-      ? unknown
-      : UpdateValuesNonEmptyError<Values>
+  NestedAssignments<Values> extends true ? unknown : UpdateValuesNonEmptyError<Values>
 
 export type InsertShapeExtraKeys<TargetShape, SourceShape> = Exclude<Extract<keyof SourceShape, string>, Extract<keyof TargetShape, string>>
 
@@ -427,13 +426,11 @@ export type ConflictConstraintNameConstraint<Target> =
 export type ConflictTargetHasPredicate<Target> =
   Target extends { readonly where: CoreQuery.PredicateInput } ? true : false
 
-export type ConflictActionUpdateNonEmptyConstraint<Options> =
-  Options extends { readonly update: infer Values }
-    ? UpdateValuesNonEmptyConstraint<Values>
-    : unknown
+type ConflictUpdates<Options> =
+  Options extends unknown ? Exclude<Options[Extract<keyof Options, "update">], undefined> : never
 
-export type ConflictTargetPredicate<Target> =
-  Target extends { readonly where?: infer Predicate } ? Extract<Predicate, CoreQuery.PredicateInput> : never
+export type ConflictActionUpdateNonEmptyConstraint<Options> =
+  UpdateValuesNonEmptyConstraint<ConflictUpdates<Options>>
 
 // An action may be built before its target is known. Check the actual table
 // when the modifier is applied, including every branch of a conditional action.
@@ -450,8 +447,16 @@ type InvalidAssignment<Mode extends "insert" | "update", Target, Values> =
 export type ActionConstraint<Mode extends "insert" | "update", Target, Values> =
   RequireNoErrors<InvalidAssignment<Mode, Target, Values>>
 
+// A union's shared columns alone cannot express the required inputs of each target.
+export type InlineMutationValues<
+  Mode extends "insert" | "update",
+  Target extends CoreQuery.MutationTargetLike,
+  Values extends Record<string, unknown>
+> = CoreQuery.MutationValuesInput<Mode, Target, Values> &
+  (true extends IsUnion<Target> ? ActionConstraint<Mode, Target, Values> : unknown)
+
 export type ConflictUpdateConstraint<Target, Options> =
-  ActionConstraint<"update", Target, Options extends { readonly update?: infer Values } ? Values : never>
+  ActionConstraint<"update", Target, ConflictUpdates<Options>>
 
 export type MultiUpdateConstraint<Targets extends readonly CoreQuery.MutationTargetLike[], Values> =
   RequireNoErrors<{
@@ -459,46 +464,19 @@ export type MultiUpdateConstraint<Targets extends readonly CoreQuery.MutationTar
       InvalidAssignment<"update", T, Values[CoreQuery.SourceNameOf<T> & keyof Values]>
   }[CoreQuery.SourceNameOf<Targets[number]>]>
 
-export type ConflictActionPredicate<Options> =
-  Options extends { readonly where?: infer Predicate } ? Extract<Predicate, CoreQuery.PredicateInput> : never
+// Distribute over assignment objects before reading their keys. Literals and
+// omitted properties contribute no source, but a possible expression still does.
+type AssignmentExpressions<Values> =
+  Values extends unknown ? Extract<Values[keyof Values], Expression.Any> : never
 
-export type MutationDialectFromValues<
-  Values extends Record<string, unknown>,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = {
-  [K in keyof Values]: Values[K] extends CoreQuery.ExpressionInput
-    ? DialectOfDialectInput<Values[K], Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    : never
-}[keyof Values]
+type WhereExpression<Input> =
+  Input extends { readonly where?: infer Predicate } ? Extract<Predicate, Expression.Any> : never
 
-export type ConflictRequired<
-  UpdateValues extends CoreQuery.MutationInputOf<any> | undefined,
-  Options,
-  ConflictTarget
-> =
-  | MutationRequiredFromValues<Exclude<UpdateValues, undefined>>
-  | RequiredFromInput<ConflictActionPredicate<Options>>
-  | RequiredFromInput<ConflictTargetPredicate<ConflictTarget>>
+type ConflictExpressions<Options, Target> = AssignmentExpressions<ConflictUpdates<Options>> | WhereExpression<Options | Target>
 
-export type ConflictDialect<
-  UpdateValues extends CoreQuery.MutationInputOf<any> | undefined,
-  Options,
-  ConflictTarget,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> =
-  | MutationDialectFromValues<Exclude<UpdateValues, undefined>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-  | DialectOfDialectInput<ConflictActionPredicate<Options>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-  | DialectOfDialectInput<ConflictTargetPredicate<ConflictTarget>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+export type ConflictRequired<Options, Target> = RequiredFromInput<ConflictExpressions<Options, Target>>
+
+export type ConflictDialect<Options, Target> = CoreQuery.DialectOf<ConflictExpressions<Options, Target>>
 
 export type MergeWhenMatchedDelete<
   Predicate extends CoreQuery.PredicateInput | undefined = undefined
@@ -535,18 +513,10 @@ export type MutationOrderLimitSupported<PlanValue extends CoreQuery.Plan.Any, Di
       ? CoreQuery.StatementOfPlan<PlanValue> extends "update" | "delete" ? unknown : never
       : never
 
-export type MutationRequiredFromValues<Values extends Record<string, unknown>> = {
-  [K in keyof Values]: Values[K] extends Expression.Any ? CoreQuery.RequiredFromDependencies<CoreQuery.DependenciesOf<Values[K]>> : never
-}[keyof Values]
+export type MutationRequiredFromValues<Values> = RequiredFromInput<AssignmentExpressions<Values>>
 
 export type NestedMutationRequiredFromValues<Values> =
-  Values extends Expression.Any
-    ? CoreQuery.RequiredFromDependencies<CoreQuery.DependenciesOf<Values>>
-    : Values extends Record<string, unknown>
-      ? {
-          [K in keyof Values]: NestedMutationRequiredFromValues<Values[K]>
-        }[keyof Values]
-      : never
+  Values extends unknown ? MutationRequiredFromValues<Values[keyof Values]> : never
 
 export type NestedMutationDialectFromValues<
   Values,
@@ -665,15 +635,9 @@ export type SelectFromConstraint<
   CurrentSource extends CoreQuery.SourceLike
 > =
   RequireSelectStatement<PlanValue> &
-  (
-    CoreQuery.SourceNameOf<CurrentSource> extends CoreQuery.OutstandingOfPlan<PlanValue>
-      ? unknown
-      : [CoreQuery.OutstandingOfPlan<PlanValue>] extends [never]
-        ? [CoreQuery.ScopedNamesOfPlan<PlanValue>] extends [never]
-          ? unknown
-          : never
-        : never
-  ) &
+  // A projection may only reference a later join. Completeness is checked
+  // when the plan is consumed, but FROM can never replace an existing source.
+  ([CoreQuery.ScopedNamesOfPlan<PlanValue>] extends [never] ? unknown : never) &
   (CoreQuery.SourceRequiredOf<CurrentSource> extends never ? unknown : CoreQuery.SourceRequirementError<CurrentSource>)
 
 export type UpdateFromConstraint<
@@ -681,7 +645,7 @@ export type UpdateFromConstraint<
   CurrentSource extends CoreQuery.SourceLike
 > =
   RequireUpdateFromStatement<PlanValue> &
-  (CoreQuery.SourceNameOf<CurrentSource> extends CoreQuery.ScopedNamesOfPlan<PlanValue> ? never : unknown) &
+  (Extract<CoreQuery.SourceNameOf<CurrentSource>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never ? unknown : never) &
   (CoreQuery.SourceRequiredOf<CurrentSource> extends never ? unknown : CoreQuery.SourceRequirementError<CurrentSource>)
 
 export type SelectFromResult<
@@ -706,7 +670,7 @@ export type SelectFromResult<
 export type UpdateFromResult<
   PlanValue extends CoreQuery.Plan.Any,
   CurrentSource extends CoreQuery.SourceLike
-> = CoreQuery.QueryPlan<
+> = PlanValue extends unknown ? CoreQuery.QueryPlan<
   CoreQuery.SelectionOfPlan<PlanValue>,
   Exclude<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
   CoreQuery.AddAvailable<
@@ -726,29 +690,29 @@ export type UpdateFromResult<
   CoreQuery.MutationTargetOfPlan<PlanValue>,
   CoreQuery.InsertSourceStateOfPlan<PlanValue>,
   CoreQuery.FactsOfPlan<PlanValue>
->
+> : never
 
 export type InsertFromResult<
   PlanValue extends CoreQuery.Plan.Any,
   CurrentSource,
   Dialect extends string
-> = CoreQuery.QueryPlan<
+> = PlanValue extends unknown ? CoreQuery.QueryPlan<
   CoreQuery.SelectionOfPlan<PlanValue>,
-  InsertSourceRequired<CurrentSource>,
+  CoreQuery.RequiredOfPlan<PlanValue> | InsertSourceRequired<CurrentSource>,
   CoreQuery.AvailableOfPlan<PlanValue>,
   CoreQuery.PlanDialectOf<PlanValue> | InsertSourceDialect<CurrentSource>,
   CoreQuery.GroupedOfPlan<PlanValue>,
   CoreQuery.ScopedNamesOfPlan<PlanValue>,
-  InsertSourceRequired<CurrentSource>,
+  CoreQuery.OutstandingOfPlan<PlanValue> | InsertSourceRequired<CurrentSource>,
   CoreQuery.AssumptionsOfPlan<PlanValue>,
   CoreQuery.PlanRequirements<PlanValue> | (CurrentSource extends CoreQuery.Plan.Any
-    ? CoreQuery.PlanRequirements<CurrentSource>
+    ? CoreQuery.NestedRequirements<CurrentSource>
     : CoreQuery.SourceRequirements<CurrentSource>),
   CoreQuery.StatementOfPlan<PlanValue>,
   CoreQuery.MutationTargetOfPlan<PlanValue>,
   "ready",
   CoreQuery.FactsOfPlan<PlanValue>
->
+> : never
 
 export type FromPlanResult<
   PlanValue extends CoreQuery.Plan.Any,
@@ -777,10 +741,46 @@ export type PublicStructuredFromResult<
   Dialect extends string
 > = FromPlanResult<PlanValue, CurrentSource, Dialect>
 
-export type MergeRequiredFromPredicate<
-  Predicate extends CoreQuery.PredicateInput | undefined,
-  Available extends Record<string, Plan.AnySource>
-> = Predicate extends CoreQuery.PredicateInput ? CoreQuery.AddExpressionRequired<never, Available, Predicate> : never
+type MergeExpressions<Conditions, Values> = Extract<Conditions, Expression.Any> | AssignmentExpressions<Values>
+
+type MergeRequired<
+  Target extends CoreQuery.MutationTargetLike,
+  Source extends CoreQuery.SourceLike,
+  Conditions,
+  Updates,
+  MissingCondition,
+  Inserts
+> = Exclude<
+  | Exclude<RequiredFromInput<MergeExpressions<Conditions, Updates>>, CoreQuery.SourceNameOf<Target>>
+  | RequiredFromInput<MergeExpressions<MissingCondition, Inserts>>,
+  CoreQuery.SourceNameOf<Source>
+>
+
+/** NOT MATCHED can only reference the source. Both arms constrain the dialect. */
+export type MergeResult<
+  Target extends CoreQuery.MutationTargetLike,
+  Source extends CoreQuery.SourceLike,
+  Conditions,
+  Updates,
+  MissingCondition,
+  Inserts
+> = Target extends unknown ? Source extends unknown ? CoreQuery.QueryPlan<
+  {},
+  MergeRequired<Target, Source, Conditions, Updates, MissingCondition, Inserts>,
+  CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>,
+  CoreQuery.TableDialectOf<Target> | CoreQuery.SourceDialectOf<Source>
+    | CoreQuery.DialectOf<MergeExpressions<Conditions | MissingCondition, Updates | Inserts>>,
+  never,
+  CoreQuery.SourceNameOf<Target> | CoreQuery.SourceNameOf<Source>,
+  MergeRequired<Target, Source, Conditions, Updates, MissingCondition, Inserts>,
+  TrueFormula,
+  "write" | "merge" | CoreQuery.SourceRequirements<Source>
+    | CoreQuery.ExpressionRequirements<MergeExpressions<Conditions | MissingCondition, Updates | Inserts>>,
+  "merge",
+  any,
+  "ready",
+  EmptyFacts
+> : never : never
 
 export type AsCurriedInput<Dialect extends string> =
   | CoreQuery.ExpressionInput

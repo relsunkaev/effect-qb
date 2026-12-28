@@ -61,7 +61,11 @@ const column = Schema.Struct({
 
 const table = Schema.Struct({
   kind: Schema.Literal("table"), ...qualified, extensions, columns: Schema.Array(column), options: Schema.Array(options)
-})
+}).check(Schema.makeFilter(table => {
+  const primary = table.options.find(o => o.kind === "primaryKey")
+  const invalid = table.columns.find(c => c.nullable && (c.identity || primary?.columns.includes(c.name)))
+  return invalid ? `Column ${table.schemaName}.${table.name}.${invalid.name} cannot be nullable with an identity or primary key` : true
+}))
 
 const catalog = Schema.Struct({
   version: Schema.Literal(1),

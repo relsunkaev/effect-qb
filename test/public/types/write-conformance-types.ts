@@ -116,3 +116,130 @@ Query.merge(ledger, copy, Query.eq(ledger.id, copy.id), { whenMatched: { update 
 Query.merge(ledger, copy, Query.eq(ledger.id, copy.id), { whenNotMatched: { values: { ...values, doubled: 4 } } })
 // @ts-expect-error multi-table assignments check each target separately
 My.Query.update([ledger, copy] as const, { ledger: update, copy: { amount: 2 } })
+
+// Conditional fields contribute dependencies only when an expression is possible.
+// Optional keys are reflected in the result without introducing an undefined source.
+declare const enabled: boolean
+const log = Table.make("log", {
+  id: Column.int().pipe(Column.primaryKey),
+  label: Column.text(),
+  note: Column.text().pipe(Column.nullable)
+})
+const otherLog = Table.alias(log, "other_log")
+const payload = { id: 1, label: "ok", ...(enabled ? { note: "review" } : {}) }
+const insert = Query.insert(log, payload)
+const fields = { id: log.id, ...Query.includeIf(enabled, { label: log.label }) }
+const read = Query.select(fields).pipe(Query.from(log))
+const returned = insert.pipe(Query.returning(fields))
+type OptionalRow = { readonly id: number; readonly label?: string }
+type Read = Assert<Equal<Query.ResultRow<typeof read>, OptionalRow>>
+type Returned = Assert<Equal<Query.ResultRow<typeof returned>, OptionalRow>>
+postgres.execute(read)
+postgres.execute(returned)
+postgres.execute(read.pipe(Query.groupBy(log.id, log.label)))
+// @ts-expect-error the possible label still needs grouping
+postgres.execute(read.pipe(Query.groupBy(log.id)))
+postgres.execute(Query.update(log, { label: "ok", ...(enabled ? { note: log.label } : {}) }))
+postgres.execute(Query.upsert(log, payload, "id"))
+const unbound = enabled ? copy.amount : 1
+// @ts-expect-error one possible value references an unbound table
+postgres.execute(Query.update(ledger, { amount: unbound }))
+// @ts-expect-error the same dependency is needed inside an insert
+postgres.execute(Query.insert(ledger, { id: 1, amount: unbound }))
+// @ts-expect-error the update arm also checks conditional dependencies
+postgres.execute(Query.upsert(ledger, values, "id", { amount: unbound }))
+// @ts-expect-error optional assignments still contribute all possible sources
+postgres.execute(Query.update(log, { label: "ok", ...(enabled ? { note: otherLog.label } : {}) }))
+
+const optionalWhere = Query.includeIf(enabled, { where: Query.regexMatch(log.label, "^ok") })
+const guardedAction = insert.pipe(Pg.Query.onConflict("id", { update: { label: "ok" }, ...optionalWhere }))
+const guardedTarget = insert.pipe(Pg.Query.onConflict({ columns: ["id"], ...optionalWhere }, { update: { label: "ok" } }))
+type GuardFeatures = "insertConflict" | "conflictWhere" | "regex"
+type GuardedAction = Assert<Equal<Query.RequirementsOf<typeof guardedAction>, GuardFeatures>>
+type GuardedTarget = Assert<Equal<Query.RequirementsOf<typeof guardedTarget>, GuardFeatures>>
+postgres.execute(guardedAction)
+postgres.execute(guardedTarget)
+// @ts-expect-error MySQL cannot evaluate a possible conflict WHERE
+mysql.execute(guardedAction)
+// @ts-expect-error the same feature applies to a conditional target predicate
+mysql.execute(guardedTarget)
+// @ts-expect-error SQLite does not support the nested regex predicate
+sqlite.execute(guardedAction)
+const changeLabel = Query.onConflict("id", { update: { label: Pg.Function.upper("ok") } })
+postgres.execute(insert.pipe(changeLabel))
+// @ts-expect-error the reusable action contains a PostgreSQL expression
+sqlite.execute(insert.pipe(changeLabel))
+// @ts-expect-error only the insert target is in scope for this assignment
+postgres.execute(row.pipe(Query.onConflict("id", { update: { amount: copy.amount } })))
+const on = Query.eq(ledger.id, copy.id)
+postgres.execute(Query.merge(ledger, copy, on, { whenMatched: { delete: true, predicate: false } }))
+postgres.execute(Query.merge(ledger, copy, on, { whenMatched: { update: { amount: unbound } } }))
+postgres.execute(Query.merge(ledger, copy, on, { whenNotMatched: { values, predicate: null } }))
+const foreignMerge = Query.merge(log, copy, Query.eq(log.id, copy.id), {
+  whenMatched: { update: { label: "ok" } },
+  whenNotMatched: { values: { id: copy.id, label: Sq.Function.upper("x") } }
+})
+// @ts-expect-error both MERGE actions must be legal on PostgreSQL
+postgres.execute(foreignMerge)
+
+// The target is visible only in the matched arm and in conflict or RETURNING expressions.
+const targetInValues = Query.insert(ledger, { id: 1, amount: ledger.amount })
+// @ts-expect-error column references in VALUES need a source
+postgres.execute(targetInValues)
+// @ts-expect-error ON CONFLICT and RETURNING cannot resolve an illegal VALUES reference
+postgres.execute(targetInValues.pipe(onId, Query.returning({ id: ledger.id })))
+// @ts-expect-error the insert arm of an upsert has no current target row
+postgres.execute(Query.upsert(ledger, { ...values, amount: ledger.amount }, "id"))
+postgres.execute(Query.upsert(ledger, values, "id", { amount: ledger.amount }))
+const invalidPredicate = Query.merge(ledger, copy, on, {
+  whenNotMatched: { predicate: Query.eq(ledger.id, 1), values }
+})
+const invalidValue = Query.merge(ledger, copy, on, {
+  whenNotMatched: { values: { id: copy.id, amount: ledger.amount } }
+})
+// @ts-expect-error NOT MATCHED has no target to filter
+postgres.execute(invalidPredicate)
+// @ts-expect-error NOT MATCHED cannot insert a value taken from the missing row
+postgres.execute(invalidValue)
+postgres.execute(Query.merge(ledger, copy, on, {
+  whenMatched: { predicate: Query.eq(ledger.id, 1), update: { amount: ledger.amount } },
+  whenNotMatched: { predicate: Query.eq(copy.id, 2), values: { id: copy.id, amount: copy.amount } }
+}))
+
+const maybeEmpty = enabled ? { amount: 1 } : {}
+// @ts-expect-error optional assignments alone can produce an empty SET
+Query.update(ledger, maybeEmpty)
+// @ts-expect-error a conflict action must not silently become DO NOTHING
+Query.onConflict("id", { update: maybeEmpty })
+// @ts-expect-error the same rule applies to upsert
+Query.upsert(ledger, values, "id", maybeEmpty)
+// @ts-expect-error a MERGE update needs at least one assignment
+Query.merge(ledger, copy, on, { whenMatched: { update: maybeEmpty } })
+// @ts-expect-error a multi-table update cannot leave every target unassigned
+My.Query.update([ledger, copy] as const, { ledger: {}, copy: maybeEmpty })
+mysql.execute(My.Query.update([ledger, copy] as const, { ledger: {}, copy: { amount: 1 } }))
+
+// Choosing a target or source at runtime does not make both aliases visible.
+const other = Table.make("other", { id: Column.int().pipe(Column.primaryKey), amount: Column.int() })
+const either = enabled ? ledger : other
+postgres.execute(Query.insert(either, values).pipe(onId))
+// @ts-expect-error one possible target has no ledger binding in RETURNING
+postgres.execute(Query.insert(either, values).pipe(Query.returning({ id: ledger.id })))
+// @ts-expect-error one possible target has no ledger binding in the conflict action
+postgres.execute(Query.insert(either, values).pipe(Query.onConflict("id", { update: { amount: ledger.amount } })))
+// @ts-expect-error only the actual target can supply the current amount
+postgres.execute(Query.update(either, { amount: ledger.amount }))
+// @ts-expect-error every insert target requires its own mandatory keys
+Query.insert(enabled ? other : Table.make("extra", { id: Column.int(), amount: Column.int(), label: Column.text() }), values)
+// @ts-expect-error a possible duplicate FROM alias would make the UPDATE ambiguous
+Query.update(ledger, legal).pipe(Query.from(either))
+// @ts-expect-error the USING source may be the target itself
+Query.merge(ledger, either, true, { whenMatched: { delete: true } })
+
+const source = Query.select({ id: copy.id, amount: copy.amount }).pipe(Query.from(copy))
+const beforeSource = Query.insert(ledger).pipe(
+  Query.onConflict("id", { update: { amount: copy.amount } }),
+  Query.from(source)
+)
+// @ts-expect-error the SELECT's copy binding is not visible to ON CONFLICT
+postgres.execute(beforeSource)

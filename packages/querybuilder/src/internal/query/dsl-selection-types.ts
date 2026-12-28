@@ -37,21 +37,24 @@ export type SelectionNestedEmptyError<Selection> = Selection & {
   readonly __effect_qb_error__: "effect-qb: projection objects cannot contain empty nested selections"
 }
 
+// A projection with only optional keys may have no SQL columns at runtime.
+type MayBeEmpty<Selection> = Selection extends unknown
+  ? {} extends Pick<Selection, Extract<keyof Selection, string | number>> ? true : false
+  : never
+
 export type SelectionHasEmptyNestedObject<Selection, IsRoot extends boolean> =
   Selection extends Expression.Any
     ? false
     : Selection extends Record<string, any>
-      ? [Extract<keyof Selection, string>] extends [never]
-        ? IsRoot extends true ? false : true
-        : true extends {
-            [K in Extract<keyof Selection, string>]: SelectionHasEmptyNestedObject<Selection[K], false>
-          }[Extract<keyof Selection, string>]
-          ? true
-          : false
+      ? true extends {
+          [K in Extract<keyof Selection, string | number>]: SelectionHasEmptyNestedObject<Selection[K], false>
+        }[Extract<keyof Selection, string | number>]
+        ? true
+        : IsRoot extends true ? false : MayBeEmpty<Selection>
       : false
 
 export type SelectionNestedNonEmptyConstraint<Selection> =
-  SelectionHasEmptyNestedObject<Selection, true> extends true ? SelectionNestedEmptyError<Selection> : unknown
+  true extends SelectionHasEmptyNestedObject<Selection, true> ? SelectionNestedEmptyError<Selection> : unknown
 
 /** Resolve each branch before leaving its join scope, keeping correlated fields together. */
 type SetProjectionFacts<Operands extends CoreQuery.Plan.Any> = {
@@ -72,7 +75,8 @@ export type SetOperationResult<
   never,
   never,
   TrueFormula,
-  CoreQuery.PlanRequirements<LeftPlanValue> | CoreQuery.PlanRequirements<RightPlanValue> | Feature,
+  CoreQuery.NestedRequirements<LeftPlanValue | RightPlanValue> | Feature | "localLockRestriction"
+    | ("localRowLock" extends CoreQuery.PlanRequirements<LeftPlanValue | RightPlanValue> ? "extendedRowLocking" : never),
   "set",
   any,
   "ready",
@@ -87,11 +91,9 @@ export type SetOperationResult<
 export type SelectInputPlan<PlanValue extends CoreQuery.Plan.Any> = PlanValue & RequireSelectStatement<PlanValue>
 
 type ReturningSelectionNonEmptyConstraint<Selection> =
-  Selection extends Expression.Any
-    ? unknown
-    : [Extract<keyof Selection, string>] extends [never]
-      ? Selection & { readonly __effect_qb_error__: "effect-qb: returning(...) requires at least one selected expression" }
-      : unknown
+  Selection extends Expression.Any ? unknown : true extends MayBeEmpty<Selection>
+    ? Selection & { readonly __effect_qb_error__: "effect-qb: returning(...) requires at least one selected expression" }
+    : unknown
 
 export type ReturningSelection<Selection extends CoreQuery.SelectionShape> = Selection &
   SelectionRootObjectConstraint<Selection> &
@@ -117,12 +119,12 @@ export type ReturningResult<PlanValue extends CoreQuery.Plan.Any, Selection exte
 type ReturningBranch<PlanValue extends CoreQuery.Plan.Any, Selection extends CoreQuery.SelectionShape> =
   CoreQuery.QueryPlan<
     Selection,
-    Exclude<CoreQuery.RequiredOfPlan<PlanValue> | CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
+    CoreQuery.RequiredOfPlan<PlanValue> | Exclude<CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AvailableOfPlan<PlanValue>,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.ExtractDialect<Selection>,
     CoreQuery.GroupedOfPlan<PlanValue>,
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
-    Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
+    CoreQuery.OutstandingOfPlan<PlanValue> | Exclude<CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
     CoreQuery.PlanRequirements<PlanValue> | "returning" | CoreQuery.SelectionRequirements<Selection>,
     CoreQuery.StatementOfPlan<PlanValue>,
@@ -133,15 +135,17 @@ type ReturningBranch<PlanValue extends CoreQuery.Plan.Any, Selection extends Cor
 
 export type DistinctApi = () => DistinctModifier
 export interface DistinctModifier {
-  <PlanValue extends CoreQuery.Plan.Any>(plan: SelectInputPlan<PlanValue>): WithPlanRequirements<PlanValue, never>
+  <PlanValue extends CoreQuery.Plan.Any>(plan: SelectInputPlan<PlanValue>): WithPlanRequirements<PlanValue, "localLockRestriction">
 }
 
 export type GroupByApi = <Values extends readonly [CoreQuery.GroupByInput, ...CoreQuery.GroupByInput[]]>(
   ...values: Values
 ) => GroupByModifier<Values>
 
+// Apply each modifier to the original branches separately. Reading the facts
+// or source modes from the combined plan can make an optional join required.
 export type GroupByResult<PlanValue extends CoreQuery.Plan.Any, Values extends readonly CoreQuery.GroupByInput[]> =
-  CoreQuery.QueryPlan<
+  PlanValue extends unknown ? Values extends unknown ? CoreQuery.QueryPlan<
     CoreQuery.SelectionOfPlan<PlanValue>,
     Exclude<CoreQuery.RequiredOfPlan<PlanValue> | CoreQuery.RequiredFromDependencies<CoreQuery.TupleDependencies<Values>>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AvailableOfPlan<PlanValue>,
@@ -150,12 +154,12 @@ export type GroupByResult<PlanValue extends CoreQuery.Plan.Any, Values extends r
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.RequiredFromDependencies<CoreQuery.TupleDependencies<Values>>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Values[number]>,
+    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Values[number]> | "localLockRestriction",
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
     CoreQuery.FactsOfPlan<PlanValue>
-  >
+  > : never : never
 
 export interface GroupByModifier<Values extends readonly CoreQuery.GroupByInput[]> {
   <PlanValue extends CoreQuery.Plan.Any>(
@@ -166,8 +170,10 @@ export interface GroupByModifier<Values extends readonly CoreQuery.GroupByInput[
 export type PredicateInputPlan<PlanValue extends CoreQuery.Plan.Any, Clause extends "where" | "having"> =
   PlanValue & (Clause extends "where" ? RequireWhereStatement<PlanValue> : RequireSelectStatement<PlanValue>)
 
-export type PredicateResult<PlanValue extends CoreQuery.Plan.Any, Predicate extends Expression.Any> =
-  CoreQuery.QueryPlan<
+export type PredicateResult<
+  PlanValue extends CoreQuery.Plan.Any, Predicate extends Expression.Any, Clause extends "where" | "having" = "where"
+> =
+  PlanValue extends unknown ? CoreQuery.QueryPlan<
     CoreQuery.SelectionOfPlan<PlanValue>,
     CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
     CoreQuery.AvailableOfPlan<PlanValue>,
@@ -176,17 +182,20 @@ export type PredicateResult<PlanValue extends CoreQuery.Plan.Any, Predicate exte
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
     PredicateStateFormula<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>,
-    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Predicate>,
+    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Predicate>
+      | (Clause extends "having" ? "localLockRestriction" | { readonly having: Predicate }
+        : Exclude<CoreQuery.DependenciesOf<Predicate>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never
+          ? never : { readonly correlatedWhere: Predicate }),
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
     PredicateStateFacts<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
-  >
+  > : never
 
 export interface PredicateModifier<Clause extends "where" | "having", Predicate extends Expression.Any> {
   <PlanValue extends CoreQuery.Plan.Any>(
     plan: PredicateInputPlan<PlanValue, Clause>
-  ): PredicateResult<PlanValue, Predicate>
+  ): PredicateResult<PlanValue, Predicate, Clause>
 }
 
 export type WhereApi<
@@ -209,7 +218,7 @@ export type JoinInputPlan<PlanValue extends CoreQuery.Plan.Any, Source extends C
   (CoreQuery.StatementOfPlan<PlanValue> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
     ? unknown : never) &
   (keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown) &
-  (CoreQuery.SourceNameOf<Source> extends CoreQuery.ScopedNamesOfPlan<PlanValue> ? never : unknown) &
+  (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never ? unknown : never) &
   SourceRequirementConstraint<PlanValue, Source> &
   SourceDialectConstraint<Source, Dialect>
 
@@ -220,7 +229,7 @@ type JoinRequirements<PlanValue extends CoreQuery.Plan.Any, Source> =
       : CoreQuery.StatementOfPlan<PlanValue> extends "delete" ? "joinedDelete" : never)
 
 export type CrossJoinResult<PlanValue extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike> =
-  CoreQuery.QueryPlan<
+  PlanValue extends unknown ? Source extends unknown ? CoreQuery.QueryPlan<
     CoreQuery.SelectionOfPlan<PlanValue>,
     CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, never, CoreQuery.SourceRequiredOf<Source>>,
     CoreQuery.AddAvailable<
@@ -240,7 +249,7 @@ export type CrossJoinResult<PlanValue extends CoreQuery.Plan.Any, Source extends
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
     CoreQuery.FactsOfPlan<PlanValue>
-  >
+  > : never : never
 
 export type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> =
   <PlanValue extends CoreQuery.Plan.Any>(
@@ -258,7 +267,7 @@ export type JoinResult<
   Kind extends QueryAst.JoinKind,
   Source extends CoreQuery.SourceLike,
   Predicate extends Expression.Any
-> = CoreQuery.QueryPlan<
+> = PlanValue extends unknown ? Source extends unknown ? CoreQuery.QueryPlan<
   CoreQuery.SelectionOfPlan<PlanValue>,
   CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, CoreQuery.SourceRequiredOf<Source>>,
   CoreQuery.AvailableAfterJoin<
@@ -270,12 +279,15 @@ export type JoinResult<
   >,
   CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source> | CoreQuery.DialectOf<Predicate>,
   CoreQuery.GroupedOfPlan<PlanValue>,
-  CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>,
+  // An unresolved ON reference can be correlated to an outer query. Reserve
+  // its name so a subsequent local join cannot accidentally satisfy it.
+  CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source> | CoreQuery.DependenciesOf<Predicate>,
   CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, CoreQuery.SourceRequiredOf<Source>>,
   Kind extends "inner"
     ? PredicateStateFormula<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
     : CoreQuery.AssumptionsOfPlan<PlanValue>,
   JoinRequirements<PlanValue, Source> | CoreQuery.ExpressionRequirements<Predicate>
+    | (Kind extends "left" | "right" | "full" ? "localLockRestriction" : never)
     | (Kind extends "full" ? "fullJoin" : Kind extends "right" ? "rightJoin" : never),
   CoreQuery.StatementOfPlan<PlanValue>,
   CoreQuery.MutationTargetOfPlan<PlanValue>,
@@ -283,7 +295,7 @@ export type JoinResult<
   Kind extends "inner"
     ? PredicateStateFacts<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
     : CoreQuery.FactsOfPlan<PlanValue>
->
+> : never : never
 
 export type JoinPlan<
   Dialect extends string,
@@ -345,7 +357,7 @@ export type OrderingInputPlan<PlanValue extends CoreQuery.Plan.Any, Clause exten
   PlanValue & (Clause extends "offset" ? RequireSelectStatement<PlanValue> : MutationOrderLimitSupported<PlanValue, Dialect>)
 
 export type OrderingResult<PlanValue extends CoreQuery.Plan.Any, Clause extends string, Value extends Expression.Any> =
-  CoreQuery.QueryPlan<
+  PlanValue extends unknown ? CoreQuery.QueryPlan<
     CoreQuery.SelectionOfPlan<PlanValue>,
     CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
     CoreQuery.AvailableOfPlan<PlanValue>,
@@ -354,12 +366,14 @@ export type OrderingResult<PlanValue extends CoreQuery.Plan.Any, Clause extends 
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Value> | MutationRequirement<Clause, CoreQuery.StatementOfPlan<PlanValue>>,
+    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Value> | MutationRequirement<Clause, CoreQuery.StatementOfPlan<PlanValue>>
+      | (Clause extends "orderBy" ? { readonly orderBy: Value } : never)
+      | (CoreQuery.KindOf<Value> extends "aggregate" | "window" ? "localLockRestriction" : never),
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
     CoreQuery.FactsOfPlan<PlanValue>
-  >
+  > : never
 
 export interface OrderingModifier<Clause extends "orderBy" | "limit" | "offset", Dialect extends string, Value extends Expression.Any> {
   <PlanValue extends CoreQuery.Plan.Any>(
@@ -383,8 +397,8 @@ type LockOptions =
   | { readonly nowait?: boolean; readonly skipLocked?: false }
   | { readonly nowait?: false; readonly skipLocked?: boolean }
 
-export type WithPlanRequirements<PlanValue extends CoreQuery.Plan.Any, Requirement extends CoreQuery.QueryRequirement> =
-  CoreQuery.QueryPlan<
+export type WithPlanRequirements<PlanValue extends CoreQuery.Plan.Any, Requirement extends CoreQuery.PlanRequirement> =
+  PlanValue extends unknown ? CoreQuery.QueryPlan<
     CoreQuery.SelectionOfPlan<PlanValue>,
     CoreQuery.RequiredOfPlan<PlanValue>,
     CoreQuery.AvailableOfPlan<PlanValue>,
@@ -398,7 +412,7 @@ export type WithPlanRequirements<PlanValue extends CoreQuery.Plan.Any, Requireme
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
     CoreQuery.FactsOfPlan<PlanValue>
-  >
+  > : never
 
 export type LockInputPlan<PlanValue extends CoreQuery.Plan.Any, Dialect extends string, Mode extends string> =
   PlanValue & (Mode extends "update" | "share"
@@ -408,7 +422,9 @@ export type LockInputPlan<PlanValue extends CoreQuery.Plan.Any, Dialect extends 
 export interface LockModifier<Dialect extends string, Mode extends string> {
   <PlanValue extends CoreQuery.Plan.Any>(
     plan: LockInputPlan<PlanValue, Dialect, Mode>
-  ): WithPlanRequirements<PlanValue, Mode extends "update" | "share" ? "locking" | "rowLocking" : "mysqlMutationModifier">
+  ): WithPlanRequirements<PlanValue, Mode extends "update" | "share"
+    ? "locking" | "rowLocking" | "localRowLock" | CoreQuery.SelectionLockRestriction<CoreQuery.SelectionOfPlan<PlanValue>>
+    : "mysqlMutationModifier">
 }
 
 export interface LockApi<Dialect extends string> {

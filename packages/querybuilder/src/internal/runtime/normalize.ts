@@ -248,7 +248,9 @@ export const isJsonValue = (value: unknown): boolean => {
       return Number.isFinite(value)
     case "object":
       if (Array.isArray(value)) {
-        return value.every(isJsonValue)
+        // Array.every skips holes, which JSON.stringify replaces with null.
+        for (const item of value) if (!isJsonValue(item)) return false
+        return true
       }
       return isPlainRecord(value) && Object.values(value).every(isJsonValue)
     default:

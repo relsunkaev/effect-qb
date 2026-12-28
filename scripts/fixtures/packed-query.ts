@@ -30,6 +30,11 @@ export const readIds = Query.select({ id: readLink.id }).pipe(Query.from(readLin
 export const returnId = Query.returning({ id: docs.id })
 export const insertDoc = Query.insert(docs, { id: 123, title: "great" }).pipe(returnId)
 export const updateDoc = Query.update(docs, { title: "great" }).pipe(Query.where(Query.eq(docs.id, 3)))
+export const clearDocs = Query.delete(docs).pipe(Query.allowAllRows, returnId)
+export const mergeDocs = Query.merge(docs, extra, Query.eq(docs.id, extra.id), {
+  whenMatched: { update: { title: extra.body }, predicate: false },
+  whenNotMatched: { values: { id: extra.id, title: extra.body }, predicate: null }
+})
 
 // Keep reusable clauses generic when a second package composes the exported declarations.
 export const fromDocs = Query.from(docs)

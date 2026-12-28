@@ -52,6 +52,61 @@ test("postgres applies and reverses ALTER COLUMN without erasing rows or recreat
   }
 }, 30000)
 
+test("postgres preserves decimal scale and collated enum dependencies during in-place alterations", async () => {
+  const schema = namespace()
+  const table = `"${schema}".entries`
+  try {
+    await execPostgres(`create schema "${schema}";
+      create type "${schema}"."State" as enum ('draft');
+      create table ${table} (
+        amount numeric(10) not null,
+        places integer default scale(1.0),
+        state text default ('draft'::"${schema}"."State"::text collate "C")
+      );
+      insert into ${table} (amount) values (42)`)
+    const before = await inspect(schema)
+    expect(diff({ ...before, enums: [] }, before).manualChanges.map(c => c.kind)).toEqual(["dropEnum"])
+
+    const desired: SchemaModel = {
+      ...before,
+      tables: before.tables.map(t => ({
+        ...t,
+        columns: t.columns.map(c => c.name === "places" ? { ...c, defaultSql: "scale(1.00)" }
+          : c.name === "amount" ? { ...c, ddlType: "decimal(10)", nullable: true } : c)
+      }))
+    }
+    const plan = diff(desired, before)
+    expect(plan.safeChanges.map(c => c.kind).sort()).toEqual(["dropNotNull", "setDefault"])
+    const [up, down] = renderMigrationFile(plan.safeChanges).split("-- effect-db:down")
+    await execPostgres(up!)
+    expect(diff(desired, await inspect(schema)).changes).toEqual([])
+    await execPostgres(`insert into ${table} (amount) values (43)`)
+    expect(await execPostgres(`select places, state from ${table} order by amount`))
+      .toEqual([{ places: 1, state: "draft" }, { places: 2, state: "draft" }])
+    await execPostgres(down!)
+    expect(diff(before, await inspect(schema)).changes).toEqual([])
+
+    await execPostgres(`alter table ${table} add column states "${schema}"."State"[];
+      update ${table} set states = '{draft}' where amount = 42`)
+    const stored = await inspect(schema)
+    expect(stored.tables[0]?.columns.find(c => c.name === "states")?.dbTypeKind).toBe("State[]")
+    const state = Pg.enum("State", ["draft"], schema)
+    const renamed = Pg.Metadata.toTableModel(Pg.Schema.make(schema).table("entries", {
+      history: state.column().pipe(Pg.Column.array(), Column.nullable)
+    })).columns[0]!
+    const rename = diff({
+      ...stored,
+      tables: stored.tables.map(t => ({ ...t, columns: t.columns.map(c => c.name === "states" ? renamed : c) }))
+    }, stored)
+    expect(rename.changes.map(c => c.kind)).toEqual(["renameColumn"])
+    await execPostgres(rename.safeChanges[0]!.sql)
+    expect(await execPostgres(`select history[1]::text as first_state from ${table} order by amount`))
+      .toEqual([{ first_state: "draft" }, { first_state: null }])
+  } finally {
+    await execPostgres(`drop schema if exists "${schema}" cascade`)
+  }
+}, 30000)
+
 test("postgres widens a generated column's input only after its dependent is explicitly removed", async () => {
   const schema = namespace()
   const table = `"${schema}".entries`

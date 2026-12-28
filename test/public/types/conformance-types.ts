@@ -53,6 +53,7 @@ type ExpectedRows = {
   cteBinds: { readonly mark: "42"; readonly id: number }
   correlatedCte: Id
   rowLock: Id
+  distinctLock: Id
   nestedLock: Id
   conditionalLock: Id
   disabledLock: Id

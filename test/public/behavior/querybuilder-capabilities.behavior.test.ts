@@ -41,10 +41,10 @@ describe("querybuilder capability extensions", () => {
       difference: Function.subtract(users.score, 3),
       total: PgFunction.sum(users.score),
       average: PgFunction.avg(users.score)
-    }).pipe(Query.from(users))
+    }).pipe(Query.from(users), Query.groupBy(users.score))
 
     expect(PgRenderer.make().render(plan)).toMatchObject({
-      sql: 'select abs((-("users"."score" + cast($1 as int)))) as "adjusted", ("users"."score" * cast($2 as int)) as "scaled", ("users"."score" - cast($3 as int)) as "difference", sum("users"."score") as "total", avg("users"."score") as "average" from "users"',
+      sql: 'select abs((-("users"."score" + cast($1 as int)))) as "adjusted", ("users"."score" * cast($2 as int)) as "scaled", ("users"."score" - cast($3 as int)) as "difference", sum("users"."score") as "total", avg("users"."score") as "average" from "users" group by "users"."score"',
       params: [5, 2, 3]
     })
   })

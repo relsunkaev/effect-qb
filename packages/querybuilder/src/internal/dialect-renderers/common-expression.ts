@@ -63,6 +63,7 @@ export const renderCommonExpression = (
         : `${dialect.quoteIdentifier(casedTableReferenceName(ast.tableName, state))}.${quoteColumn(ast.columnName, state, dialect, ast.tableName)}`
     case "parameter":
     case "literal":
+      if (ast.kind === "literal" && ast.encodingFailure) throw ast.encodingFailure.cause
       if (typeof ast.value === "number" && !Number.isFinite(ast.value)) {
         throw new Error("Expected a finite numeric value")
       }

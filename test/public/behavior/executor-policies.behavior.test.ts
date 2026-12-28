@@ -84,6 +84,71 @@ test("mutation filtering covers dynamic empty conditions, nested deletes and pre
   expect(calls).toBe(1)
 })
 
+test("allowAllRows preserves SQL and inspection and only satisfies the mutation filter", () => {
+  let calls = 0
+  const guarded = Pg.Executor.make({ driver: Pg.Executor.driver(() => {
+    calls++
+    return Effect.succeed([])
+  }) }).pipe(Executor.requireMutationFilter)
+  const renderer = Pg.Renderer.make()
+  for (const original of [write, Q.update(users, { id: 1 }), Q.truncate(users)]) {
+    const approved = original.pipe(Q.allowAllRows)
+    expect(approved).not.toBe(original)
+    expect(renderer.render(approved).sql).toEqual(renderer.render(original).sql)
+    const [mutation] = Q.analyze(original).unboundedMutations
+    expect(mutation?.allowAllRows).toBeUndefined()
+    expect(Q.analyze(approved).unboundedMutations).toEqual([{ ...mutation, allowAllRows: true }])
+    expect(fail(guarded.execute(original))).toMatchObject({ policy: "requireMutationFilter" })
+    Effect.runSync(guarded.execute(approved))
+  }
+  const approved = write.pipe(Q.allowAllRows, Q.where(Q.andAll([])))
+  const bound = Pg.Compiler.compile(approved).bind()
+  Effect.runSync(guarded.prepare(bound).execute)
+  const reader = guarded.pipe(Executor.readOnly)
+  expect(fail(reader.execute(bound as never))).toMatchObject({ policy: "readOnly" })
+  const strict = guarded.pipe(Executor.withPolicy(q => q.unboundedMutations.length === 0, "strict"))
+  expect(fail(strict.prepare(approved).execute)).toMatchObject({ policy: "strict" })
+  expect(calls).toBe(4)
+  for (const other of [read, nested, Q.insert(users, { id: 1 }), Q.dropTable(users), bound, undefined]) {
+    expect(() => Q.allowAllRows(other as never)).toThrow(/allowAllRows/)
+  }
+})
+
+test("full-table intent can be conditional and leaves an existing filter intact", () => {
+  const filtered = write.pipe(Q.where(Q.eq(users.id, 2)))
+  const guarded = My.Executor.make({ driver: My.Executor.driver(() => Effect.succeed([])) })
+    .pipe(Executor.requireMutationFilter)
+  const purge = (enabled: boolean) => write.pipe(Q.when(enabled, Q.allowAllRows))
+  Effect.runSync(guarded.execute(purge(true)))
+  expect(fail(guarded.execute(purge(false)))).toMatchObject({ policy: "requireMutationFilter" })
+  const renderer = My.Renderer.make()
+  const approved = Q.allowAllRows(filtered)
+  expect(Q.analyze(approved).unboundedMutations).toEqual([])
+  expect(renderer.render(approved)).toEqual(renderer.render(filtered))
+})
+
+test("outer and nested mutations require independent full-table intent", () => {
+  const log = Table.make("log", { id: Column.int() })
+  const cleanup = Q.delete(log)
+  const approved = write.pipe(Q.allowAllRows, Q.returning({ id: users.id }), Q.with("approved"))
+  let calls = 0
+  const guarded = Pg.Executor.make({ driver: Pg.Executor.driver(() => {
+    calls++
+    return Effect.succeed([])
+  }) }).pipe(Executor.requireMutationFilter)
+  const outerOnly = cleanup.pipe(Q.allowAllRows, Q.where(Q.exists(nested)))
+  const child = Q.select({ id: approved.id }).pipe(Q.from(approved))
+  const innerOnly = cleanup.pipe(Q.where(Q.exists(child)))
+  for (const query of [outerOnly, innerOnly]) {
+    const info = Q.analyze(query)
+    expect(info.unboundedMutations).toHaveLength(2)
+    expect(info.unboundedMutations.filter(write => write.allowAllRows)).toHaveLength(1)
+    expect(fail(guarded.prepare(query).execute)).toMatchObject({ policy: "requireMutationFilter" })
+  }
+  Effect.runSync(guarded.execute(innerOnly.pipe(Q.allowAllRows)))
+  expect(calls).toBe(1)
+})
+
 test("mutation filters reject complements across OR lists, negations and nested writes", () => {
   const records = Table.make("records", {
     id: Column.int(), active: Column.boolean(), score: Column.int().pipe(Column.nullable)
@@ -109,6 +174,9 @@ test("mutation filters reject complements across OR lists, negations and nested 
     expect(Q.analyze(write.pipe(Q.where(predicate))).unboundedMutations).toHaveLength(1)
   }
   for (const predicate of [
+    Q.in(records.score, records.score),
+    Q.between(records.score, records.score, records.score),
+    Q.exists(Q.select({ id: records.id }).pipe(Q.where(id))),
     Q.or(score, Q.not(score)), // both terms can be SQL NULL
     Q.or(id, Q.and(Q.not(id), other)), // the conjunction still excludes rows
     Q.or(id, Q.and(Q.not(id), Q.orAll([]))),
@@ -122,6 +190,27 @@ test("mutation filters reject complements across OR lists, negations and nested 
   const executor = Pg.Executor.make({ driver: Pg.Executor.driver(() => Effect.die("unexpected driver call")) })
     .pipe(Executor.requireMutationFilter)
   expect(fail(executor.prepare(nested).execute)).toMatchObject({ _tag: "QueryPolicyError" })
+})
+
+test("prepared deletes reject self-membership and unconditional correlated EXISTS", async () => {
+  const single = Q.select({ id: users.id })
+  const rows = await Effect.runPromise(Effect.gen(function*() {
+    const executor = Lite.Executor.make().pipe(Executor.requireMutationFilter)
+    yield* executor.execute(Q.createTable(users))
+    yield* executor.execute(Q.insert(users, { id: 1 }))
+    yield* executor.execute(Q.insert(users, { id: 2 }))
+    for (const predicate of [
+      Q.in(users.id, users.id), Q.in(users.id, 4, users.id), Q.not(Q.notIn(users.id, users.id)),
+      Q.between(users.id, users.id, users.id), Q.exists(single), Q.inSubquery(users.id, single)
+    ]) {
+      const result = yield* Effect.flip(executor.prepare(write.pipe(Q.where(predicate))).execute)
+      expect(result).toMatchObject({ _tag: "QueryPolicyError", policy: "requireMutationFilter" })
+    }
+    yield* executor.execute(write.pipe(Q.where(Q.not(Q.exists(single)))))
+    yield* executor.execute(write.pipe(Q.where(Q.exists(single.pipe(Q.where(Q.eq(users.id, 1)))))))
+    return yield* executor.execute(read)
+  }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))))
+  expect(rows).toEqual([{ id: 2 }])
 })
 
 test("empty IN lists from untyped callers follow SQLite's truth table", async () => {

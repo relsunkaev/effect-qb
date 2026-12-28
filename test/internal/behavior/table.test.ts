@@ -398,19 +398,15 @@ describe("table definitions", () => {
     )
   })
 
-  test("table definitions trust nullable primary-key metadata without runtime validation", () => {
-    const users = StdRoot.Table.make("nullable_pk_users", {
+  test("raw primary-key metadata rejects nullable columns", () => {
+    expect(() => StdRoot.Table.make("nullable_pk_users", {
       id: StdRoot.Column.uuid().pipe(StdRoot.Column.nullable)
     }).pipe(
       StdRoot.Table.option(unsafeAny({
         kind: "primaryKey",
         columns: ["id"]
       }))
-    )
-
-    expect(users[StdRoot.Table.OptionsSymbol]).toEqual(
-      expect.arrayContaining([expect.objectContaining({ kind: "primaryKey", columns: ["id"] })])
-    )
+    )).toThrow("Primary key column 'nullable_pk_users.id' cannot be nullable")
   })
 
   test("table definitions trust empty non-index option column lists without runtime validation", () => {

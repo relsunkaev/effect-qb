@@ -1,4 +1,5 @@
 import { makeDatatypeModule, type DatatypeModule } from "../../internal/datatypes/define.js"
+import { encodeJson } from "../../internal/runtime/driver-value-mapping.js"
 import type * as Expression from "../../internal/scalar.js"
 import { sqliteDatatypeFamilies, sqliteDatatypeKinds } from "./spec.js"
 
@@ -42,7 +43,7 @@ type SqliteJsonWitness = Expression.DbType.Base<"sqlite", "json"> & {
 sqliteDatatypeModule.json = () => ({
   ...baseDatatypes.json(),
   driverValueMapping: {
-    toDriver: (value: unknown) => JSON.stringify(value)
+    toDriver: encodeJson
   }
 }) as SqliteJsonWitness
 

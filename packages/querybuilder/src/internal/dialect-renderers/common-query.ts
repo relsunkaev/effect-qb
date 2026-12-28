@@ -2,7 +2,8 @@ import * as Schema from "effect/Schema"
 import * as Expression from "../scalar.js"
 import * as Table from "../table.js"
 import type * as Query from "../query/plan.js"
-import { expressionNode } from "../query/visitor.js"
+import { groupingKeyOfExpression } from "../grouping-key.js"
+import { expressionChildren, expressionNode, type QueryScope } from "../query/visitor.js"
 import type * as QueryAst from "../query/ast.js"
 import type { RenderState, SqlDialect, RenderedAst } from "../dialect.js"
 import { flattenSelection, type FlattenedProjection, type Projection } from "../projections.js"
@@ -136,12 +137,54 @@ export const renderProjectedExpression = (
   return sql
 }
 
+type StatementAst = QueryAst.Ast<Record<string, unknown>, string, QueryAst.QueryStatement>
+
+// HAVING and aggregate ORDER BY expressions can turn a plain SELECT into
+// a grouped query. Each nested SELECT validates its own expressions.
+const validateGrouping = (ast: StatementAst, fields: readonly FlattenedProjection[]): void => {
+  if (!ast.groupBy.length && !ast.having.length &&
+    !fields.some(({ expression }) => expression[Expression.TypeId].kind === "aggregate") &&
+    !ast.distinctOn?.some(value => value[Expression.TypeId].kind === "aggregate") &&
+    !ast.orderBy.some(({ value }) => value[Expression.TypeId].kind === "aggregate")) return
+  const keys = new Set(ast.groupBy.map(groupingKeyOfExpression))
+  const check = (value: Expression.Any | undefined): void => {
+    if (!value) return
+    const node = expressionNode(value)
+    if (node.kind === "count" || node.kind === "sum" || node.kind === "avg" ||
+        node.kind === "min" || node.kind === "max") return
+    if (node.kind === "customSql" && value[Expression.TypeId].kind === "aggregate") return
+    if (keys.size && keys.has(groupingKeyOfExpression(value))) return
+    if (node.kind === "column") {
+      if (node.tableName !== ast.from?.tableName && !ast.joins.some(join => node.tableName === join.tableName)) return
+      throw new Error(`Column '${node.tableName}.${node.columnName}' must appear in GROUP BY or an aggregate`)
+    }
+    expressionChildren(node, check, subquery => {
+      // Only correlated references belong to this GROUP BY. Stop at any
+      // intervening source that shadows an outer alias.
+      subquery.visitQuery(subquery.plan, {
+        expression(scope, expression, column) {
+          if (column.kind !== "column") return
+          for (let owner: QueryScope | undefined = scope; owner; owner = owner.parent) {
+            if (owner.aliases.has(column.tableName)) return
+          }
+          check(expression)
+        }
+      })
+    })
+  }
+  for (const { expression } of fields) check(expression)
+  for (const item of ast.distinctOn ?? []) check(item)
+  for (const { predicate } of ast.having) check(predicate)
+  for (const { value } of ast.orderBy) check(value)
+}
+
 export const renderSelectionList = (
-  selection: Record<string, unknown>,
+  ast: StatementAst,
   state: RenderState,
   dialect: SqlDialect
 ): RenderedAst => {
-  const flattened = flattenSelection(selection)
+  const flattened = flattenSelection(ast.select)
+  if (ast.kind === "select") validateGrouping(ast, flattened)
   const projections = selectionProjections(flattened)
   const sql = flattened.map(({ expression, alias }) => {
     const value = renderProjectedExpression(expression, state, dialect)

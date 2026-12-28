@@ -1,6 +1,6 @@
 import { renderDdlExpressionSql, type TableModel, type ColumnModel } from "effect-qb/postgres/metadata"
 import { astVisitor, parse, type Expr as PgSqlExpr } from "pgsql-ast-parser"
-import { parseIdentifierPart } from "./postgres-identifier.js"
+import { parseIdentifierPart, quote } from "./postgres-identifier.js"
 import { inferPostgresTypeKind } from "./postgres-type-utils.js"
 
 export const objectKey = (
@@ -94,6 +94,71 @@ export const generatedColumnInputs = (sql: string): ReadonlySet<string> | undefi
   }
 }
 
+// pgsql-ast-parser cannot parse COLLATE. Read whole tokens so comments can
+// separate names, quoted identifiers can adjoin keywords, and strings cannot
+// introduce clauses. PostgreSQL block comments can nest.
+const expressionTokens = (sql: string) => {
+  const lexer = /--[^\r\n]*|\/\*|::|(\$(?:[a-z_][a-z0-9_]*)?\$)|e'(?:''|\\[\s\S]|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|[a-z_][a-z0-9_$]*|\S/gi
+  const tokens: { text: string; index: number }[] = []
+  let token
+  while ((token = lexer.exec(sql))) {
+    if (token[0].startsWith("--")) continue
+    if (token[0] === "/*") {
+      const delimiter = /\/\*|\*\//g
+      delimiter.lastIndex = lexer.lastIndex
+      let depth = 1
+      while (depth > 0) {
+        const part = delimiter.exec(sql)
+        if (!part) return tokens
+        depth += part[0] === "/*" ? 1 : -1
+      }
+      lexer.lastIndex = delimiter.lastIndex
+      continue
+    }
+    if (token[1]) {
+      const end = sql.indexOf(token[1], lexer.lastIndex)
+      if (end < 0) return tokens
+      lexer.lastIndex = end + token[1].length
+    }
+    tokens.push({ text: token[0], index: token.index })
+  }
+  return tokens
+}
+
+const qualifiedNameAt = (tokens: ReturnType<typeof expressionTokens>, offset: number) => {
+  const nameAt = (index: number) => {
+    const token = tokens[index]
+    const part = token && parseIdentifierPart(token.text, 0)
+    return part && (part.quoted ? part.value : part.value.toLowerCase())
+  }
+  const first = nameAt(offset)
+  if (!first) return undefined
+  const second = tokens[offset + 1]?.text === "." ? nameAt(offset + 2) : undefined
+  return second ? { schema: first, name: second, last: offset + 2 } : { name: first, last: offset }
+}
+
+export const extractCollations = (sql: string) => {
+  if (!/collate/i.test(sql)) return { input: sql, trailing: undefined }
+  const tokens = expressionTokens(sql)
+  let start = 0
+  let input = ""
+  let trailing: string | undefined
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+    if (token.text.toLowerCase() !== "collate") continue
+    const clause = qualifiedNameAt(tokens, i + 1)
+    if (!clause) continue
+    i = clause.last
+    trailing = !start && tokens.slice(i + 1).every(token => token.text === ")")
+      ? (clause.schema ? quote(clause.schema) + "." : "") + quote(clause.name)
+      : undefined
+    input += sql.slice(start, token.index) + " "
+    const last = tokens[i]!
+    start = last.index + last.text.length
+  }
+  return { input: input + sql.slice(start), trailing }
+}
+
 /** Only literal regclass references and explicit casts establish static dependencies. */
 export const collectExpressionReferences = (
   sql: string,
@@ -102,7 +167,7 @@ export const collectExpressionReferences = (
   fallbackSchemaName?: string,
   mode: "expression" | "query" = "expression"
 ): void => {
-  if (!/nextval|currval|setval|::|cast\s*\(/i.test(sql)) return
+  if (!/nextval|currval|setval|::|cast/i.test(sql)) return
   const visitor = astVisitor((visitor) => ({
     call: (call) => {
       if (["nextval", "currval", "setval"].includes(call.function.name.toLowerCase()) && call.args.length > 0 &&
@@ -121,13 +186,27 @@ export const collectExpressionReferences = (
     }
   }))
   try {
+    const { input } = extractCollations(sql)
     if (mode === "query") {
-      for (const query of parse(sql)) visitor.statement(query)
+      for (const query of parse(input)) visitor.statement(query)
     } else {
-      visitor.expr(parse(sql, "expr"))
+      visitor.expr(parse(input, "expr"))
     }
   } catch {
-    // Some extensions have syntax that the optional expression parser cannot represent.
+    // A dollar-quoted literal or an unsupported operator can defeat the AST
+    // parser. Still honor explicit type names, excluding aliases and strings.
+    const tokens = expressionTokens(sql)
+    const casts: boolean[] = []
+    for (const [i, token] of tokens.entries()) {
+      const text = token.text.toLowerCase()
+      if (text === "(") casts.push(tokens[i - 1]?.text.toLowerCase() === "cast")
+      if (text === ")") casts.pop()
+      if (text !== "::" && !(text === "as" && casts.at(-1))) continue
+      const type = qualifiedNameAt(tokens, i + 1)
+      if (!type) continue
+      const key = objectKey(type.schema ?? fallbackSchemaName, type.name)
+      if (knownTypes.has(key)) increment(counts.enumUsageByKey, key)
+    }
   }
 }
 

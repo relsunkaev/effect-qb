@@ -71,9 +71,84 @@ const first: number | null = row.first
 const required: number = row.first
 `]
 
+// Instantiate the table helpers on 100 different tables, including a wide one.
+// Generate actual fields rather than measuring a mapped type that describes them.
+const largeSchema = () => [
+  ...imports,
+  ...Array.from({ length: 100 }, (_, i) => {
+    const fields = Array.from({ length: i === 0 ? 128 : 24 }, (_, j) =>
+      `  field${j}: ${j % 2 ? "Column.int()" : "Column.text().pipe(Column.nullable)"}`)
+    return `const t${i} = Table.make("records_${i}", {
+  id: Column.int().pipe(Column.primaryKey),
+${fields.join(",\n")}
+})
+declare const item${i}: Table.InsertOf<typeof t${i}>
+const number${i}: number = item${i}.field23`
+  }),
+  "const last: number = item0.field127",
+  "// @ts-expect-error the final nullable column is optional on insert",
+  "const required: string = item0.field126"
+]
+
+// Each literal exercises exact row checking. Array.from in the measured
+// program would infer a single element type regardless of the batch size.
+const bulkInsert = () => [
+  ...imports,
+  'import * as Pg from "effect-qb/postgres"',
+  `const events = Table.make("events", {
+  id: Column.int().pipe(Column.primaryKey),
+  name: Column.text(),
+  payload: Pg.Column.jsonb(Schema.Struct({ count: Schema.NumberFromString }))
+})
+const rows = [`,
+  ...Array.from({ length: 128 }, (_, i) => `  { id: ${i}, name: "event_${i}", payload: { count: ${i} } },`),
+  `] as const
+Pg.Executor.insertMany(events, rows)
+const batch: readonly Table.InsertOf<typeof events>[] = rows
+Pg.Executor.insertMany(events, batch)
+// @ts-expect-error even the last row requires a decoded number
+Pg.Executor.insertMany(events, [...rows, { id: 128, name: "bad", payload: { count: "1" } }])`
+]
+
+const publicImports = async () => {
+  const imports: string[] = []
+  const modules: string[] = []
+  for (const dir of ["querybuilder", "database"]) {
+    const manifest = await Bun.file(`packages/${dir}/package.json`).json()
+    for (const key of Object.keys(manifest.exports)) {
+      const path = JSON.stringify(key.replace(/^\./, manifest.name))
+      const namespace = `api${imports.length}`
+      imports.push(key === "./package.json"
+        ? `import ${namespace} from ${path} with { type: "json" }`
+        : `import * as ${namespace} from ${path}`)
+      modules.push(`  ${path}: typeof ${namespace}`)
+    }
+  }
+  // An unused namespace re-export on its own costs zero instantiations.
+  // Enumerate the public names so each entry point is actually inspected.
+  return [...imports, "type Modules = {", ...modules, "}", `
+type PublicName = {
+  [Path in keyof Modules]: \`\${Path}:\${keyof Modules[Path] & string}\`
+}[keyof Modules]
+const query: PublicName = "effect-qb:Query"
+const config: PublicName = "effect-db:defineConfig"
+// @ts-expect-error a database CLI export cannot be imported from the query builder
+const wrong: PublicName = "effect-qb:defineConfig"`]
+}
+
+// Exercise the same exported tables, queries, statements and bulk writes that
+// packed consumers must be able to publish in their own declaration files.
+const declarations = ["schema", "query", "writes", "statement"]
+const declarationProject = async () => {
+  for (const name of declarations) {
+    await Bun.write(join(benchDir, "consumer", `${name}.ts`), Bun.file(`scripts/fixtures/packed-${name}.ts`))
+  }
+  return declarations.map(name => `export * as ${name} from "./consumer/${name}.js"`)
+}
+
 // Gate both the number of types created and generic instantiations. The type
 // ceilings allow roughly 20–35% over the pinned compiler's measured counts.
-// Keep timing diagnostic because it depends on the host.
+// Leave more headroom on timing because it depends on the host.
 const budgets: Record<string, { types: number; instantiations: number }> = {
   postgres: { types: 2000, instantiations: 500 },
   mysql: { types: 2000, instantiations: 500 },
@@ -82,7 +157,14 @@ const budgets: Record<string, { types: number; instantiations: number }> = {
   twentyFourQueries: { types: 41000, instantiations: 360000 },
   composition: { types: 43000, instantiations: 180000 },
   nested: { types: 26000, instantiations: 105000 },
-  errors: { types: 82000, instantiations: 72000 }
+  errors: { types: 82000, instantiations: 72000 },
+  largeSchema: { types: 16000, instantiations: 195000 },
+  deepJson: { types: 15000, instantiations: 58000 },
+  bulkInsert: { types: 51000, instantiations: 20000 },
+  mutations: { types: 38000, instantiations: 135000 },
+  nestedCtes: { types: 26000, instantiations: 110000 },
+  publicImports: { types: 1700, instantiations: 110 },
+  declarations: { types: 310000, instantiations: 905000 }
 }
 
 const checkBudget = (name: string, value: number, maximum: number) => {
@@ -98,7 +180,7 @@ const runCompiler = async (command: string[]) => {
   return output
 }
 
-const metrics = ["Types", "Instantiations", "Memory used", "Check time", "Total time"]
+const commonMetrics = ["Types", "Instantiations", "Memory used", "Check time", "Total time"]
 
 try {
   await symlink(resolve("node_modules"), join(benchDir, "node_modules"), "dir")
@@ -109,6 +191,13 @@ try {
     entries.push(["composition", [await Bun.file("scripts/fixtures/query-composition-benchmark.ts").text()]])
     entries.push(["nested", nested])
     entries.push(["errors", [await Bun.file("scripts/fixtures/error-narrowing-benchmark.ts").text()]])
+    entries.push(["largeSchema", largeSchema()])
+    entries.push(["deepJson", [await Bun.file("scripts/fixtures/deep-json-benchmark.ts").text()]])
+    entries.push(["bulkInsert", bulkInsert()])
+    entries.push(["mutations", [await Bun.file("scripts/fixtures/mutation-benchmark.ts").text()]])
+    entries.push(["nestedCtes", [await Bun.file("scripts/fixtures/nested-cte-benchmark.ts").text()]])
+    entries.push(["publicImports", await publicImports()])
+    entries.push(["declarations", await declarationProject()])
   }
   if (values.check) {
     for (const [name, maximum] of Object.entries({ querybuilder: 2450000, database: 50000 })) {
@@ -122,6 +211,8 @@ try {
   }
   for (const [name, source] of entries) {
     const project = `${name}.json`
+    const emit = name === "declarations"
+    const metrics = emit ? [...commonMetrics, "Emit time"] : commonMetrics
     await Bun.write(join(benchDir, `${name}.ts`), source.join("\n") + "\n")
     await Bun.write(join(benchDir, project), JSON.stringify({
       compilerOptions: {
@@ -131,7 +222,7 @@ try {
         skipLibCheck: true,
         exactOptionalPropertyTypes: true,
         types: [],
-        noEmit: true
+        ...(emit ? { declaration: true, emitDeclarationOnly: true, outDir: "dist" } : { noEmit: true })
       },
       files: [`./${name}.ts`]
     }))
@@ -146,15 +237,29 @@ try {
     }
     const median = Object.fromEntries(metrics.map((metric, index) =>
       [metric, samples.map((sample) => sample[index]!).sort((a, b) => a - b)[2]!]))
+    if (emit) {
+      let bytes = 0
+      for (const file of [name, ...declarations.map(source => `consumer/${source}`)]) {
+        const declaration = Bun.file(join(benchDir, "dist", `${file}.d.ts`))
+        if (!declaration.size) throw new Error(`Missing declarations for ${file}`)
+        bytes += declaration.size
+      }
+      median["Declaration bytes"] = bytes
+      checkBudget("consumer declaration bytes", bytes, 145000)
+      checkBudget("median declaration emit time (s)", median["Emit time"]!, 1)
+    }
     console.log(name, median)
     const budget = budgets[name]
     if (!budget) throw new Error(`Missing benchmark budget for ${name}`)
     checkBudget(`${name} types`, median.Types!, budget.types)
     checkBudget(`${name} instantiations`, median.Instantiations!, budget.instantiations)
-    checkBudget(`${name} memory (KiB)`, median["Memory used"]!, 256 * 1024)
+    // The emitting project holds the inferred shapes of all four packed
+    // consumer modules together. Keep check-only workloads on their old limits.
+    checkBudget(`${name} memory (KiB)`, median["Memory used"]!, (emit ? 320 : 256) * 1024)
     // Structural counts catch small changes. A separate time limit catches
     // compiler slowdowns even when the same number of types are instantiated.
-    checkBudget(`${name} median check time (s)`, median["Check time"]!, 1)
+    checkBudget(`${name} median check time (s)`, median["Check time"]!, emit ? 2 : 1)
+    if (name === "publicImports") checkBudget("median import total time (s)", median["Total time"]!, 1)
   }
   if (traceDir !== undefined) {
     // The native compiler supplies the timed samples. TypeScript's JS compiler supplies the trace.

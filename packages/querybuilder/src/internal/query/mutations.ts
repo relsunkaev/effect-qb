@@ -36,6 +36,9 @@ type MutationRow = Record<string, unknown>
 
 const writableColumns = (target: Table.AnyTable, record: MutationRow, action: "insert" | "update") => {
   Table.assertWritable(target)
+  if (record === null || typeof record !== "object" || Array.isArray(record)) {
+    throw new Error(`${action} values must be a record`)
+  }
   const { fields } = target[Table.TypeId]
   const columns = Object.keys(record)
   for (const name of columns) {
@@ -47,12 +50,18 @@ const writableColumns = (target: Table.AnyTable, record: MutationRow, action: "i
 
 const assignmentsFor = (
   target: TargetColumns, values: MutationRow, action: "insert" | "update", tableName?: string
-): readonly AssignmentClause[] =>
-  writableColumns(target, values, action).map(columnName => ({
+): readonly AssignmentClause[] => {
+  const columns = writableColumns(target, values, action)
+  // Multi-table UPDATE needs at least one assignment across all targets.
+  if (action === "update" && tableName === undefined && columns.length === 0) {
+    throw new Error("UPDATE requires at least one assignment")
+  }
+  return columns.map(columnName => ({
     ...(tableName === undefined ? {} : { tableName }),
     columnName,
     value: toMutationValueExpression(values[columnName], target[columnName]!)
   }))
+}
 
 const insertColumns = (target: Table.AnyTable, record: MutationRow): [string, ...string[]] => {
   const [head, ...tail] = writableColumns(target, record, "insert")
@@ -172,7 +181,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
         action: "doNothing",
         target: ctx.buildConflictTarget(insertTarget, target)
       }).target
-      const updateAssignments = options.update
+      const updateAssignments = options.update !== undefined
         ? assignmentsFor(insertTarget, options.update, "update")
         : []
       const updateWhere = options.where === undefined
@@ -212,11 +221,17 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
   const update = (target: any, values: Record<string, unknown>) => {
     const targets = ctx.mutationTargetClauses(target)
     const primaryTarget = targets[0]!
+    const targetNames = new Set(targets.map((entry: any) => entry.tableName))
+    if (Array.isArray(target)) {
+      for (const name of Object.keys(values)) {
+        if (!targetNames.has(name)) throw new Error(`unknown update target '${name}'`)
+      }
+    }
     const assignments = Array.isArray(target)
       ? targets.flatMap(({ source, tableName }) =>
-          assignmentsFor(source, (values as Record<string, MutationRow>)[tableName] ?? {}, "update", tableName))
+          assignmentsFor(source, Object.hasOwn(values, tableName) ? (values as Record<string, MutationRow>)[tableName]! : {}, "update", tableName))
       : assignmentsFor(target, values, "update")
-    const targetNames = new Set(targets.map((entry: any) => entry.tableName))
+    if (assignments.length === 0) throw new Error("UPDATE requires at least one assignment")
     const required = assignments
       .flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
       .filter((name, index, list) => !targetNames.has(name) && list.indexOf(name) === index)
@@ -240,7 +255,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
   const upsert = (target: any, values: Record<string, unknown>, conflictColumns: string | readonly string[], updateValues?: Record<string, unknown>) => {
     const { sourceName, sourceBaseName } = ctx.targetSourceDetails(target)
     const assignments = assignmentsFor(target, values, "insert")
-    const updateAssignments = updateValues ? assignmentsFor(target, updateValues, "update") : []
+    const updateAssignments = updateValues !== undefined ? assignmentsFor(target, updateValues, "update") : []
     const required = [
       ...assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies)),
       ...updateAssignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
@@ -334,17 +349,27 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
   const merge = (target: any, source: any, on: any, options: any = {}) => {
     const { sourceName: targetName, sourceBaseName: targetBaseName } = ctx.targetSourceDetails(target)
     const { sourceName: usingName, sourceBaseName: usingBaseName } = ctx.sourceDetails(source)
+    if (targetName === usingName) throw new Error("MERGE source and target must have different names")
     const onExpression = ctx.toDialectExpression(on)
     const matched = options.whenMatched
     const notMatched = options.whenNotMatched
-    const matchedPredicate = matched?.predicate ? ctx.toDialectExpression(matched.predicate) : undefined
-    const matchedAssignments = matched && "update" in matched && matched.update
-      ? assignmentsFor(target, matched.update, "update")
+    if (!matched && !notMatched) throw new Error("MERGE requires at least one action")
+    const deletion = matched?.delete
+    const changes = matched?.update
+    if (matched && (deletion === undefined ? changes === undefined : deletion !== true || changes !== undefined)) {
+      throw new Error("MERGE WHEN MATCHED requires one UPDATE or DELETE action")
+    }
+    const matchedPredicate = matched?.predicate === undefined ? undefined : ctx.toDialectExpression(matched.predicate)
+    const matchedAssignments = changes !== undefined
+      ? assignmentsFor(target, changes, "update")
       : []
-    const notMatchedPredicate = notMatched?.predicate ? ctx.toDialectExpression(notMatched.predicate) : undefined
+    const notMatchedPredicate = notMatched?.predicate === undefined ? undefined : ctx.toDialectExpression(notMatched.predicate)
     const notMatchedAssignments = notMatched
       ? assignmentsFor(target, notMatched.values, "insert")
       : []
+    if (notMatched && notMatchedAssignments.length === 0) {
+      throw new Error("MERGE WHEN NOT MATCHED requires at least one insert value")
+    }
     const required = [
       ...Object.keys(onExpression[Expression.TypeId].dependencies),
       ...matchedAssignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies)),
@@ -388,7 +413,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
         kind: "merge",
         on: onExpression,
         whenMatched: matched
-          ? ("delete" in matched && matched.delete
+          ? (deletion === true
             ? {
                 kind: "delete",
                 predicate: matchedPredicate

@@ -32,7 +32,7 @@ export type { BinaryResult as NumericBinaryResult, UnaryResult as NumericUnaryRe
 export type { WindowResult } from "./internal/analytics.js"
 export type { Source } from "./internal/row-set.js"
 export type {
-  AsCurriedInput, AsCurriedResult, ClauseTable, FromPlan, InsertFromConstraint, InsertFromResult,
+  AsCurriedInput, AsCurriedResult, ClauseTable, FromPlan, InsertFromConstraint, InsertFromResult, MergeResult,
   SelectFromConstraint, SelectFromResult,
   UnnestOutputShape, UpdateFromConstraint, UpdateFromResult, ValuesOutputShape
 } from "./internal/query/dsl-source-types.js"
@@ -54,8 +54,8 @@ export type { JsonMutationResult } from "./internal/query/dsl-json-types.js"
 export type { KeySegment, IndexSegment } from "./internal/json/path.js"
 export type { RenderedQuery } from "./internal/renderer.js"
 export type {
-  AvailableAfterJoin, DerivedLeafExpression, DerivedProjectionCompatiblePlan, DerivedTableCompatiblePlan,
-  Plan, TableFunctionSource, UnnestSource, ValuesInput, ValuesSource
+  AddAvailable, AvailableAfterJoin, DerivedLeafExpression, DerivedProjectionCompatiblePlan, DerivedTableCompatiblePlan,
+  Plan, PlanRequirements, TableFunctionSource, UnnestSource, ValuesInput, ValuesSource
 } from "./internal/query/plan-types.js"
 export type { EmptyContext, Context as PredicateContext } from "./internal/predicate/context.js"
 export type { AllFormula, AnyFormula, AtomFormula, FalseFormula, NotFormula, TrueFormula } from "./internal/predicate/formula.js"

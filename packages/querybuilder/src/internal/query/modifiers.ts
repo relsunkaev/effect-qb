@@ -122,6 +122,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const sourceRequired = sourceRequiredList(sourceLike)
 
       if (currentQuery.statement === "select") {
+        if (currentAst.from) throw new Error("SELECT accepts only one FROM source. Use a join for additional sources.")
         const nextAvailable = {
           [sourceName]: {
             name: sourceName,

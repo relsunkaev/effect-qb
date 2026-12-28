@@ -4,7 +4,7 @@ import { objectKey, parseQualifiedNameLiteral } from "./postgres-catalog-refs.js
 import { comparableDefault, comparableDomainCheck } from "./postgres-default.js"
 import { validateConstraint, type PendingChange } from "./postgres-operation.js"
 import { qualify, quote } from "./postgres-schema-sql.js"
-import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "./postgres-type-utils.js"
+import { canonicalizePostgresTypeName, comparableTypeName, inferPostgresTypeKind } from "./postgres-type-utils.js"
 
 type Check = DomainModel["checks"][number]
 const constraint = ({ name, sql, validated }: Check) =>
@@ -68,7 +68,7 @@ export const diffDomains = (source: SchemaModel, database: SchemaModel): readonl
         kind: "createDomain", object, key, after, summary: `create domain ${key}`,
         safe: true, destructive: false
       })
-    } else if (canonicalizePostgresTypeName(before.baseType) !== canonicalizePostgresTypeName(after.baseType)) {
+    } else if (comparableTypeName(before.baseType) !== comparableTypeName(after.baseType)) {
       changes.push({
         kind: "manual", object, key, before, after, summary: `change base type of domain ${key} from ${before.baseType} to ${after.baseType}`,
         safe: false, destructive: false

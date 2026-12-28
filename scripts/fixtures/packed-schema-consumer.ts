@@ -2,12 +2,15 @@ import type * as Effect from "effect/Effect"
 import type { BaseSelectType, BigIntString, InstantString, LocalDateString } from "effect-qb"
 import type { BulkInsertError, PostgresDriverError, PostgresErrorFields, PostgresErrorLike, PostgresQueryContext } from "effect-qb/postgres"
 import { Column, Query, Table } from "effect-qb"
-import { AccountRecord, accounts, archived, documents, insertMeasurements, measurements, nullableDocuments, positive, readingIds, readings, recent } from "./dist/schema.js"
+import { AccountRecord, accounts, archived, documents, indexed, insertMeasurements, measurements, nullableDocuments, positive, readingIds, readings, recent } from "./dist/schema.js"
 import { recordMeasurements } from "./dist/writes.js"
 
 const account: Table.InsertOf<typeof accounts> = { id: "a1", profile: { count: 2 } }
 const document: Table.InsertOf<typeof documents> = { id: 1, payload: { count: 2 } }
 const archive: Table.InsertOf<typeof archived> = { profile: { count: 2 } }
+const change: Table.UpdateOf<typeof indexed> = { label: null }
+// @ts-expect-error emitted declarations retain the key selected after the index
+const invalidChange: Table.UpdateOf<typeof indexed> = { id: 1 }
 const nullableDocument: Table.InsertOf<typeof nullableDocuments> = { payload: null }
 const accountRecord: Table.InsertOf<typeof AccountRecord> = { id: 1, profile: { count: 2 } }
 

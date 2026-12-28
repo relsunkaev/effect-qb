@@ -1,7 +1,8 @@
 import type { ColumnModel, EnumModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { enumKey, tableKey, normalizeDdlExpressionSql } from "effect-qb/postgres/metadata"
-import { canonicalizePostgresTypeName } from "./postgres-type-utils.js"
-import { indexKeysOf, isKnownConstraintOption } from "./postgres-schema-sql.js"
+import { canonicalizePostgresTypeName, comparableTypeName } from "./postgres-type-utils.js"
+import { indexKeysOf, isKnownConstraintOption, qualify } from "./postgres-schema-sql.js"
+import { parseQualifiedNameLiteral } from "./postgres-catalog-refs.js"
 import { renderPlan } from "./postgres-operation-sql.js"
 import {
   cyclicForeignKeys,
@@ -29,10 +30,25 @@ const objectId = ({ kind, schemaName, name }: TableModel | EnumModel) =>
 const quoteLiteral = (value: string): string =>
   `'${value.replaceAll("'", "''")}'`
 
+// Declarations identify the enum or domain element; PostgreSQL identifies
+// its array as a base type. Use the qualified SQL name for both.
+const namedType = ({ typeKind, typeSchema }: ColumnModel) =>
+  typeKind === "e" || typeKind === "d" || (typeSchema !== undefined && typeSchema !== "pg_catalog")
+
+const columnType = (column: ColumnModel): string => {
+  const { ddlType, typeSchema } = column
+  if (namedType(column)) {
+    const base = ddlType.replace(/(?:\[\])+$/, "")
+    const name = parseQualifiedNameLiteral(base)
+    if (name && !name.schemaName) return comparableTypeName(qualify(typeSchema, name.name) + ddlType.slice(base.length))
+  }
+  return comparableTypeName(ddlType)
+}
+
 const columnSignature = (column: ColumnModel): string =>
   JSON.stringify({
-    ddlType: canonicalizePostgresTypeName(column.ddlType),
-    dbTypeKind: canonicalizePostgresTypeName(column.dbTypeKind),
+    ddlType: columnType(column),
+    dbTypeKind: namedType(column) ? undefined : canonicalizePostgresTypeName(column.dbTypeKind),
     nullable: column.nullable,
     hasDefault: column.hasDefault,
     generated: column.generated,
@@ -271,10 +287,11 @@ const alterColumn = (
   const desired = toColumnSnapshot(source)
   const operations: PendingChange[] = []
   let current = original
-  const from = canonicalizePostgresTypeName(db.ddlType)
-  const to = canonicalizePostgresTypeName(source.ddlType)
+  const from = columnType(db)
+  const to = columnType(source)
   const limit = (type: string) => /^varchar\((\d+)\)$/.exec(type)?.[1]
-  const widening = limit(from) !== undefined && (to === "varchar" || Number(limit(to)) > Number(limit(from)))
+  const widening = limit(from) !== undefined && (to === "varchar" || Number(limit(to)) > Number(limit(from))) &&
+    [db, source].every(c => (!c.typeKind || c.typeKind === "b") && (!c.typeSchema || c.typeSchema === "pg_catalog"))
   if ((from !== to && !widening) ||
     db.generated !== source.generated || comparableDefault(db.generatedSql, db.ddlType) !== comparableDefault(source.generatedSql, source.ddlType) ||
     db.identity?.generation !== source.identity?.generation ||
