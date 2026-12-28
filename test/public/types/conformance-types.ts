@@ -15,6 +15,8 @@ type Matches = {
   [K in keyof Cases]:
     Equal<Query.DialectsOf<Cases[K]["plan"]>, ExpectedDialects<Cases[K]>> extends false ? `${K} dialects` :
     Equal<Query.RequirementsOf<Cases[K]["plan"]>, Cases[K]["requirements"][number]> extends false ? `${K} requirements` :
+    Cases[K]["rows"] extends readonly [] ? true :
+    Equal<keyof Cases[K]["rows"][number], keyof Rows<K>> extends false ? `${K} columns` :
     Cases[K]["rows"][number] extends Rows<K> ? true : `${K} rows`
 }
 type Matrix = Assert<Matches[keyof Matches]>

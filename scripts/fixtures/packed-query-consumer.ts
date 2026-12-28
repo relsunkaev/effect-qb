@@ -1,7 +1,10 @@
 import { Query, Scalar } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import * as My from "effect-qb/mysql"
-import { docs, read, joined, readWhere, readIds, insertDoc, updateDoc, score, token } from "./dist/query.js"
+import {
+  allIds, arrays, byTitle, docs, fromDocs, fromView, grouped, insertDoc, joined, maybeFirst, nestedPages, onlyFirst, pageSize,
+  read, readIds, readWhere, returnId, rows, score, token, updateDoc, withExtra
+} from "./dist/query.js"
 
 const id: number = ({} as Query.ResultRow<typeof readIds>).id
 const body: string | null = ({} as Query.ResultRow<typeof joined>).body
@@ -18,3 +21,26 @@ const invalid: string = ({} as Query.ResultRow<typeof joined>).body
 My.Renderer.make().render(insertDoc)
 // @ts-expect-error exported id is still a number
 const invalidId: Query.ResultRow<typeof readIds> = { id: "1" }
+
+const first = Query.select({ id: docs.id }).pipe(fromDocs, onlyFirst, byTitle, pageSize)
+const firstId: 1 = ({} as Query.ResultRow<typeof first>).id
+// @ts-expect-error a reusable equality clause narrows the result to the literal 1
+const wrongFirst: Query.ResultRow<typeof first> = { id: 2 }
+const conditional = (enabled: boolean) => read.pipe(maybeFirst(enabled))
+const second: Query.ResultRow<ReturnType<typeof conditional>> = { id: 2 }
+Pg.Renderer.make().render(grouped)
+Pg.Renderer.make().render(read.pipe(withExtra(true)))
+Pg.Renderer.make().render(Query.insert(docs).pipe(Query.from(rows), returnId))
+Pg.Renderer.make().render(Query.insert(docs).pipe(Query.from(arrays), returnId))
+// @ts-expect-error exported RETURNING can only modify a mutation
+read.pipe(returnId)
+My.Renderer.make().render(allIds)
+Pg.Renderer.make().render(fromView)
+const stored: Query.ResultRow<typeof fromView> = { amount: "2" }
+// @ts-expect-error JSON paths project encoded strings through the view
+const decoded: Query.ResultRow<typeof fromView> = { amount: 2 }
+// @ts-expect-error PostgreSQL views retain their dialect across the declaration boundary
+My.Renderer.make().render(fromView)
+Pg.Renderer.make().render(nestedPages)
+// @ts-expect-error nested functions retain their engine constraints
+My.Renderer.make().render(nestedPages)

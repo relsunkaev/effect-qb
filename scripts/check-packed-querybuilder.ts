@@ -2,53 +2,13 @@ import { verifyRuntimeBundles } from "./check-runtime-bundles.js"
 import { build } from "esbuild"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { join } from "node:path"
 
 const cwd = process.cwd()
 const querybuilderPackageDir = join(cwd, "packages", "querybuilder")
 const databasePackageDir = join(cwd, "packages", "database")
 const postgresUrl = process.env.EFFECT_DB_SMOKE_POSTGRES_URL
 const tsgo = join(cwd, "node_modules", ".bin", "tsgo")
-
-const querybuilderTarballPath = async () => {
-  const proc = Bun.spawn([
-    "bunx",
-    "npm",
-    "pack",
-    "--json",
-    querybuilderPackageDir
-  ], {
-    cwd,
-    stdout: "pipe",
-    stderr: "inherit"
-  })
-  const stdout = await new Response(proc.stdout).text()
-  const exitCode = await proc.exited
-  if (exitCode !== 0) {
-    process.exit(exitCode)
-  }
-  const start = stdout.indexOf("[")
-  if (start === -1) {
-    throw new Error(`Failed to parse npm pack output:\n${stdout}`)
-  }
-  const parsed = JSON.parse(stdout.slice(start)) as ReadonlyArray<{ readonly filename: string }>
-  const filename = parsed[0]?.filename
-  if (filename === undefined) {
-    throw new Error(`npm pack did not return a filename:\n${stdout}`)
-  }
-  return resolve(cwd, filename)
-}
-
-const databaseTarballPath = async () => {
-  const packageJson = JSON.parse(await Bun.file(join(databasePackageDir, "package.json")).text()) as {
-    readonly name: string
-    readonly version: string
-  }
-  const packDir = await mkdtemp(join(tmpdir(), "effect-db-pack-"))
-  const filename = `${packageJson.name}-${packageJson.version}.tgz`
-  await run(["bun", "pm", "pack", "--destination", packDir], databasePackageDir)
-  return join(packDir, filename)
-}
 
 const run = async (
   command: string[],
@@ -124,7 +84,7 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
     module: "NodeNext",
     strict: true,
     exactOptionalPropertyTypes: true,
-    skipLibCheck: true,
+    skipLibCheck: false,
     types: []
   }
   await Bun.write(join(consumerDir, "tsconfig.schema.json"), JSON.stringify({
@@ -265,7 +225,7 @@ overrides:
 
 const verifyConsumer = async (effectVersion: string, packedTarball: string, packedDatabaseTarball: string) => {
   const consumerDir = await mkdtemp(join(tmpdir(), "effect-qb-pack-smoke-"))
-  const nodeOnlyBinDir = await mkdtemp(join(tmpdir(), "effect-db-node-bin-"))
+  const nodeOnlyBinDir = join(consumerDir, ".node-bin")
 
   try {
     await Bun.write(join(consumerDir, "package.json"), `${JSON.stringify({
@@ -468,6 +428,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
     if (nodePath === null) {
       throw new Error("Node.js is required for the packed effect-db smoke test")
     }
+    await mkdir(nodeOnlyBinDir)
     await symlink(nodePath, join(nodeOnlyBinDir, "node"))
     await Bun.write(join(consumerDir, "node-smoke.mjs"), `
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -575,19 +536,21 @@ if (!bodySucceeded || !Result.isFailure(result) || !(result.failure instanceof E
     }
   } finally {
     await rm(consumerDir, { recursive: true, force: true })
-    await rm(nodeOnlyBinDir, { recursive: true, force: true })
   }
 }
 
 const workspace = await Bun.file(join(cwd, "package.json")).json() as { devDependencies: Record<string, string> }
-const packedTarball = await querybuilderTarballPath()
-const packedDatabaseTarball = await databaseTarballPath()
+const packDir = await mkdtemp(join(tmpdir(), "effect-qb-artifacts-"))
 try {
+  const packedTarball = join(packDir, "effect-qb.tgz")
+  const packedDatabaseTarball = join(packDir, "effect-db.tgz")
+  // Mirror the release workflow, including prepack and workspace dependency resolution.
+  await run(["bun", "pm", "pack", "--filename", packedTarball, "--quiet"], querybuilderPackageDir)
+  await run(["bun", "pm", "pack", "--filename", packedDatabaseTarball, "--quiet"], databasePackageDir)
   await verifyPnpmCli(workspace.devDependencies.effect!, packedTarball, packedDatabaseTarball)
   for (const version of new Set([workspace.devDependencies.effect!, "4.0.0", "4.1.5", "4.2.0", "4.2.2"])) {
     await verifyConsumer(version, packedTarball, packedDatabaseTarball)
   }
 } finally {
-  await rm(packedTarball, { force: true })
-  await rm(dirname(packedDatabaseTarball), { recursive: true, force: true })
+  await rm(packDir, { recursive: true, force: true })
 }
