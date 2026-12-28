@@ -1,4 +1,5 @@
 import * as StdRoot from "effect-qb"
+import * as Pg from "effect-qb/postgres"
 import { expect, test } from "bun:test"
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -1399,6 +1400,16 @@ export const items = Pg.Schema.make("__SCHEMA__").table("items", {
     expect(JSON.parse(changed.stdout)).toMatchObject({
       drift: true, changes: [{ kind: "manual", member: "folded" }]
     })
+
+    await writeFile(schemaFile(workspace), source)
+    await execPostgres(`alter table "${schemaName}".items rename to inventory`)
+    const pull = await runCli("pull", "--config", configFile(workspace))
+    expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
+    const pulled = await import(schemaFile(workspace))
+    expect(Object.keys(pulled)).toEqual(["items"])
+    expect(Pg.Metadata.toTableModel(pulled.items).name).toBe("inventory")
+    const after = await runCli("check", ...args)
+    expect(after.exitCode, after.stdout + after.stderr).toBe(0)
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })
