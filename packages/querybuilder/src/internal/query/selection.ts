@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema"
 import * as ExpressionAst from "../expression-ast.js"
 import { dedupeGroupedExpressions } from "../grouping-key.js"
+import type { ReturningInputPlan, ReturningResult, ReturningSelection } from "./dsl-selection-types.js"
 import { makeExpression, makeRuntimePlan, getAst, updatePlan, selectionMetadata } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
@@ -25,13 +26,13 @@ export const groupBy = (...values: readonly Expression.Any[]) =>
     additionalRequired: values.flatMap((value) => Object.keys(value[Expression.TypeId].dependencies))
   })
 
-export const returning = (selection: Query.SelectionShape) =>
-  (plan: Query.Plan.Any) => {
+export const returning = <const Selection extends Query.SelectionShape>(selection: ReturningSelection<Selection>) =>
+  <P extends Query.Plan.Any>(plan: ReturningInputPlan<P>) => {
     const snapshot = selectionMetadata(selection)
     return updatePlan(plan, {
       ast: { select: snapshot.selection },
       additionalRequired: snapshot.required
-    })
+    }) as ReturningResult<P, Selection>
   }
 
 const assertStandalone = (value: Expression.Any) => {

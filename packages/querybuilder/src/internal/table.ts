@@ -599,6 +599,13 @@ export const createTableDialect = (table: AnyTable): string => {
   return dialects.values().next().value ?? "standard"
 }
 
+export const assertWritable = (source: unknown): void => {
+  if (typeof source === "object" && source !== null && TypeId in source &&
+    (source[TypeId] as { readonly kind?: string }).kind === "view") {
+    throw new Error("Cannot mutate a read-only view")
+  }
+}
+
 /** Minimal structural table-like contract used across helper APIs. */
 export interface AnyTable<Dialect extends string = string>
   extends Plan.RowSet<any, any, Record<string, Plan.AnySource>, Dialect> {

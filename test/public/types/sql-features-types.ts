@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { Check, Column, ForeignKey, Json, PrimaryKey, Query as Q, Table, Type, Unique } from "effect-qb"
+import { Check, Column, ForeignKey, Json, PrimaryKey, Query as Q, Statement, Table, Type, Unique } from "effect-qb"
 import * as My from "effect-qb/mysql"
 import * as Pg from "effect-qb/postgres"
 import * as Sq from "effect-qb/sqlite"
@@ -125,6 +125,16 @@ const conditional = notes.pipe(maybeLock, Q.orderBy(items.note))
 type Retained = Assert<Equal<Q.RequirementsOf<typeof conditional>, "rowLocking">>
 // @ts-expect-error A possible lock must be supported after further composition
 sqlite.render(conditional)
+const maybeLockedRead = Statement.make({ id: items.id }, ({ id }) =>
+  Q.select({ found: Q.exists(ids.pipe(Q.where(Q.eq(items.id, id)), maybeLock)) }))
+Pg.Executor.make().prepare(maybeLockedRead).execute({ id: 1 })
+My.Executor.make().prepare(maybeLockedRead).execute({ id: 1 })
+// @ts-expect-error preparation must retain a conditional lock inside a subquery
+Sq.Executor.make().prepare(maybeLockedRead)
+// @ts-expect-error compilation must reject the same statement
+Sq.Compiler.compile(maybeLockedRead)
+Sq.Executor.make().prepare(Statement.make({ id: items.id }, ({ id }) =>
+  Q.select({ found: Q.exists(ids.pipe(Q.where(Q.eq(items.id, id)), Q.when(false, Q.lock("update")))) })))
 const ordered = optional.pipe(Q.orderBy(items.note))
 const stillNullable: Q.ResultRow<typeof ordered> = { note: null }
 

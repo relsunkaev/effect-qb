@@ -93,12 +93,14 @@ type ReturningSelectionNonEmptyConstraint<Selection> =
       ? Selection & { readonly __effect_qb_error__: "effect-qb: returning(...) requires at least one selected expression" }
       : unknown
 
+export type ReturningSelection<Selection extends CoreQuery.SelectionShape> = Selection &
+  SelectionRootObjectConstraint<Selection> &
+  SelectionNestedNonEmptyConstraint<Selection> &
+  ReturningSelectionNonEmptyConstraint<Selection> &
+  CoreQuery.SelectionProjectionAliasCollisionConstraint<Selection>
+
 export type ReturningApi = <const Selection extends CoreQuery.SelectionShape>(
-  selection: Selection &
-    SelectionRootObjectConstraint<Selection> &
-    SelectionNestedNonEmptyConstraint<Selection> &
-    ReturningSelectionNonEmptyConstraint<Selection> &
-    CoreQuery.SelectionProjectionAliasCollisionConstraint<Selection>
+  selection: ReturningSelection<Selection>
 ) => ReturningModifier<Selection>
 
 export interface ReturningModifier<Selection extends CoreQuery.SelectionShape> {
@@ -110,6 +112,9 @@ export interface ReturningModifier<Selection extends CoreQuery.SelectionShape> {
 export type ReturningInputPlan<PlanValue extends CoreQuery.Plan.Any> = PlanValue & RequireMutationStatement<PlanValue>
 
 export type ReturningResult<PlanValue extends CoreQuery.Plan.Any, Selection extends CoreQuery.SelectionShape> =
+  PlanValue extends unknown ? ReturningBranch<PlanValue, Selection> : never
+
+type ReturningBranch<PlanValue extends CoreQuery.Plan.Any, Selection extends CoreQuery.SelectionShape> =
   CoreQuery.QueryPlan<
     Selection,
     Exclude<CoreQuery.RequiredOfPlan<PlanValue> | CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,

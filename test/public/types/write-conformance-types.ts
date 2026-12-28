@@ -1,4 +1,4 @@
-import { Query } from "effect-qb"
+import { Column, Query, Table } from "effect-qb"
 import * as My from "effect-qb/mysql"
 import * as Pg from "effect-qb/postgres"
 import * as Sq from "effect-qb/sqlite"
@@ -81,3 +81,38 @@ mysql.prepare(invalidMysqlWrites.multiOrder)
 mysql.execute(invalidMysqlWrites.multiLimit)
 // @ts-expect-error Extra UPDATE FROM sources also count as tables
 mysql.execute(invalidMysqlWrites.fromLimit)
+
+// A reusable action is checked against the actual target when the pipe applies it.
+const ledger = Table.make("ledger", {
+  id: Column.int().pipe(Column.primaryKey),
+  amount: Column.int(),
+  doubled: Column.int().pipe(Column.generated(Query.literal(2)))
+})
+const copy = Table.make("copy", { id: Column.int(), amount: Column.int() })
+const values = { id: 1, amount: 2 }
+const row = Query.insert(ledger, values)
+const update = { amount: 3, doubled: 6 }
+const legal = { amount: 3 }
+const onId = Query.onConflict("id", { update: legal })
+row.pipe(onId)
+Query.upsert(ledger, values, "id", legal)
+Query.merge(ledger, copy, Query.eq(ledger.id, copy.id), {
+  whenMatched: { update: legal }, whenNotMatched: { values }
+})
+My.Query.update([ledger, copy] as const, { ledger: legal, copy: { amount: 2 } })
+const change = Query.onConflict("id", { update })
+row.pipe(Query.onConflict("id", { update: { amount: 3 } }))
+// @ts-expect-error a stored expression cannot be assigned in a reusable conflict action
+row.pipe(change)
+// @ts-expect-error conflicting values must also match the target column type
+row.pipe(Query.onConflict("id", { update: { amount: "wrong" } }))
+// @ts-expect-error upsert inserts must omit generated columns
+Query.upsert(ledger, { ...values, doubled: 4 }, "id")
+// @ts-expect-error upsert updates must omit generated columns
+Query.upsert(ledger, values, "id", update)
+// @ts-expect-error MERGE updates must omit generated columns
+Query.merge(ledger, copy, Query.eq(ledger.id, copy.id), { whenMatched: { update } })
+// @ts-expect-error MERGE inserts must omit generated columns
+Query.merge(ledger, copy, Query.eq(ledger.id, copy.id), { whenNotMatched: { values: { ...values, doubled: 4 } } })
+// @ts-expect-error multi-table assignments check each target separately
+My.Query.update([ledger, copy] as const, { ledger: update, copy: { amount: 2 } })

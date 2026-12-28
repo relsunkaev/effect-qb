@@ -35,6 +35,11 @@ export type PlanRequirement = QueryRequirement | typeof Unbound
 
 export type InsertSourceState = "ready" | "missing"
 
+// A wider projection is structurally assignable to a narrower one. Preserve
+// both branches of condition ? { id } : { id, extra } for arity and INSERT checks.
+type SelectionKeys<Selection> = { readonly selectionKeys?: keyof Selection }
+type SourceInputs<Selection, Inputs> = SelectionKeys<Selection> & { readonly inputs: Inputs }
+
 /** Internal phantom state tracked on query plans. */
 export interface QueryState<
   Outstanding extends string,
@@ -90,7 +95,7 @@ export interface QueryPlan<
     Target,
     InsertState,
     Facts
-  >
+  > & SelectionKeys<Selection>
   readonly [QueryAst.TypeId]: QueryAst.Ast<Selection, Grouped, Statement>
 }
 
@@ -567,7 +572,7 @@ export type ValuesInput<
   Dialect extends string
 > = Pipeable & {
   readonly kind: "values"
-  readonly [QueryTypeId]?: Rows
+  readonly [QueryTypeId]?: SourceInputs<Selection, Rows>
   readonly dialect: Dialect
   readonly rows: readonly [Record<string, Expression.Any>, ...Record<string, Expression.Any>[]]
   readonly selection: Selection
@@ -581,7 +586,7 @@ export type ValuesSource<
   Dialect extends string
 > = SourceWithColumns<DerivedSelectionOf<Selection, Alias>, {
   readonly kind: "values"
-  readonly [QueryTypeId]?: Rows
+  readonly [QueryTypeId]?: SourceInputs<Selection, Rows>
   readonly name: Alias
   readonly baseName: Alias
   readonly dialect: Dialect
@@ -614,7 +619,7 @@ export type UnnestSource<
   Inputs = unknown
 > = SourceWithColumns<DerivedSelectionOf<Selection, Alias>, {
   readonly kind: "unnest"
-  readonly [QueryTypeId]?: Inputs
+  readonly [QueryTypeId]?: SourceInputs<Selection, Inputs>
   readonly name: Alias
   readonly baseName: Alias
   readonly dialect: Dialect
@@ -1419,9 +1424,9 @@ export type SourceRequirements<Source> =
             : never)
   : Source extends { readonly kind: "tableFunction"; readonly functionName: "generate_series"; readonly [QueryTypeId]?: infer Inputs }
     ? "generateSeries" | ExpressionRequirements<Inputs>
-  : Source extends { readonly kind: "values"; readonly [QueryTypeId]?: infer Rows }
+  : Source extends { readonly kind: "values"; readonly [QueryTypeId]?: { readonly inputs: infer Rows } }
     ? MutationRequirements<ArrayMember<Rows>>
-  : Source extends { readonly kind: "unnest"; readonly [QueryTypeId]?: infer Inputs }
+  : Source extends { readonly kind: "unnest"; readonly [QueryTypeId]?: { readonly inputs: infer Inputs } }
     ? ExpressionRequirements<ArrayMember<Inputs>>
   : never
 
@@ -2384,20 +2389,21 @@ type InsertSourceCompletenessError<
   PlanValue extends Plan.Any
 > = PlanValue & {
   readonly __effect_qb_error__: "effect-qb: insert plan is missing inline values or a source"
+  readonly __effect_qb_missing_required_columns__: MissingInsertKeys<PlanValue>
   readonly __effect_qb_hint__: "Pass values directly to insert(...), or pipe the insert plan into from(...)"
 }
 
-type RequiredKeys<Shape> = Extract<{
-  [K in keyof Shape]-?: {} extends Pick<Shape, K> ? never : K
-}[keyof Shape], string>
-
-type InsertHasOptionalDefaults<
-  PlanValue extends Plan.Any
-> = MutationTargetOfPlan<PlanValue> extends infer Target extends MutationTargetLike
-  ? RequiredKeys<Table.InsertOf<Target>> extends never
-    ? true
-    : false
-  : false
+// Check the source state against its own target before merging conditional plans.
+// A union of tables can have no shared keys even when both require values.
+type RequiredInsertKeys<Target> = Target extends MutationTargetLike ? MutationRequiredKeys<Table.InsertOf<Target>> : never
+type MissingInsertKeys<P extends Plan.Any> = MissingInsertKeysOfState<QueryPlanState<P>>
+type MissingInsertKeysOfState<State> = State extends {
+  readonly statement: "insert"
+  readonly insertSource: infer Source
+  readonly target: infer Target
+}
+  ? "missing" extends Source ? RequiredInsertKeys<Target> : never
+  : never
 
 // Validate each possible selection against the keys in that same branch.
 type BranchAggregationValid<P extends Plan.Any> = P extends unknown
@@ -2417,13 +2423,9 @@ type CompleteSources<P extends Plan.Any> = HasKnownOutstanding<RequiredOfPlan<P>
 
 /** Narrows a query plan to aggregate-compatible, source-complete plans. */
 export type CompletePlan<PlanValue extends Plan.Any> =
-  StatementOfPlan<PlanValue> extends "insert"
-    ? "missing" extends InsertSourceStateOfPlan<PlanValue>
-      ? InsertHasOptionalDefaults<PlanValue> extends true
-        ? CompleteSources<PlanValue>
-        : InsertSourceCompletenessError<PlanValue>
-      : CompleteSources<PlanValue>
-    : CompleteSources<PlanValue>
+  [MissingInsertKeys<PlanValue>] extends [never]
+    ? CompleteSources<PlanValue>
+    : InsertSourceCompletenessError<PlanValue>
 
 /** Whether a plan dialect is compatible with a target engine dialect. */
 type IsDialectCompatible<
@@ -2509,13 +2511,16 @@ type SingleSelectedExpressionError<
 }
 
 type SingleSelectedExpression<
-  PlanValue extends Plan.Any
-> = SelectionOfPlan<PlanValue> extends Record<string, infer Value>
-  ? IsUnion<Extract<keyof SelectionOfPlan<PlanValue>, string>> extends true
+  PlanValue extends Plan.Any,
+  Selection = SelectionOfPlan<PlanValue>
+> = Selection extends Record<string, infer Value>
+  ? {} extends Selection
     ? SingleSelectedExpressionError<PlanValue>
-    : Value extends Expression.Any
-      ? Value
-      : SingleSelectedExpressionError<PlanValue>
+    : IsUnion<Extract<keyof Selection, string | number>> extends true
+      ? SingleSelectedExpressionError<PlanValue>
+      : Value extends Expression.Any
+        ? Value
+        : SingleSelectedExpressionError<PlanValue>
   : SingleSelectedExpressionError<PlanValue>
 
 export type ScalarSubqueryPlan<
@@ -2530,7 +2535,7 @@ export type ScalarSubqueryPlan<
 export type ScalarOutputOfPlan<
   PlanValue extends Plan.Any
 > = SingleSelectedExpression<PlanValue> extends infer Value
-  ? Value extends Expression.Any ? Value : never
+  ? [Value] extends [Expression.Any] ? Value : never
   : never
 
 type SetOperandStatementError<
