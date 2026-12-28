@@ -84,6 +84,121 @@ test("mutation filtering covers dynamic empty conditions, nested deletes and pre
   expect(calls).toBe(1)
 })
 
+test("mutation filters reject complements across OR lists, negations and nested writes", () => {
+  const records = Table.make("records", {
+    id: Column.int(), active: Column.boolean(), score: Column.int().pipe(Column.nullable)
+  })
+  const id = Q.eq(records.id, 1)
+  const other = Q.eq(records.id, 3)
+  const score = Q.eq(records.score, 1)
+  const random = Pg.Function.call("random_number", records.id)
+  const write = Q.delete(records)
+  for (const predicate of [
+    Q.orAll([id, other, Q.neq(records.id, 1)]),
+    Q.orAll([id, Q.orAll([other, Q.not(id)])]),
+    Q.or(id, Q.andAll([Q.not(id)])),
+    Q.or(Q.and(id, Q.andAll([])), Q.not(id)),
+    Q.or(id, Q.and(Q.not(id), Q.not(Q.orAll([])))),
+    Q.or(id, Q.and(Q.not(id), Q.andAll([Q.andAll([])]))),
+    Q.not(Q.and(id, Q.not(id))),
+    Q.or(records.active, Q.not(records.active)),
+    Q.or(Q.lt(records.id, 1), Q.lte(Q.literal(1), records.id)),
+    Q.orAll([Q.isNull(records.score), other, Q.isNotNull(records.score)]),
+    Q.orAll([Q.isDistinctFrom(records.score, 2), other, Q.isNotDistinctFrom(records.score, 2)])
+  ]) {
+    expect(Q.analyze(write.pipe(Q.where(predicate))).unboundedMutations).toHaveLength(1)
+  }
+  for (const predicate of [
+    Q.or(score, Q.not(score)), // both terms can be SQL NULL
+    Q.or(id, Q.and(Q.not(id), other)), // the conjunction still excludes rows
+    Q.or(id, Q.and(Q.not(id), Q.orAll([]))),
+    Q.or(id, Q.and(Q.not(id), Q.not(Q.andAll([])))),
+    Q.or(Q.isNull(random), Q.isNotNull(random)) // separate invocations may differ
+  ]) {
+    expect(Q.analyze(write.pipe(Q.where(predicate))).unboundedMutations).toEqual([])
+  }
+  const removed = write.pipe(Q.where(Q.or(id, Q.not(id))), Q.returning({ id: records.id }), Q.with("removed"))
+  const nested = Q.select({ id: removed.id }).pipe(Q.from(removed))
+  const executor = Pg.Executor.make({ driver: Pg.Executor.driver(() => Effect.die("unexpected driver call")) })
+    .pipe(Executor.requireMutationFilter)
+  expect(fail(executor.prepare(nested).execute)).toMatchObject({ _tag: "QueryPolicyError" })
+})
+
+test("empty IN lists from untyped callers follow SQLite's truth table", async () => {
+  const values = [] as unknown as [number]
+  const inside = Q.in(users.id, ...values)
+  const outside = Q.notIn(users.id, ...values)
+  const result = await Effect.runPromise(Effect.gen(function*() {
+    const executor = Lite.Executor.make().pipe(Executor.requireMutationFilter)
+    yield* executor.execute(Q.createTable(users))
+    yield* executor.execute(Q.insert(users, { id: 1 }))
+    yield* executor.execute(write.pipe(Q.where(inside)))
+    yield* executor.execute(write.pipe(Q.where(Q.not(outside))))
+    const excluded = yield* Effect.flip(executor.execute(write.pipe(Q.where(outside))))
+    const negated = yield* Effect.flip(executor.execute(write.pipe(Q.where(Q.not(inside)))))
+    return { excluded, negated, rows: yield* executor.execute(read) }
+  }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))))
+  expect(result).toMatchObject({
+    excluded: { _tag: "QueryPolicyError" }, negated: { _tag: "QueryPolicyError" }, rows: [{ id: 1 }]
+  })
+})
+
+test("prepared mutation checks compare parameter identities and preserve filtered writes", async () => {
+  const all = Statement.make({ id: users.id }, ({ id }) =>
+    write.pipe(Q.where(Q.or(Q.eq(users.id, id), Q.not(Q.eq(users.id, id))))))
+  const subset = Statement.make({ a: users.id, b: users.id }, ({ a, b }) =>
+    write.pipe(Q.where(Q.or(Q.eq(users.id, a), Q.neq(users.id, b)))))
+  const result = await Effect.runPromise(Effect.gen(function*() {
+    const executor = Lite.Executor.make().pipe(Executor.requireMutationFilter)
+    yield* executor.execute(Q.createTable(users))
+    yield* executor.execute(Q.insert(users, { id: 1 }))
+    yield* executor.execute(Q.insert(users, { id: 2 }))
+    const error = yield* Effect.flip(executor.prepare(Lite.Compiler.compile(all)).executeResult({ id: 1 }))
+    const before = yield* executor.execute(read.pipe(Q.orderBy(users.id)))
+    yield* executor.prepare(subset).execute({ a: 1, b: 2 })
+    return { error, before, after: yield* executor.execute(read) }
+  }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))))
+  expect(result).toMatchObject({
+    error: { _tag: "QueryPolicyError", policy: "requireMutationFilter" },
+    before: [{ id: 1 }, { id: 2 }], after: [{ id: 2 }]
+  })
+})
+
+test("mutation filters respect literal encoders and SQL collation order", () => {
+  const mapped = Table.make("users", {
+    id: Column.int().pipe(Column.driverValueMapping({ toDriver: (value) => Number(value) + 1 }))
+  })
+  const different = write.pipe(Q.where(Q.or(Q.eq(users.id, 1), Q.neq(mapped.id, 1))))
+  expect(Lite.Renderer.make().render(different).params).toEqual([1, 2])
+  expect(Q.analyze(different).unboundedMutations).toEqual([])
+
+  const words = Table.make("words", { a: Column.text(), b: Column.text() })
+  const swapped = Q.delete(words).pipe(Q.where(Q.or(Q.eq(words.a, words.b), Q.neq(words.b, words.a))))
+  const db = new Database(":memory:")
+  try {
+    db.run("create table words (a text not null collate binary, b text not null collate nocase)")
+    db.run("insert into words values ('A', 'a'), ('a', 'a')")
+    expect(db.run(Lite.Renderer.make().render(swapped).sql).changes).toBe(1)
+    expect(Q.analyze(swapped).unboundedMutations).toEqual([])
+  } finally {
+    db.close()
+  }
+})
+
+test("reusing a bound query isolates each driver's positional arguments", () => {
+  const bound = Pg.Compiler.compile(byId).bind({ id: 2 })
+  const executor = Pg.Executor.make({
+    driver: Pg.Executor.driver((query) => Effect.sync(() => [{ id: Array.prototype.pop.call(query.params) }]))
+  })
+  const prepared = executor.prepare(bound)
+  expect(Effect.runSync(executor.execute(bound))).toEqual([{ id: 2 }])
+  expect(Effect.runSync(prepared.execute)).toEqual([{ id: 2 }])
+  expect(Effect.runSync(prepared.executeResult).rows).toEqual([{ id: 2 }])
+  expect(Effect.runSync(Stream.runCollect(prepared.stream))).toEqual([{ id: 2 }])
+  expect(Effect.runSync(executor.explain(bound))).toEqual([{ id: 2 }])
+  expect(bound.params).toEqual([2])
+})
+
 test("prepared SQLite calls share SQL, bind independently and observe counts without input values", async () => {
   const db = new Database(":memory:")
   try {

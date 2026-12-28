@@ -85,6 +85,18 @@ const nested = Q.select({ id: removed.id }).pipe(Q.from(removed))
 reader.execute(nested)
 // @ts-expect-error The source CTE performs a deletion.
 reader.stream(nested)
+// @ts-expect-error A compiled CTE still contains the nested write.
+reader.prepare(Pg.Compiler.compile(nested))
+const deletion = Statement.make({ id: users.id }, ({ id }) => write.pipe(Q.where(Q.eq(users.id, id))))
+const preparedDelete = guarded.prepare(Pg.Compiler.compile(deletion))
+const deleting = preparedDelete.executeResult({ id: 1 })
+declare const blocked: Executor.QueryPolicyError
+const policyFailure: Effect.Error<typeof deleting> = blocked
+void policyFailure
+// @ts-expect-error Guarding a prepared mutation preserves parameter types.
+preparedDelete.execute({ id: "wrong" })
+// @ts-expect-error A bound mutation cannot become read-only through preparation.
+reader.prepare(Pg.Compiler.compile(deletion).bind({ id: 1 }))
 
 declare const rows: Effect.Effect<readonly [], never, "custom-driver">
 const namedOptions = {

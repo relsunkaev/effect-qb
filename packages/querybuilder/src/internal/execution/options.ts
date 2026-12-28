@@ -61,7 +61,11 @@ export const readOnly = <E extends Configurable>(executor: E): Guarded<E, true> 
     "readOnly"
   )(executor) as Guarded<E, true>
 
-/** Reject TRUNCATE and unbounded UPDATE / DELETE, including nested mutations. */
+/**
+ * Reject TRUNCATE and unfiltered UPDATE / DELETE, including nested mutations.
+ * Recognizes empty filters and simple tautologies over stable operands. A passing
+ * predicate can still match every row, depending on the data or SQL functions.
+ */
 export const requireMutationFilter = withPolicy(
   (query) => query.unboundedMutations.length === 0,
   "requireMutationFilter"

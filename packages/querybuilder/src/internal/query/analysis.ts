@@ -99,18 +99,53 @@ const opposite: Partial<Record<ExpressionAst.BinaryKind, ExpressionAst.BinaryKin
 const isComparison = (node: ExpressionAst.Any): node is ExpressionAst.BinaryNode =>
   Object.hasOwn(opposite, node.kind)
 
-const complementary = (values: readonly Expression.Any[], ast: QueryScope["ast"]): boolean => {
-  if (values.length !== 2) return false
-  const a = expressionNode(values[0]!)
-  const b = expressionNode(values[1]!)
-  if ((a?.kind === "isNull" && b?.kind === "isNotNull") || (a?.kind === "isNotNull" && b?.kind === "isNull")) {
-    return sameOperand(a.value, b.value)
+const reverse: Partial<Record<ExpressionAst.BinaryKind, ExpressionAst.BinaryKind>> = {
+  gt: "lt", lt: "gt", gte: "lte", lte: "gte"
+}
+
+// Index stable terms once per disjunction, including nested ORs and negated ANDs.
+// Literal and bind identities stay local. No input value is serialized.
+const complements = (ast: QueryScope["ast"]) => {
+  const identities = new Map<unknown, number>()
+  const seen = new Set<string>()
+  const identity = (value: unknown) => {
+    if (!identities.has(value)) identities.set(value, identities.size)
+    return identities.get(value)
   }
-  // Ordinary comparisons of NULL and their opposites both produce NULL.
-  return isComparison(a) && isComparison(b) && opposite[a.kind] === b.kind &&
-    (a.kind === "isDistinctFrom" || a.kind === "isNotDistinctFrom" ||
-      (requiredOperand(a.left, ast) && requiredOperand(a.right, ast))) &&
-    sameOperand(a.left, b.left) && sameOperand(a.right, b.right)
+  const key = (value: Expression.Any) => {
+    const node = expressionNode(value)
+    if (node.kind === "column") return JSON.stringify([node.tableName, node.columnName])
+    if (node.kind === "parameter") return `p${identity(node.value)}`
+    if (node.kind !== "literal") return
+    // The same input can bind differently when aligned to different column codecs.
+    const { dbType, driverValueMapping, runtimeSchema } = value[Expression.TypeId]
+    return `l${identity(node.value)}:${identity(dbType)}:${identity(driverValueMapping)}:${identity(runtimeSchema)}`
+  }
+  const match = (test: string, inverse: string, negated: boolean) => {
+    seen.add(negated ? inverse : test)
+    return seen.has(negated ? test : inverse)
+  }
+  return (predicate: Expression.Any, negated: boolean) => {
+    const node = expressionNode(predicate)
+    if (node.kind === "column" && requiredOperand(predicate, ast)) {
+      return match(`true:${key(predicate)}`, `false:${key(predicate)}`, negated)
+    }
+    if (node.kind === "isNull" || node.kind === "isNotNull") {
+      const operand = key(node.value)
+      return operand !== undefined && match(`null:${operand}`, `present:${operand}`, negated !== (node.kind === "isNotNull"))
+    }
+    // A comparison and its opposite both produce NULL for a missing operand.
+    if (!isComparison(node) || (node.kind !== "isDistinctFrom" && node.kind !== "isNotDistinctFrom" &&
+        (!requiredOperand(node.left, ast) || !requiredOperand(node.right, ast)))) return false
+    const left = key(node.left)
+    const right = key(node.right)
+    if (left === undefined || right === undefined) return false
+    // Reversing two columns can change which collation SQL uses.
+    const swapped = expressionNode(node.left).kind !== "column" && expressionNode(node.right).kind === "column"
+    const pair = swapped ? `${right}:${left}` : `${left}:${right}`
+    const kind = swapped ? reverse[node.kind] ?? node.kind : node.kind
+    return match(`${kind}:${pair}`, `${opposite[kind]}:${pair}`, negated)
+  }
 }
 
 // Keep SQL NULL distinct from an unknown result. Neither NULL nor NOT NULL matches a row.
@@ -119,6 +154,9 @@ const constantPredicate = (predicate: Expression.Any, ast: QueryScope["ast"]): b
   if (predicate[Expression.TypeId].nullability === "always") return null
   switch (node?.kind) {
     case "literal": return typeof node.value === "boolean" ? node.value : undefined
+    // Untyped callers can pass no candidates. SQLite accepts this even for NULL.
+    case "in":
+    case "notIn": return node.values.length === 1 ? node.kind === "notIn" : undefined
     case "isNull":
     case "isNotNull": {
       if (node.value[Expression.TypeId].nullability === "always") return node.kind === "isNull"
@@ -162,20 +200,47 @@ const constantPredicate = (predicate: Expression.Any, ast: QueryScope["ast"]): b
   }
 }
 
-// A bind-only or source-only condition can match every row of a mutation target.
-// Push negation through AND / OR so an independent disjunct cannot bypass a row filter.
-const mayMatchEveryRow = (predicate: Expression.Any, ast: QueryScope["ast"], target: string, negated = false): boolean => {
+type Filter =
+  | boolean
+  | { kind: "test"; predicate: Expression.Any; negated: boolean }
+  | { kind: "and" | "or"; terms: Filter[] }
+
+// Push NOT down before simplifying. At a WHERE leaf both NULL and NOT NULL
+// exclude a row. Drop neutral terms before looking for complementary predicates,
+// so nesting empty dynamic conditions cannot hide either half of an OR.
+const simplifyFilter = (predicate: Expression.Any, ast: QueryScope["ast"], negated = false): Filter => {
   const node = expressionNode(predicate)
-  if (node?.kind === "not") return mayMatchEveryRow(node.value, ast, target, !negated)
-  if (node?.kind === "and" || node?.kind === "or") {
-    const check = (value: Expression.Any) => mayMatchEveryRow(value, ast, target, negated)
-    if ((node.kind === "and") !== negated) return node.values.every(check)
-    return node.values.some(check) || complementary(node.values, ast)
+  if (node.kind === "not") return simplifyFilter(node.value, ast, !negated)
+  if (node.kind === "and" || node.kind === "or") {
+    const and = (node.kind === "and") !== negated
+    const terms: Filter[] = []
+    for (const value of node.values) {
+      const term = simplifyFilter(value, ast, negated)
+      if (term === !and) return term
+      if (term !== and) terms.push(term)
+    }
+    if (!terms.length) return and
+    if (terms.length === 1) return terms[0]!
+    return { kind: and ? "and" : "or", terms }
   }
   const value = constantPredicate(predicate, ast)
   if (value === null) return false
   if (value !== undefined) return value !== negated
-  return !Object.hasOwn(predicate[Expression.TypeId].dependencies, target)
+  return { kind: "test", predicate, negated }
+}
+
+// A bind-only or source-only condition can match every row of a mutation target.
+const mayMatchEveryRow = (
+  filter: Filter, ast: QueryScope["ast"], target: string, matches?: ReturnType<typeof complements>
+): boolean => {
+  if (typeof filter === "boolean") return filter
+  if (filter.kind === "test") {
+    return !Object.hasOwn(filter.predicate[Expression.TypeId].dependencies, target) ||
+      !!matches?.(filter.predicate, filter.negated)
+  }
+  if (filter.kind === "and") return filter.terms.every(term => mayMatchEveryRow(term, ast, target))
+  const disjunction = matches ?? complements(ast)
+  return filter.terms.some(term => mayMatchEveryRow(term, ast, target, disjunction))
 }
 
 const tableName = (name: string, schemaName = "public") =>
@@ -255,8 +320,9 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       missingInsert ??= incompleteInsert(scope)
       if (ast.kind === "truncate" || ast.kind === "update" || ast.kind === "delete") {
         const targets = ast.targets ?? (ast.target ? [ast.target] : [])
+        const filters = ast.where.map(({ predicate }) => simplifyFilter(predicate, ast))
         const unfiltered = targets.filter((target) => ast.kind === "truncate" ||
-          ast.where.every(({ predicate }) => mayMatchEveryRow(predicate, ast, target.tableName)))
+          filters.every(filter => mayMatchEveryRow(filter, ast, target.tableName)))
         if (unfiltered.length) unboundedMutations.push({
           statement: ast.kind,
           tables: unfiltered.map(({ baseTableName, source }) => tableName(baseTableName, (source as Table.AnyTable)[Table.TypeId]?.schemaName))
