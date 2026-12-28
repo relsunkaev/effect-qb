@@ -78,6 +78,22 @@ interface ReferenceCounts {
 const increment = (map: Map<string, number>, key: string) =>
   map.set(key, (map.get(key) ?? 0) + 1)
 
+// pgsql-ast-parser removes surrounding quotes but retains escaped quotes.
+const catalogName = (identifier: string) => identifier.replaceAll('""', '"')
+
+/** Unknown syntax may reference any base column. */
+export const generatedColumnInputs = (sql: string): ReadonlySet<string> | undefined => {
+  try {
+    const inputs = new Set<string>()
+    astVisitor(() => ({
+      ref: ref => { inputs.add(catalogName(ref.name)) }
+    })).expr(parse(sql, "expr"))
+    return inputs
+  } catch {
+    return undefined
+  }
+}
+
 /** Only literal regclass references and explicit casts establish static dependencies. */
 export const collectExpressionReferences = (
   sql: string,
@@ -99,7 +115,7 @@ export const collectExpressionReferences = (
     cast: (cast) => {
       let type = cast.to
       while (type.kind === "array") type = type.arrayOf
-      const key = objectKey(type.schema ?? fallbackSchemaName, type.name)
+      const key = objectKey(type.schema === undefined ? fallbackSchemaName : catalogName(type.schema), catalogName(type.name))
       if (knownTypes.has(key)) increment(counts.enumUsageByKey, key)
       visitor.super().cast(cast)
     }
