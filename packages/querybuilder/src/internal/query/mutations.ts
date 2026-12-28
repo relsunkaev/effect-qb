@@ -1,3 +1,6 @@
+import { isArray } from "../datatypes/guards.js"
+import type { InsertSourceClause } from "./ast.js"
+import { getMutationColumn, isExpressionValue, toMutationValueExpression } from "./dsl-runtime.js"
 import { makeRuntimePlan, getAst, getQueryState, currentRequiredList } from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
@@ -9,9 +12,6 @@ type DslMutationRuntimeContext = {
   }
   readonly toDialectExpression: (value: any) => Expression.Any
   readonly buildMutationAssignments: (target: any, values: Record<string, unknown>) => readonly any[]
-  readonly buildInsertValuesRows: (target: any, rows: readonly [Record<string, unknown>, ...Record<string, unknown>[]]) => any
-  readonly normalizeInsertUnnestValues: (target: any, values: any) => any
-  readonly normalizeInsertSelectColumns: (selection: Record<string, Expression.Any>) => readonly [string, ...string[]]
   readonly buildConflictTarget: (target: any, input: any) => any
   readonly mutationTargetClauses: (target: any) => readonly any[]
   readonly mutationAvailableSources: (target: any) => Record<string, any>
@@ -30,16 +30,38 @@ export const expectConflictClause = <
   conflict: Conflict
 ): Conflict => conflict
 
-// The array transport can carry only values. Expressions need ordinary SQL
-// lowering, including the target column codec and any source dependencies.
-const expressionRows = (columns: Record<string, readonly unknown[]>) => {
-  const entries = Object.entries(columns)
-  if (!entries.some(([, values]) => values.some((value) =>
-    typeof value === "object" && value !== null && Expression.TypeId in value
-  ))) return undefined
-  return entries[0]![1].map((_, index) =>
-    Object.fromEntries(entries.map(([name, values]) => [name, values[index]]))
-  )
+type TargetColumns = Record<string, Expression.Any>
+type InsertRow = Record<string, unknown>
+
+const insertColumns = (record: InsertRow): [string, ...string[]] => {
+  const [head, ...tail] = Object.keys(record)
+  if (head === undefined) throw new Error("insert source requires at least one column")
+  return [head, ...tail]
+}
+
+const insertRows = (target: TargetColumns, first: InsertRow, rest: readonly InsertRow[]): InsertSourceClause => {
+  const columns = insertColumns(first)
+  // Align by key even when rows were constructed in different property orders.
+  const normalize = (row: InsertRow) => ({
+    values: columns.map(columnName => ({
+      columnName,
+      value: toMutationValueExpression(row[columnName], getMutationColumn(target, columnName))
+    }))
+  })
+  return { kind: "values", columns, rows: [normalize(first), ...rest.map(normalize)] }
+}
+
+const insertArrays = (target: TargetColumns, input: Record<string, readonly unknown[]>): InsertSourceClause => {
+  const columns = insertColumns(input)
+  const values = columns.map(columnName => ({ columnName, values: input[columnName]! }))
+  // PostgreSQL UNNEST flattens multidimensional arrays and cannot transport SQL
+  // expressions. Preserve row boundaries and target codecs via ordinary VALUES.
+  if (values.some(entry => isArray(getMutationColumn(target, entry.columnName)[Expression.TypeId].dbType)
+    || entry.values.some(isExpressionValue))) {
+    const row = (i: number) => Object.fromEntries(values.map(entry => [entry.columnName, entry.values[i]]))
+    return insertRows(target, row(0), values[0]!.values.slice(1).map((_, i) => row(i + 1)))
+  }
+  return { kind: "unnest", columns, values }
 }
 
 export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
@@ -85,79 +107,26 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     const currentAst = getAst(plan)
     const currentQuery = getQueryState(plan)
     const target = currentQuery.target
-    const sourceName = currentAst.into!.tableName
+    const insertSource: InsertSourceClause = source?.kind === "values"
+      ? insertRows(target, source.rows[0], source.rows.slice(1))
+      : source?.kind === "unnest"
+        ? insertArrays(target, source.values)
+        : { kind: "query", columns: insertColumns(source[Plan.TypeId].selection), query: source }
 
-    const rows = source?.kind === "values" ? source.rows
-      : source?.kind === "unnest" ? expressionRows(source.values) : undefined
-    if (rows !== undefined) {
-      const normalized = ctx.buildInsertValuesRows(target, rows)
-      return makeRuntimePlan({
-        selection: current.selection,
-        required: normalized.required.filter((name: string) => name !== sourceName),
-        available: current.available,
-        dialect: current.dialect
-      }, {
-        ...currentAst,
-        values: [],
-        insertSource: {
-          kind: "values",
-          columns: normalized.columns,
-          rows: normalized.rows
-        }
-      }, {
-        assumptions: currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement,
-        target: currentQuery.target,
-        insertSource: "ready"
-      })
-    }
-
-    if (typeof source === "object" && source !== null && "kind" in source && source.kind === "unnest") {
-      const normalized = ctx.normalizeInsertUnnestValues(target, source.values)
-      return makeRuntimePlan({
-        selection: current.selection,
-        required: [],
-        available: current.available,
-        dialect: current.dialect
-      }, {
-        ...currentAst,
-        values: [],
-        insertSource: {
-          kind: "unnest",
-          columns: normalized.columns,
-          values: normalized.values
-        }
-      }, {
-        assumptions: currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement,
-        target: currentQuery.target,
-        insertSource: "ready"
-      })
-    }
-
-    const sourcePlan = source
-    const selection = sourcePlan[Plan.TypeId].selection as Record<string, Expression.Any>
-    const columns = ctx.normalizeInsertSelectColumns(selection)
     return makeRuntimePlan({
       selection: current.selection,
-      required: currentRequiredList(sourcePlan[Plan.TypeId].required),
+      required: insertSource.kind === "query" ? currentRequiredList(source[Plan.TypeId].required) : [],
       available: current.available,
       dialect: current.dialect
     }, {
       ...currentAst,
       values: [],
-      insertSource: {
-        kind: "query",
-        columns,
-        query: sourcePlan
-      }
+      insertSource
     }, {
       assumptions: currentQuery.assumptions,
       capabilities: currentQuery.capabilities,
       statement: currentQuery.statement,
-      target: currentQuery.target,
+      target,
       insertSource: "ready"
     })
   }

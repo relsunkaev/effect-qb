@@ -31,6 +31,13 @@ const renderPostgres = (plan: unknown) => Postgres.Renderer.make().render(unsafe
 const renderMysql = (plan: unknown) => Mysql.Renderer.make().render(unsafeAny(plan))
 
 describe("select sources behavior", () => {
+  test("values and unnest cannot reference tables missing from their SQL scope", () => {
+    const row = unsafeAny({ id: pgUsers.id })
+    const columns = unsafeAny({ id: [pgUsers.id] })
+    expect(() => StdRoot.Query.values([row])).toThrow("standalone scalar")
+    expect(() => StdRoot.Query.unnest(columns, "s")).toThrow("standalone scalar")
+  })
+
   test("rejects unequal runtime unnest column lengths", () => {
     const ids: [number, ...number[]] = [1, 2]
     const labels: [string, ...string[]] = ["one"]

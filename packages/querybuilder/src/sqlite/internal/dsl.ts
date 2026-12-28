@@ -34,7 +34,6 @@ import type {
   TruncateApi as DialectTruncateApi,
   ConflictColumnTarget as DialectConflictColumnTarget,
   ConflictTargetPlanConstraint as DialectConflictTargetPlanConstraint,
-  InsertRowInput as DialectInsertRowInput,
   MutationTargetInput as DialectMutationTargetInput,
   MutationTargetTuple as DialectMutationTargetTuple,
   PublicNonStructuredFromApi as DialectPublicNonStructuredFromApi,
@@ -124,7 +123,6 @@ import {
   makeAliasedValuesSource,
   makeColumnReferenceSelection,
   mergeWindowExpressions,
-  normalizeInsertSelectColumns,
   renderQuantifiedComparisonAst,
   resolveCaseNullabilityRuntime,
   resolveCoalesceNullabilityRuntime,toMutationValueExpression,
@@ -2692,59 +2690,6 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
     })
   }
 
-  const buildInsertValuesRows = <Target extends MutationTargetLike>(
-    target: Target,
-    rows: readonly [InsertRowInput<Target>, ...InsertRowInput<Target>[]]
-  ): {
-    readonly columns: readonly [string, ...string[]]
-    readonly rows: readonly [QueryAst.InsertValuesRowClause, ...QueryAst.InsertValuesRowClause[]]
-    readonly required: readonly string[]
-  } => {
-    const firstRow = rows[0]
-    const firstColumns = Object.keys(firstRow)
-    const columns = firstColumns as [string, ...string[]]
-    const normalizeRow = (row: InsertRowInput<Target>) => {
-      const assignments = buildMutationAssignments(target, row) as readonly QueryAst.AssignmentClause[]
-      return {
-        values: columns.map((columnName) => assignments.find((assignment) => assignment.columnName === columnName)!)
-      } satisfies QueryAst.InsertValuesRowClause
-    }
-    const normalizedRows: readonly [QueryAst.InsertValuesRowClause, ...QueryAst.InsertValuesRowClause[]] = [
-      normalizeRow(rows[0]),
-      ...rows.slice(1).map(normalizeRow)
-    ]
-    const required = normalizedRows.flatMap((row) =>
-      row.values.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
-    )
-    return {
-      columns,
-      rows: normalizedRows,
-      required: required.filter((name, index, list) => list.indexOf(name) === index)
-    }
-  }
-
-  const normalizeInsertUnnestValues = <Target extends MutationTargetLike>(
-    target: Target,
-    values: { readonly [K in keyof Table.InsertOf<Target>]?: readonly Table.InsertOf<Target>[K][] }
-  ): {
-    readonly columns: readonly [string, ...string[]]
-    readonly values: readonly {
-      readonly columnName: string
-      readonly values: readonly unknown[]
-    }[]
-  } => {
-    const entries = Object.entries(values)
-    const columns = entries.map(([columnName]) => columnName) as [string, ...string[]]
-    const normalized = entries.map(([columnName, items]) => ({
-      columnName,
-      values: items
-    }))
-    return {
-      columns,
-      values: normalized
-    }
-  }
-
   const normalizeConflictColumns = <Target extends MutationTargetLike>(
     target: Target,
     columnsInput: string | readonly string[]
@@ -2782,7 +2727,6 @@ type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.J
 
 type ValidateConflictColumnInput<Target extends MutationTargetLike, Columns extends DdlColumnInput, AllowPartial extends boolean> = DialectValidateConflictColumnInput<MutationTargetLike, Target, Columns, AllowPartial>
 
-type InsertRowInput<Target extends MutationTargetLike> = DialectInsertRowInput<MutationTargetLike, Target>
 
 type ValuesRowsDialectInput<
   Rows extends ValuesRowsInput,
@@ -3654,9 +3598,6 @@ type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
     profile,
     toDialectExpression,
     buildMutationAssignments,
-    buildInsertValuesRows,
-    normalizeInsertUnnestValues,
-    normalizeInsertSelectColumns,
     buildConflictTarget,
     mutationTargetClauses,
     mutationAvailableSources,

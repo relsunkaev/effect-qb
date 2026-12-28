@@ -280,13 +280,6 @@ export const getMutationColumn = (
   columnName: string
 ): Expression.Any => columns[columnName] as Expression.Any
 
-export const normalizeInsertSelectColumns = (
-  selection: Record<string, Expression.Any>
-): readonly [string, ...string[]] => {
-  const columns = Object.keys(selection)
-  return columns as [string, ...string[]]
-}
-
 export const defaultIndexName = (
   tableName: string,
   columns: readonly string[],

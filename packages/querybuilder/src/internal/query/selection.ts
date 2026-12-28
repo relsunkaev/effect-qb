@@ -31,6 +31,13 @@ export const returning = (selection: Query.SelectionShape) =>
     additionalRequired: extractRequiredRuntime(selection)
   })
 
+const assertStandalone = (value: Expression.Any) => {
+  const { kind, dependencies } = value[Expression.TypeId]
+  if (kind !== "scalar" || Object.keys(dependencies).length > 0) {
+    throw new Error("values and unnest require standalone scalar expressions")
+  }
+}
+
 const sourceColumnMetadata = (values: readonly Expression.Any[]): Expression.Any => {
   const firstNonNull = values.find((value) => value[Expression.TypeId].nullability !== "always")
   const representative = firstNonNull ?? values[0]!
@@ -60,6 +67,7 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       !columnNames.every((name) => Object.hasOwn(row, name)))) {
       throw new Error("values rows must project the same columns")
     }
+    for (const row of normalizedRows) for (const name of columnNames) assertStandalone(row[name]!)
     const source = Object.assign(Object.create(ctx.ValuesInputProto), {
       kind: "values",
       dialect: ctx.profile.dialect,
@@ -86,6 +94,7 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       throw new Error("unnest column arrays must have the same length")
     }
     const normalizedColumns = ctx.normalizeUnnestColumns(columns)
+    for (const column of Object.values(normalizedColumns)) column.forEach(assertStandalone)
     const columnNames = Object.keys(normalizedColumns)
     const selection = Object.fromEntries(
       columnNames.map((columnName) => [columnName, sourceColumnMetadata(normalizedColumns[columnName]!)])
