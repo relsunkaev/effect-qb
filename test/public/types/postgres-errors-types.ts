@@ -7,6 +7,7 @@ import * as Postgres from "effect-qb/postgres"
 const descriptor = Postgres.Errors.getPostgresErrorDescriptor("23505")
 const descriptorCode: "23505" = descriptor.code
 const descriptorTag: "@postgres/integrity-constraint-violation/unique-violation" = descriptor.tag
+descriptor.primaryFields.includes("position")
 void descriptorCode
 void descriptorTag
 
@@ -149,3 +150,20 @@ if ("_tag" in executionError && executionError._tag === "@postgres/unknown/query
   void requiredCapabilities
   void actualCapabilities
 }
+
+type Duplicate = Postgres.Errors.KnownPostgresErrorByCode<"23505">
+declare const duplicate: Duplicate
+const duplicateClass: "23" = duplicate.classCode
+const duplicateName: "Integrity Constraint Violation" = duplicate.className
+const duplicateCondition: "unique_violation" = duplicate.condition
+const duplicateFields: readonly ["schemaName", "tableName", "constraintName", "detail"] = duplicate.primaryFields
+// @ts-expect-error SQLSTATE and condition must stay correlated
+const impossible: Postgres.Errors.KnownPostgresErrorByCode<"23503"> = duplicate
+const serial = new Postgres.Errors.SerializationFailureError({ message: "conflict", raw: {} })
+const emptyFields: readonly [] = serial.primaryFields
+const serialCode: "40001" = serial.code
+
+type WriteTag = Postgres.Errors.PostgresErrorTag<"23505" | "40001">
+const validTag: WriteTag = "@postgres/transaction-rollback/serialization-failure"
+// @ts-expect-error condition and class must belong to the same SQLSTATE
+const crossed: WriteTag = "@postgres/integrity-constraint-violation/serialization-failure"

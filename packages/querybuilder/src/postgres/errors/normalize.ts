@@ -4,21 +4,18 @@ import {
   isPostgresSqlStateCode,
   postgresErrorClasses,
   type PostgresErrorClassCode,
-  type PostgresErrorDescriptor,
-  type PostgresErrorTag,
   type PostgresSqlStateCode
 } from "./catalog.js"
 import {
-  postgresKnownErrorClassesByCode,
+  knownError,
   type KnownPostgresErrorByCode as ExactKnownPostgresErrorByCode
-} from "./generated.js"
+} from "./known-error.js"
 import type {
   PostgresErrorFields,
   PostgresQueryContext
 } from "./fields.js"
 import type {
-  PostgresErrorLike,
-  PostgresKnownErrorBase
+  PostgresErrorLike
 } from "./types.js"
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -124,13 +121,12 @@ const makeKnownPostgresError = (
   query?: PostgresQueryContext
 ): KnownPostgresError => {
   const descriptor = getPostgresErrorDescriptor(code)
-  const ErrorClass = postgresKnownErrorClassesByCode[code]
-  return new ErrorClass({
+  return knownError(descriptor, {
     message: errorMessageOf(raw),
     query,
     raw,
     ...normalizeFields(raw as Record<string, unknown>)
-  }) as KnownPostgresError
+  })
 }
 
 /** Normalizes an unknown failure into a structured Postgres driver error. */

@@ -374,48 +374,122 @@ type KebabCase<S extends string> = S extends `${infer Head}_${infer Tail}`
   ? `${Lowercase<Head>}-${KebabCase<Tail>}`
   : Lowercase<S>
 
-type PostgresErrorClassForCode<Code extends PostgresSqlStateCode> = {
-  readonly [ClassCode in PostgresErrorClassCode]:
-    Code extends `${ClassCode}${string}` ? ClassCode : never
-}[PostgresErrorClassCode]
+type PostgresErrorClassForCode<Code extends PostgresSqlStateCode> =
+  Code extends `${infer First}${infer Second}${string}` ? `${First}${Second}` & PostgresErrorClassCode : never
 
 export type PostgresErrorTag<Code extends PostgresSqlStateCode> =
-  `@postgres/${(typeof postgresErrorTypes)[PostgresErrorClassForCode<Code>]}/${KebabCase<(typeof postgresErrorConditions)[Code]>}`
+  Code extends unknown
+    ? `@postgres/${(typeof postgresErrorTypes)[PostgresErrorClassForCode<Code>]}/${KebabCase<(typeof postgresErrorConditions)[Code]>}`
+    : never
 
-const semanticFieldOverrides: Partial<Record<PostgresSqlStateCode, readonly PostgresErrorSemanticField[]>> = {
+// A single source for the runtime descriptor and the exact tuple on each error.
+const primaryFields = {
+  "01003": ["position"],
+  "01006": ["hint"],
+  "01007": ["hint"],
+  "03000": ["position"],
+  "08000": ["detail"],
+  "08001": ["detail"],
+  "08003": ["detail"],
+  "08004": ["detail"],
+  "08006": ["detail"],
+  "08007": ["detail"],
+  "08P01": ["detail"],
+  "22002": ["position"],
+  "22010": ["position"],
+  "22014": ["position"],
+  "22016": ["position"],
+  "22018": ["dataTypeName"],
+  "2201F": ["position"],
+  "2201G": ["position"],
+  "22023": ["position"],
+  "2202G": ["tableName"],
+  "2202H": ["tableName"],
+  "22031": ["position"],
+  "22037": ["constraintName"],
+  "2203G": ["dataTypeName"],
+  "22P05": ["tableName"],
+  "23000": ["constraintName"],
   "23502": ["schemaName", "tableName", "columnName", "detail"],
   "23503": ["schemaName", "tableName", "constraintName", "detail"],
   "23505": ["schemaName", "tableName", "constraintName", "detail"],
   "23514": ["schemaName", "tableName", "constraintName", "detail"],
   "23P01": ["schemaName", "tableName", "constraintName", "detail"],
+  "25007": ["schemaName", "position"],
+  "26000": ["position"],
+  "28000": ["hint"],
+  "2B000": ["hint"],
+  "2F003": ["position"],
+  "2F005": ["position"],
+  "38003": ["position"],
   "3D000": ["schemaName", "detail"],
   "3F000": ["schemaName", "detail"],
-  "42P01": ["schemaName", "tableName", "position"],
+  "40002": ["constraintName"],
+  "40003": ["position"],
+  "42000": ["position"],
+  "42501": ["hint"],
+  "42601": ["position", "detail", "hint"],
+  "42611": ["columnName"],
+  "42701": ["columnName"],
+  "42702": ["columnName"],
   "42703": ["schemaName", "tableName", "columnName", "position"],
   "42704": ["detail", "position"],
+  "42723": ["position"],
+  "42725": ["position"],
+  "42804": ["dataTypeName"],
+  "42830": ["constraintName"],
   "42883": ["dataTypeName", "position", "hint"],
+  "42P01": ["schemaName", "tableName", "position"],
   "42P02": ["position", "detail"],
-  "42601": ["position", "detail", "hint"],
-}
+  "42P05": ["position"],
+  "42P06": ["schemaName"],
+  "42P07": ["tableName"],
+  "42P08": ["position"],
+  "42P10": ["columnName"],
+  "42P13": ["position"],
+  "42P14": ["position"],
+  "42P15": ["schemaName"],
+  "42P16": ["tableName"],
+  "42P18": ["dataTypeName"],
+  "44000": ["constraintName"],
+  "53000": ["detail"],
+  "53100": ["detail"],
+  "53200": ["detail"],
+  "53300": ["detail"],
+  "53400": ["detail"],
+  "54001": ["position"],
+  "54011": ["columnName"],
+  "57000": ["position", "detail"],
+  "57014": ["detail"],
+  "57P01": ["detail"],
+  "57P02": ["detail"],
+  "57P03": ["detail"],
+  "57P04": ["detail"],
+  "57P05": ["detail"],
+  "58000": ["detail"],
+  "58030": ["detail"],
+  "58P01": ["detail"],
+  "58P02": ["detail"],
+  "58P03": ["detail"],
+  "HV002": ["position"],
+  "HV004": ["dataTypeName"],
+  "HV005": ["columnName"],
+  "HV006": ["dataTypeName"],
+  "HV007": ["columnName"],
+  "HV008": ["columnName"],
+  "HV00P": ["schemaName"],
+  "HV00Q": ["schemaName"],
+  "HV00R": ["tableName"],
+  "HV010": ["position"],
+  "XX000": ["detail"],
+  "XX001": ["detail"],
+  "XX002": ["detail"],
+} as const satisfies Partial<Record<PostgresSqlStateCode, readonly PostgresErrorSemanticField[]>>
 
-const inferSemanticFields = (code: PostgresSqlStateCode, condition: PostgresConditionName): readonly PostgresErrorSemanticField[] => {
-  const override = semanticFieldOverrides[code]
-  if (override) {
-    return override
-  }
-  const fields = new Set<PostgresErrorSemanticField>()
-  if (condition.includes("schema")) fields.add("schemaName")
-  if (condition.includes("table") || condition.includes("relation")) fields.add("tableName")
-  if (condition.includes("column")) fields.add("columnName")
-  if (condition.includes("datatype") || condition.includes("data_type") || condition.includes("cast")) fields.add("dataTypeName")
-  if (condition.includes("constraint") || condition.includes("foreign_key") || condition.includes("unique") || condition.includes("check_") || condition.includes("exclusion")) fields.add("constraintName")
-  if (condition.includes("syntax") || condition.includes("parse") || condition.includes("parameter") || condition.includes("function") || condition.includes("operator") || condition.includes("statement")) fields.add("position")
-  if (condition.includes("privilege") || condition.includes("permission") || condition.includes("authorization")) fields.add("hint")
-  if (code.startsWith("08") || code.startsWith("53") || code.startsWith("57") || code.startsWith("58") || code.startsWith("XX")) {
-    fields.add("detail")
-  }
-  return [...fields]
-}
+const fieldsByCode: Partial<Record<PostgresSqlStateCode, readonly PostgresErrorSemanticField[]>> = primaryFields
+
+export type PostgresPrimaryFields<Code extends PostgresSqlStateCode> =
+  Code extends keyof typeof primaryFields ? (typeof primaryFields)[Code] : readonly []
 
 const toTag = <Code extends PostgresSqlStateCode>(
   code: Code,
@@ -435,14 +509,14 @@ export type PostgresErrorDescriptor<Code extends PostgresSqlStateCode = Postgres
 export const postgresErrorCatalog = Object.freeze(Object.fromEntries(
   Object.entries(postgresErrorConditions).map(([code, condition]) => {
     const classCode = code.slice(0, 2) as PostgresErrorClassCode
-    return [code, {
+    return [code, Object.freeze({
       code,
       condition,
       classCode,
       className: postgresErrorClasses[classCode],
       tag: toTag(code as PostgresSqlStateCode, condition as PostgresConditionName),
-      primaryFields: inferSemanticFields(code as PostgresSqlStateCode, condition as PostgresConditionName)
-    }]
+      primaryFields: Object.freeze(fieldsByCode[code as PostgresSqlStateCode] ?? [])
+    })]
   })
 )) as unknown as { readonly [Code in PostgresSqlStateCode]: PostgresErrorDescriptor<Code> }
 

@@ -1,4 +1,5 @@
-import type { MysqlErrorNumber, MysqlErrorSymbol, MysqlErrorTag } from "./catalog.js"
+import type * as groups from "./catalog-data.js"
+import type { MysqlErrorNumber, MysqlErrorSymbol } from "./catalog.js"
 import type { MysqlErrorFields, MysqlQueryContext } from "./fields.js"
 
 /** Raw MySQL-like error shape as commonly exposed by client libraries. */
@@ -16,9 +17,15 @@ export interface MysqlErrorLike {
   readonly hostname?: string
 }
 
+// A guard for one symbol shouldn't instantiate thousands of unrelated descriptors.
+type KnownErrorTag =
+  | `@mysql/client/${(typeof groups.client)[keyof typeof groups.client][1]}`
+  | `@mysql/global/${(typeof groups.global)[keyof typeof groups.global][1]}`
+  | `@mysql/server/${(typeof groups.server)[keyof typeof groups.server][1]}`
+
 /** Broad known-MySQL error surface used by the normalizer return type. */
 export interface MysqlKnownErrorBase extends Error, MysqlErrorFields {
-  readonly _tag: MysqlErrorTag
+  readonly _tag: KnownErrorTag
   readonly category: "server" | "client" | "global"
   readonly number: MysqlErrorNumber
   readonly symbol: MysqlErrorSymbol
@@ -38,7 +45,7 @@ export type MysqlKnownErrorArgs = Readonly<{
 
 /** Runtime base class shared by generated MySQL error classes. */
 export abstract class MysqlKnownErrorClass extends Error implements MysqlKnownErrorBase {
-  abstract readonly _tag: MysqlErrorTag
+  abstract readonly _tag: KnownErrorTag
   abstract readonly category: "server" | "client" | "global"
   abstract readonly number: MysqlErrorNumber
   abstract readonly symbol: MysqlErrorSymbol
