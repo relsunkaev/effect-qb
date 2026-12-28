@@ -6,51 +6,23 @@ All notable changes to this project are documented here.
 
 ## 0.28.0 - 2026-12-28
 
-### Features
+### Query composition and diagnostics
 
-- feat(executor): classify database errors and opt into transaction failure normalization
-- feat(postgres): inspect encoded JSON Schema fidelity and report lossy derivation
-- feat(selection): decode optional joined objects using scoped presence checks
+- Select fields with Effect’s `Struct` functions and use `Selection.optional` to distinguish a missing joined row from an object containing null values.
+- Match normalized failures across PostgreSQL, MySQL and SQLite with `effect-qb/errors`. Opt into `Executor.withNormalizedTransaction` on each dialect to include transaction setup and cleanup.
+- Inspect the encoded document and its limitations with `effect-qb/postgres/json-schema`. Use `deriveStrict` to require review when the generated constraint may differ from the decoder.
 
-### Fixes
+### Write safeguards and TypeScript
 
-- fix(effect-db): order PostgreSQL alterations around generated columns
-- fix(query): validate conditional sources and write targets across dialects
-- fix(executor): guard nested tautologies and isolate reusable bindings
-- fix(types): preserve raw dialect helpers across composite declaration emit
+- When using `Executor.requireMutationFilter`, opt into an intentional full-table write with `Query.allowAllRows`. Each nested write needs its own approval.
+- Catch invalid conditional write targets, nullable primary keys and unsupported PostgreSQL row locks earlier. Existing schemas with nullable primary keys must make those columns non-nullable.
+- Re-export uncalled PostgreSQL, MySQL and SQLite helpers from composite TypeScript projects without leaking private package types into declaration files.
+- Keep precise error types with smaller PostgreSQL and MySQL error catalogs.
 
-### Refactors
+### PostgreSQL migrations in `effect-db`
 
-- refactor(query): share unary constructors across dialects
-- refactor(query): share typed comparisons and keep dialect declarations compact
-- refactor(postgres): build JSON checks without loading the query DSL
-- refactor(runtime): reuse UTC formatting and instant validation
-
-### Docs
-
-- docs: show joined row selection, transaction handling and JSON Schema review
-
-### Tests
-
-- test(packaging): check conditional writes and error inference in strict consumers
-- test(pack): check public opt-ins through composite emit, execution and bundle budgets
-
-### Chores
-
-- chore(beads): record 0.27.0 verification and bundle follow-up
-- chore(beads): record phase one verification and measurements
-- chore: track phase two composition and diagnostics
-- chore: record phase two verification
-- chore(beads): track the 0.28.0 package release
-
-### Performance
-
-- perf(errors): compact PostgreSQL and MySQL catalogs while retaining exact error types
-- perf(renderer): streamline mapping lookup and align literal checks with column codecs
-
-### Other
-
-- Complete Phase 1 query safeguards, type checks and compiler benchmarks
+- Order changes around generated columns and flag changes to inputs that still have dependent columns.
+- Preserve decimal scale in expressions and track dependencies on quoted enum types, including casts with a collation.
 
 ## 0.27.0 - 2026-12-28
 
