@@ -270,16 +270,9 @@ describe("json behavior", () => {
     const rendered = Postgres.Renderer.make().render(plan)
 
     expect(rendered.sql).toBe(
-      'select ("docs"."payload" #>> array[$1, $2, $3]) as "city", count("docs"."id") as "count" from "docs" group by ("docs"."payload" #>> array[$4, $5, $6])'
+      'select ("docs"."payload" #>> array[$1, $2, $3]) as "city", count("docs"."id") as "count" from "docs" group by ("docs"."payload" #>> array[$1, $2, $3])'
     )
-    expect(rendered.params).toEqual([
-      "profile",
-      "address",
-      "city",
-      "profile",
-      "address",
-      "city"
-    ])
+    expect(rendered.params).toEqual(["profile", "address", "city"])
   })
 
   test("postgres binds direct json array indexes as numbers", () => {
@@ -297,7 +290,7 @@ describe("json behavior", () => {
     const rendered = Postgres.Renderer.make().render(plan)
 
     expect(rendered.sql).toBe(
-      'select ("docs"."payload" -> $1) as "firstJson", ("docs"."payload" ->> $2) as "secondText", ("docs"."payload" - $3) as "withoutFirst" from "docs"'
+      'select ("docs"."payload" -> cast($1 as integer)) as "firstJson", ("docs"."payload" ->> cast($2 as integer)) as "secondText", ("docs"."payload" - cast($3 as integer)) as "withoutFirst" from "docs"'
     )
     expect(rendered.params).toEqual([
       0,
@@ -616,7 +609,7 @@ describe("json behavior", () => {
     const rendered = Mysql.Renderer.make().render(plan)
 
     expect(rendered.sql).toBe(
-      "select json_extract(`docs`.`payload`, ?) as `profileJson`, json_unquote(json_extract(`docs`.`payload`, ?)) as `profileText`, json_extract(`docs`.`payload`, ?) as `cityJson`, json_unquote(json_extract(`docs`.`payload`, ?)) as `cityText`, json_extract(`docs`.`payload`, ?) as `wildcardJson`, json_contains_path(`docs`.`payload`, ?, ?) as `hasProfile`, json_contains_path(`docs`.`payload`, ?, ?, ?) as `hasAny`, json_contains_path(`docs`.`payload`, ?, ?, ?) as `hasAll`, json_contains(`docs`.`payload`, cast(? as json)) as `contains`, json_contains(cast(? as json), `docs`.`payload`) as `containedBy`, json_remove(`docs`.`payload`, ?) as `deleteNote`, json_remove(`docs`.`payload`, ?) as `removeNote`, json_set(`docs`.`payload`, ?, cast(? as json)) as `setPostcode`, json_insert(`docs`.`payload`, ?, cast(? as json)) as `insertSuite`, json_merge_preserve(cast(? as json), cast(? as json)) as `concatValue`, json_merge_preserve(cast(? as json), cast(? as json)) as `mergeValue`, json_object(?, cast(? as json), ?, cast(? as json)) as `builtObject`, json_array(cast(? as json), cast(? as json), cast(? as json)) as `builtArray`, cast(? as json) as `toJson`, cast(? as json) as `toJsonb`, json_type(`docs`.`payload`) as `typeName`, json_length(`docs`.`payload`) as `length`, json_keys(`docs`.`payload`) as `keys`, json_contains_path(`docs`.`payload`, ?, ?) as `pathExists` from `docs`"
+      "select json_extract(`docs`.`payload`, ?) as `profileJson`, json_unquote(nullif(json_extract(`docs`.`payload`, ?), cast('null' as json))) as `profileText`, json_extract(`docs`.`payload`, ?) as `cityJson`, json_unquote(nullif(json_extract(`docs`.`payload`, ?), cast('null' as json))) as `cityText`, json_extract(`docs`.`payload`, ?) as `wildcardJson`, json_contains_path(`docs`.`payload`, ?, ?) as `hasProfile`, json_contains_path(`docs`.`payload`, ?, ?, ?) as `hasAny`, json_contains_path(`docs`.`payload`, ?, ?, ?) as `hasAll`, json_contains(`docs`.`payload`, cast(? as json)) as `contains`, json_contains(cast(? as json), `docs`.`payload`) as `containedBy`, json_remove(`docs`.`payload`, ?) as `deleteNote`, json_remove(`docs`.`payload`, ?) as `removeNote`, json_set(`docs`.`payload`, ?, cast(? as json)) as `setPostcode`, json_insert(`docs`.`payload`, ?, cast(? as json)) as `insertSuite`, json_merge_preserve(cast(? as json), cast(? as json)) as `concatValue`, json_merge_preserve(cast(? as json), cast(? as json)) as `mergeValue`, json_object(?, cast(? as json), ?, cast(? as json)) as `builtObject`, json_array(cast(? as json), cast(? as json), cast(? as json)) as `builtArray`, cast(? as json) as `toJson`, cast(? as json) as `toJsonb`, json_type(`docs`.`payload`) as `typeName`, json_length(`docs`.`payload`) as `length`, json_keys(`docs`.`payload`) as `keys`, json_contains_path(`docs`.`payload`, ?, ?) as `pathExists` from `docs`"
     )
     expect(rendered.params).toEqual([
       "$.profile",
@@ -677,7 +670,7 @@ describe("json behavior", () => {
     const rendered = Mysql.Renderer.make().render(plan)
 
     expect(rendered.sql).toBe(
-      "select json_extract(`docs`.`payload`, ?) as `cityJson`, json_unquote(json_extract(`docs`.`payload`, ?)) as `cityText`, json_set(`docs`.`payload`, ?, cast(? as json)) as `setCity`, json_remove(`docs`.`payload`, ?) as `deleteCity` from `docs`"
+      "select json_extract(`docs`.`payload`, ?) as `cityJson`, json_unquote(nullif(json_extract(`docs`.`payload`, ?), cast('null' as json))) as `cityText`, json_set(`docs`.`payload`, ?, cast(? as json)) as `setCity`, json_remove(`docs`.`payload`, ?) as `deleteCity` from `docs`"
     )
     expect(rendered.params).toEqual([
       "$.profile.address.city",

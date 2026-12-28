@@ -1,30 +1,13 @@
-import { quoteDoubleQuotedIdentifier, type RenderState, type RenderValueContext, type SqlDialect } from "../internal/dialect.js"
+import { quoteDoubleQuotedIdentifier, type SqlDialect } from "../internal/dialect.js"
 import { renderExpression, renderQueryAst, renderSourceReference } from "../internal/dialect-renderers/postgres.js"
-import { toDriverValue } from "../internal/runtime/driver-value-mapping.js"
-
-const quoteIdentifier = quoteDoubleQuotedIdentifier
-
-const renderLiteral = (value: unknown, state: RenderState, context: RenderValueContext = {}): string => {
-  const driverValue = toDriverValue(value, {
-    dialect: "standard",
-    valueMappings: state.valueMappings,
-    ...context
-  })
-  if (driverValue === null) {
-    return "null"
-  }
-  if (typeof driverValue === "boolean") {
-    return driverValue ? "true" : "false"
-  }
-  state.params.push(driverValue)
-  return "?"
-}
+import { boundLiteral } from "../internal/sql-fragment.js"
 
 export const standardDialect: SqlDialect<"standard"> = {
   name: "standard",
-  quoteIdentifier,
-  renderLiteral,
+  quoteIdentifier: quoteDoubleQuotedIdentifier,
+  renderLiteral: boundLiteral("standard"),
   renderTableReference(tableName, baseTableName, schemaName) {
+    const { quoteIdentifier } = this
     const renderedBase = schemaName && schemaName !== "public"
       ? `${quoteIdentifier(schemaName)}.${quoteIdentifier(baseTableName)}`
       : quoteIdentifier(baseTableName)

@@ -1,4 +1,5 @@
 import type * as ExpressionAst from "../expression-ast.js"
+import type { EmptyFacts } from "../predicate/analysis.js"
 import type { TrueFormula } from "../predicate/formula.js"
 import type * as Plan from "../row-set.js"
 import type * as Expression from "../scalar.js"
@@ -13,6 +14,7 @@ import type {
 } from "./dsl-expression-types.js"
 import type { SetOperationResult } from "./dsl-selection-types.js"
 import type * as CoreQuery from "./plan.js"
+import type { SqlFeature } from "./requirements.js"
 
 export type MutationStatement = "insert" | "update" | "delete"
 
@@ -76,6 +78,124 @@ export type DropTableOptions = {
   readonly ifExists?: boolean
 }
 
+type TableDialectConstraint<Target extends CoreQuery.TableLike, Dialect extends string> =
+  Dialect extends "postgres" | "mysql" ? Exclude<CoreQuery.TableDialectOf<Target>, Dialect> extends never ? unknown : never : unknown
+
+type EnabledFlag<Options, Key extends string> =
+  Options extends Record<Key, infer Flag> ? true extends Flag ? true : never : never
+
+type DdlColumnFeatures<Column> =
+  | (Column extends { readonly __effect_qb_ddl_requirements__?: infer Requirements }
+      ? Extract<Requirements, SqlFeature> : never)
+  | (Column extends { readonly metadata: { readonly identity: object } } ? "identityColumn" : never)
+  | (Column extends { readonly metadata: { readonly dbType: { readonly element: unknown } } } ? "arrayColumn" : never)
+  | (Column extends { readonly metadata: { readonly references: infer Ref } }
+      ? true extends (EnabledFlag<Ref, "deferrable"> | EnabledFlag<Ref, "initiallyDeferred">)
+        ? "deferrableForeignKey" : never
+      : never)
+  | (Column extends { readonly metadata: { readonly uniqueConstraint: infer Unique } }
+      ? (true extends (EnabledFlag<Unique, "deferrable"> | EnabledFlag<Unique, "initiallyDeferred">)
+          ? "deferrableUnique" : never)
+        | (true extends EnabledFlag<Unique, "nullsNotDistinct"> ? "uniqueNullsNotDistinct" : never)
+      : never)
+
+type DdlColumnDialect<Column> = Column extends { readonly __effect_qb_ddl_dialect__?: infer Dialect }
+  ? Extract<Dialect, string> : never
+
+type TableColumn<Target extends CoreQuery.SchemaTableLike> = Target[typeof Table.TypeId]["fields"][keyof Target[typeof Table.TypeId]["fields"]]
+
+type CreateFeatures<Target extends CoreQuery.SchemaTableLike> =
+  Table.CheckFeaturesOf<Target> | DdlColumnFeatures<TableColumn<Target>>
+
+type DdlResult<
+  Target extends CoreQuery.SchemaTableLike,
+  Statement extends DdlStatement,
+  Feature extends CoreQuery.QueryRequirement,
+  Flag extends boolean
+> = CoreQuery.QueryPlan<
+  {},
+  never,
+  {},
+  Statement extends "createTable"
+    ? CoreQuery.NormalizeDialect<CoreQuery.TableDialectOf<Target> | Table.CheckDialectsOf<Target> | DdlColumnDialect<TableColumn<Target>>>
+    : CoreQuery.TableDialectOf<Target>,
+  never,
+  never,
+  never,
+  TrueFormula,
+  "ddl" | (true extends Flag ? Feature : never)
+    | (Statement extends "createTable" ? CreateFeatures<Target> : never),
+  Statement
+>
+
+export type CreateTableApi<Dialect extends string> = <
+  Target extends CoreQuery.SchemaTableLike, const Flag extends boolean = false
+>(
+  target: Target & TableDialectConstraint<Target, Dialect>,
+  options?: CreateTableOptions & { readonly ifNotExists?: Flag }
+) => DdlResult<Target, "createTable", "createTableIfNotExists", Flag>
+
+export type DropTableApi<Dialect extends string> = <
+  Target extends CoreQuery.SchemaTableLike, const Flag extends boolean = false
+>(
+  target: Target & TableDialectConstraint<Target, Dialect>,
+  options?: DropTableOptions & { readonly ifExists?: Flag }
+) => DdlResult<Target, "dropTable", "dropTableIfExists", Flag>
+
+export type CreateIndexApi<Dialect extends string> = <
+  Target extends CoreQuery.SchemaTableLike,
+  const Columns extends DdlColumnInput,
+  Name extends string = string,
+  const Flag extends boolean = false
+>(
+  target: Target & TableDialectConstraint<Target, Dialect>,
+  columns: Columns & ValidateDdlColumnInput<Target, Columns>,
+  options?: {
+    readonly name?: NonEmptyStringInput<Name>
+    readonly unique?: boolean
+    readonly ifNotExists?: Dialect extends "mysql" ? never : Flag
+  }
+) => DdlResult<Target, "createIndex", "createIndexIfNotExists", Flag>
+
+export type DropIndexApi<Dialect extends string> = <
+  Target extends CoreQuery.SchemaTableLike,
+  const Columns extends DdlColumnInput,
+  Name extends string = string,
+  const Flag extends boolean = false
+>(
+  target: Target & TableDialectConstraint<Target, Dialect>,
+  columns: Columns & ValidateDdlColumnInput<Target, Columns>,
+  options?: {
+    readonly name?: NonEmptyStringInput<Name>
+    readonly ifExists?: Dialect extends "mysql" ? never : Flag
+  }
+) => DdlResult<Target, "dropIndex", "dropIndexIfExists", Flag>
+
+export type TruncateApi<Dialect extends string, MutationTable extends Table.AnyTable<string>> = <
+  Target extends MutationTable,
+  const Flag extends boolean = false
+>(
+  target: Target & TableDialectConstraint<Target, Dialect>,
+  options?: {
+    readonly restartIdentity?: Dialect extends "mysql" | "sqlite" ? never : Flag
+    readonly cascade?: Dialect extends "mysql" | "sqlite" ? never : Flag
+  }
+) => CoreQuery.QueryPlan<
+  {},
+  never,
+  {},
+  CoreQuery.TableDialectOf<Target>,
+  never,
+  never,
+  never,
+  TrueFormula,
+  "write" | "truncate" | (true extends Flag ? "truncateOptions" : never),
+  "truncate",
+  any,
+  "ready",
+  EmptyFacts
+>
+
 export type UpsertConflictOptions = {
   readonly update?: Record<string, unknown>
 }
@@ -115,13 +235,18 @@ export type ValuesRowsColumnKeys<Rows extends ValuesRowsInput> =
     ? Extract<keyof First, string>
     : never
 
+/** Standalone row sources have no enclosing SQL scope. */
+type IndependentValues<Value> = [RequiredFromInput<Extract<Value, CoreQuery.ExpressionInput>>] extends [never]
+  ? unknown
+  : { readonly __effect_qb_error__: "effect-qb: values and unnest expressions cannot depend on outer sources" }
+
 export type ValuesRowsShapeInput<Rows extends ValuesRowsInput> =
   [ValuesRowsColumnKeys<Rows>] extends [never]
     ? {
         readonly __effect_qb_error__: "effect-qb: values rows must project at least one column"
       }
     : [ValuesRowsShapeMismatches<Rows>] extends [never]
-      ? unknown
+      ? IndependentValues<Rows[number][keyof Rows[number]]>
     : {
         readonly __effect_qb_error__: "effect-qb: values rows must project the same columns"
         readonly __effect_qb_mismatched_columns__: ValuesRowsShapeMismatches<Rows>
@@ -158,14 +283,12 @@ export type UnnestColumnsShapeInput<Columns extends UnnestColumnsInput> =
     ? {
         readonly __effect_qb_error__: "effect-qb: unnest requires at least one column array"
       }
-    : number extends UnnestColumnLengths<Columns>
-      ? unknown
-      : IsUnion<UnnestColumnLengths<Columns>> extends true
+    : IsUnion<UnnestColumnLengths<Columns>> extends true
         ? {
             readonly __effect_qb_error__: "effect-qb: unnest column arrays must have the same length"
             readonly __effect_qb_column_lengths__: UnnestColumnLengths<Columns>
           }
-        : unknown
+        : IndependentValues<Columns[UnnestColumnKeys<Columns>][number]>
 
 export type UnnestColumnsDialect<
   Columns extends UnnestColumnsInput,
@@ -289,10 +412,7 @@ export type IsFlatExpressionSelection<Selection> = Selection extends Record<stri
   : false
 
 export type InsertSourceRequired<Source> =
-  Source extends CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource ? NestedMutationRequiredFromValues<Source["rows"][number]> :
-    Source extends CoreQuery.UnnestSource<any, any, any> ? never :
-      Source extends CoreQuery.Plan.Any ? CoreQuery.RequiredOfPlan<Source> :
-        never
+  Source extends CoreQuery.Plan.Any ? CoreQuery.RequiredOfPlan<Source> : never
 
 export type InsertSourceDialect<Source> =
   Source extends CoreQuery.Plan.Any ? CoreQuery.PlanDialectOf<Source> :
@@ -471,7 +591,7 @@ export type FromInput = CoreQuery.SourceLike | InsertDirectSource
 declare const ClauseTableTypeId: unique symbol
 
 /** Table inputs carry the name, dialect and witness keys used by FROM and JOIN. */
-type ClauseTable<Name extends string, Dialect extends string, WitnessKeys extends string> = Plan.RowSet<unknown, never, {}, Dialect> & {
+export interface ClauseTable<Name extends string, Dialect extends string, WitnessKeys extends string> extends Plan.RowSet<unknown, never, {}, Dialect> {
   readonly [ClauseTableTypeId]: WitnessKeys
   readonly [Table.TypeId]: {
     readonly name: Name
@@ -552,7 +672,7 @@ export type SelectFromResult<
   CoreQuery.SourceNameOf<CurrentSource>,
   Exclude<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
   CoreQuery.AssumptionsOfPlan<PlanValue>,
-  CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<CurrentSource>>,
+  CoreQuery.PlanRequirements<PlanValue> | CoreQuery.SourceRequirements<CurrentSource>,
   CoreQuery.StatementOfPlan<PlanValue>,
   CoreQuery.MutationTargetOfPlan<PlanValue>,
   CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -577,7 +697,7 @@ export type UpdateFromResult<
   CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<CurrentSource>,
   Exclude<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
   CoreQuery.AssumptionsOfPlan<PlanValue>,
-  CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<CurrentSource>>,
+  "joinedUpdate" | CoreQuery.PlanRequirements<PlanValue> | CoreQuery.SourceRequirements<CurrentSource>,
   CoreQuery.StatementOfPlan<PlanValue>,
   CoreQuery.MutationTargetOfPlan<PlanValue>,
   CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -597,9 +717,9 @@ export type InsertFromResult<
   CoreQuery.ScopedNamesOfPlan<PlanValue>,
   InsertSourceRequired<CurrentSource>,
   CoreQuery.AssumptionsOfPlan<PlanValue>,
-  CurrentSource extends CoreQuery.Plan.Any
-    ? CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.CapabilitiesOfPlan<CurrentSource>>
-    : CoreQuery.CapabilitiesOfPlan<PlanValue>,
+  CoreQuery.PlanRequirements<PlanValue> | (CurrentSource extends CoreQuery.Plan.Any
+    ? CoreQuery.PlanRequirements<CurrentSource>
+    : CoreQuery.SourceRequirements<CurrentSource>),
   CoreQuery.StatementOfPlan<PlanValue>,
   CoreQuery.MutationTargetOfPlan<PlanValue>,
   "ready",
@@ -631,58 +751,7 @@ export type PublicStructuredFromResult<
   PlanValue extends CoreQuery.Plan.Any,
   CurrentSource extends CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.AnyTableFunctionSource,
   Dialect extends string
-> =
-  CoreQuery.StatementOfPlan<PlanValue> extends "select"
-    ? CoreQuery.QueryPlan<
-        CoreQuery.SelectionOfPlan<PlanValue>,
-        Exclude<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
-        CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<CurrentSource>>,
-        CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
-        CoreQuery.GroupedOfPlan<PlanValue>,
-        CoreQuery.SourceNameOf<CurrentSource>,
-        Exclude<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
-        CoreQuery.AssumptionsOfPlan<PlanValue>,
-        CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<CurrentSource>>,
-        CoreQuery.StatementOfPlan<PlanValue>,
-        CoreQuery.MutationTargetOfPlan<PlanValue>,
-        CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-        CoreQuery.FactsOfPlan<PlanValue>
-      >
-    : CoreQuery.StatementOfPlan<PlanValue> extends "update"
-      ? CoreQuery.QueryPlan<
-          CoreQuery.SelectionOfPlan<PlanValue>,
-          Exclude<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
-          CoreQuery.AddAvailable<CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
-          CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
-          CoreQuery.GroupedOfPlan<PlanValue>,
-          CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<CurrentSource>,
-          Exclude<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
-          CoreQuery.AssumptionsOfPlan<PlanValue>,
-          CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<CurrentSource>>,
-          CoreQuery.StatementOfPlan<PlanValue>,
-          CoreQuery.MutationTargetOfPlan<PlanValue>,
-          CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-          CoreQuery.FactsOfPlan<PlanValue>
-        >
-      : CoreQuery.StatementOfPlan<PlanValue> extends "insert"
-      ? CurrentSource extends CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource
-        ? CoreQuery.QueryPlan<
-            CoreQuery.SelectionOfPlan<PlanValue>,
-            never,
-            CoreQuery.AvailableOfPlan<PlanValue>,
-            CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
-            CoreQuery.GroupedOfPlan<PlanValue>,
-            CoreQuery.ScopedNamesOfPlan<PlanValue>,
-            never,
-            CoreQuery.AssumptionsOfPlan<PlanValue>,
-            CoreQuery.CapabilitiesOfPlan<PlanValue>,
-            CoreQuery.StatementOfPlan<PlanValue>,
-            CoreQuery.MutationTargetOfPlan<PlanValue>,
-            "ready",
-            CoreQuery.FactsOfPlan<PlanValue>
-          >
-        : FromPlanResult<PlanValue, CurrentSource, Dialect>
-      : FromPlanResult<PlanValue, CurrentSource, Dialect>
+> = FromPlanResult<PlanValue, CurrentSource, Dialect>
 
 export type MergeRequiredFromPredicate<
   Predicate extends CoreQuery.PredicateInput | undefined,
@@ -758,12 +827,7 @@ export type PublicStructuredFromConstraint<
   PlanValue extends CoreQuery.Plan.Any,
   CurrentSource extends CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.AnyTableFunctionSource,
   Dialect extends string
-> =
-  CoreQuery.StatementOfPlan<PlanValue> extends "insert"
-    ? CurrentSource extends CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource
-      ? RequirePendingInsertStatement<PlanValue>
-      : FromPlanConstraint<MutationTable, PlanValue, CurrentSource, Dialect>
-    : FromPlanConstraint<MutationTable, PlanValue, CurrentSource, Dialect>
+> = FromPlanConstraint<MutationTable, PlanValue, CurrentSource, Dialect>
 
 export type FromPlan<MutationTable extends Table.AnyTable<string>, Source extends FromInput, Dialect extends string> =
   <PlanValue extends CoreQuery.Plan.Any>(
@@ -774,13 +838,13 @@ export type PublicNonStructuredFromApi<EngineDialect extends string, MutationTab
   source: Source
 ) => FromPlan<MutationTable, ClauseSource<Source>, EngineDialect>
 
-export type SetOperationApi<EngineDialect extends string> = <
+export type SetOperationApi<EngineDialect extends string, Feature extends "setAll" | "setIntersection" = never> = <
     LeftPlanValue extends CoreQuery.Plan.Any,
     RightPlanValue extends CoreQuery.Plan.Any
   >(
     left: CoreQuery.SetCompatiblePlan<LeftPlanValue, EngineDialect>,
     right: CoreQuery.SetCompatibleRightPlan<LeftPlanValue, RightPlanValue, EngineDialect>
-  ) => SetOperationResult<LeftPlanValue, RightPlanValue>
+  ) => SetOperationResult<LeftPlanValue, RightPlanValue, Feature>
 
 export type MutationTargetTuple<MutationTable extends Table.AnyTable<string>> = readonly [MutationTable, MutationTable, ...MutationTable[]]
 
@@ -879,17 +943,18 @@ export type InsertShapeCompatibilityError<
   readonly __effect_qb_hint__: "Project only known insert columns, include every required column, and make each projected value assignable to the target insert type"
 }
 
-export type InsertUnnestSourceInput<
+type InsertRowsSourceInput<
   MutationTable extends Table.AnyTable<string>,
   Target extends MutationTable,
-  Source extends CoreQuery.AnyUnnestSource
-> = IsInsertShapeCompatible<MutationTable,
-  Target,
-  CoreQuery.OutputOfSelection<Source["columns"], CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Source>>, TrueFormula>
-> extends true ? Source : InsertShapeCompatibilityError<MutationTable,
-  Target,
-  CoreQuery.OutputOfSelection<Source["columns"], CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Source>>, TrueFormula>
->
+  Source extends CoreQuery.AnyValuesSource | CoreQuery.AnyValuesInput | CoreQuery.AnyUnnestSource,
+  Row = Source extends CoreQuery.AnyValuesInput
+    ? CoreQuery.OutputOfSelection<Source["selection"], {}>
+    : Source extends CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource
+      ? CoreQuery.OutputOfSelection<Source["columns"], CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Source>>>
+      : never
+> = IsInsertShapeCompatible<MutationTable, Target, Row> extends true
+  ? Source
+  : InsertShapeCompatibilityError<MutationTable, Target, Row>
 
 export type IsInsertShapeCompatible<
   MutationTable extends Table.AnyTable<string>,
@@ -923,7 +988,7 @@ export type InsertSourceInput<
 > =
   | CoreQuery.AnyValuesInput
   | CoreQuery.AnyValuesSource
-  | InsertUnnestSourceInput<MutationTable, Target, CoreQuery.AnyUnnestSource>
+  | InsertRowsSourceInput<MutationTable, Target, CoreQuery.AnyUnnestSource>
   | InsertSelectSource<MutationTable, Target, PlanValue, Dialect>
 
 export type InsertSourceOfPlanInput<
@@ -932,13 +997,11 @@ export type InsertSourceOfPlanInput<
   Source,
   Dialect extends string
 > = CoreQuery.MutationTargetOfPlan<PlanValue> extends infer Target extends MutationTable
-  ? Source extends CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource
-    ? Source
-    : Source extends CoreQuery.AnyUnnestSource
-      ? InsertUnnestSourceInput<MutationTable, Target, Source>
-      : Source extends CoreQuery.Plan.Any
-        ? InsertSelectSource<MutationTable, Target, Source, Dialect>
-        : never
+  ? Source extends CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource
+    ? InsertRowsSourceInput<MutationTable, Target, Source>
+    : Source extends CoreQuery.Plan.Any
+      ? InsertSelectSource<MutationTable, Target, Source, Dialect>
+      : never
   : never
 
 export type ConflictColumnTarget<

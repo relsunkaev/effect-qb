@@ -5,19 +5,19 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import * as SchemaIssue from "effect/SchemaIssue"
 
-import { isDomain } from "./datatypes/guards.js"
-import * as Expression from "./scalar.js"
-import * as ExpressionAst from "./expression-ast.js"
-import { resolveImplicationScope, type ImplicationScope } from "./implication-runtime.js"
-import { fromDriverValue } from "./runtime/driver-value-mapping.js"
-import { expressionRuntimeSchema } from "./runtime/schema.js"
-import { flattenSelection } from "./projections.js"
-import * as Query from "./query/plan.js"
+import type * as Expression from "./scalar.js"
+import {
+  projectionColumns, projectionMetadata, resultOperands, unionSchema,
+  type ProjectionColumn, type ProjectionMetadata
+} from "./projection-model.js"
+import { setProjectionPath, validateProjections, type Projection } from "./projections.js"
+import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
-import * as Plan from "./row-set.js"
-import { columnPredicateKey } from "./predicate/runtime.js"
+import { buildResultSchema } from "./result-schema.js"
+import { fromDriverValue, hasDriverDecoder, isJsonDbType } from "./runtime/driver-value-mapping.js"
 import { isJsonValue } from "./runtime/normalize.js"
-import { jsonMergeOperandNullability } from "./json/merge.js"
+
+export type { ProjectionColumn, ProjectionOrigin } from "./projection-model.js"
 
 /** Flat database row keyed by rendered projection aliases. */
 export type FlatRow = Readonly<Record<string, unknown>>
@@ -28,70 +28,111 @@ export interface DecodeOptions {
   readonly valueMappings?: Expression.DriverValueMappings
   /** Include rejected values in schema issues. For local debugging only. */
   readonly reportInput?: boolean
+  /** Number of rows already decoded, for errors reported from streamed chunks. */
+  readonly rowOffset?: number
 }
 
-export const makeRowDecoder = (
-  rendered: Renderer.RenderedQuery<any, any>,
-  plan: Query.Plan.Any,
-  options: DecodeOptions = {}
-): ((row: FlatRow) => any) => {
-  const projections = flattenSelection(
-    Query.getAst(plan).select as Record<string, unknown>
-  )
-  const byPath = new Map(
-    projections.map((projection) => [JSON.stringify(projection.path), projection.expression] as const)
-  )
-  const context: RowDecodeContext = {
-    rendered,
-    scope: resolveImplicationScope(plan[Plan.TypeId].available, Query.getQueryState(plan).assumptions),
-    driverMode: options.driverMode ?? "raw",
-    valueMappings: options.valueMappings ?? rendered.valueMappings
+export interface CompiledProjection<Row> {
+  readonly columns: readonly ProjectionColumn[]
+  /** Selected expressions only. Use Query.analyze to include other clauses. */
+  readonly metadata: ProjectionMetadata
+  /** Validates decoded, nested application rows. */
+  readonly schema: Schema.Codec<Row>
+  /** Normalize and decode a single driver row. */
+  decode(rendered: Renderer.RenderedQuery<Row, string>, row: FlatRow, options?: DecodeOptions): Row
+  /** Decode a batch using the given invocation's SQL and parameters for failures. */
+  decodeRows(rendered: Renderer.RenderedQuery<Row, string>, rows: readonly FlatRow[], options?: DecodeOptions): readonly Row[]
+}
+
+const projections = new WeakMap<Query.Plan.Any, CompiledProjection<unknown>>()
+
+/** Compile an immutable plan once. Rendering and driver policy remain invocation-local. */
+export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledProjection<Query.ResultRow<P>> => {
+  const cached = projections.get(plan)
+  if (cached) return cached as CompiledProjection<Query.ResultRow<P>>
+  const columns = projectionColumns(plan)
+  const byPath = new Map(columns.map((column) => [JSON.stringify(column.path), compileColumn(column)]))
+  const layouts = new WeakMap<readonly Projection[], readonly BoundColumn[]>()
+  const bind = (layout: readonly Projection[]): readonly BoundColumn[] => {
+    const existing = layouts.get(layout)
+    if (existing) return existing
+    validateProjections(layout)
+    if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
+    const bound = layout.map((projection) => {
+      const decoder = byPath.get(JSON.stringify(projection.path))
+      if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
+      return { projection, decoder }
+    })
+    layouts.set(layout, bound)
+    return bound
   }
-  return (row) => {
-    const decoded: Record<string, unknown> = {}
-    for (const projection of rendered.projections) {
-      const expression = byPath.get(JSON.stringify(projection.path))
-      if (expression === undefined) {
-        throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
-      }
-      if (!(projection.alias in row)) {
-        throw makeRowDecodeError(
-          rendered,
-          projection,
-          expression,
-          undefined,
-          "schema",
-          new Error(`Missing required projection alias '${projection.alias}'`)
-        )
-      }
-      const value = decodeProjectionValue(
-        context, projection, expression, row[projection.alias], options.reportInput
-      )
-      setPath(decoded, projection.path, value)
+  type Row = Query.ResultRow<P>
+  let schema: Schema.Codec<Row> | undefined
+  let metadata: ProjectionMetadata | undefined
+  // Per-column unions lose correlations between fields from the same set arm.
+  const correlated = (resultOperands(plan)?.length ?? 0) > 1
+  let acceptsRow: ((input: unknown) => boolean) | undefined
+  const decode = (
+    rendered: Renderer.RenderedQuery<Row>, bound: readonly BoundColumn[],
+    row: FlatRow, options: DecodeOptions, index: number
+  ) => {
+    const value = decodeRow(rendered, bound, row, options, index)
+    if (correlated && bound.length && !(acceptsRow ??= Schema.is(compiled.schema))(value)) {
+      throw makeRowDecodeError(rendered, bound[0]!, index, row, "schema",
+        new Error("Decoded row does not match any set operand"))
     }
-    return decoded
+    return value
   }
+  const compiled: CompiledProjection<Row> = {
+    columns,
+    get metadata() { return metadata ??= projectionMetadata(columns) },
+    get schema() {
+      if (schema) return schema
+      const operands = resultOperands(plan)
+      return schema = operands
+        ? unionSchema(operands.map((operand) => compileProjection(operand).schema)) as Schema.Codec<Row>
+        : buildResultSchema<Row>(columns)
+    },
+    decode(rendered, row, options = {}) {
+      return decode(rendered, bind(rendered.projections), row, options, options.rowOffset ?? 0)
+    },
+    decodeRows(rendered, rows, options = {}) {
+      const bound = bind(rendered.projections)
+      const offset = options.rowOffset ?? 0
+      return rows.map((row, index) => decode(rendered, bound, row, options, offset + index))
+    }
+  }
+  projections.set(plan, Object.freeze(compiled))
+  return compiled
 }
 
-export const decodeChunk = (
-  rendered: Renderer.RenderedQuery<any, any>,
-  plan: Query.Plan.Any,
+/** Schema of an application's decoded query result row. No driver or renderer needed. */
+export const resultSchema = <P extends Query.Plan.Any>(plan: P): Schema.Codec<Query.ResultRow<P>> =>
+  compileProjection(plan).schema
+
+export const makeRowDecoder = <P extends Query.Plan.Any>(
+  rendered: Renderer.RenderedQuery<Query.ResultRow<P>, string>,
+  plan: P,
+  options: DecodeOptions = {}
+): ((row: FlatRow) => Query.ResultRow<P>) => {
+  const projection = compileProjection(plan)
+  return (row) => projection.decode(rendered, row, options)
+}
+
+export const decodeChunk = <P extends Query.Plan.Any>(
+  rendered: Renderer.RenderedQuery<Query.ResultRow<P>, string>,
+  plan: P,
   rows: Chunk.Chunk<FlatRow>,
   options: DecodeOptions = {}
-): Chunk.Chunk<any> => {
-  const decodeRow = makeRowDecoder(rendered, plan, options)
-  return Chunk.fromIterable(Chunk.toReadonlyArray(rows).map((row) => decodeRow(row)))
-}
+): Chunk.Chunk<Query.ResultRow<P>> =>
+  Chunk.fromIterable(decodeRows(rendered, plan, Chunk.toReadonlyArray(rows), options))
 
-export const decodeRows = (
-  rendered: Renderer.RenderedQuery<any, any>,
-  plan: Query.Plan.Any,
+export const decodeRows = <P extends Query.Plan.Any>(
+  rendered: Renderer.RenderedQuery<Query.ResultRow<P>, string>,
+  plan: P,
   rows: ReadonlyArray<FlatRow>,
   options: DecodeOptions = {}
-): ReadonlyArray<any> => {
-  const decodeRow = makeRowDecoder(rendered, plan, options)
-  return rows.map((row) => decodeRow(row))
-}
+): ReadonlyArray<Query.ResultRow<P>> => compileProjection(plan).decodeRows(rendered, rows, options)
 
 export const remapRows = <Row>(
   query: Renderer.RenderedQuery<Row, any>,
@@ -100,8 +141,8 @@ export const remapRows = <Row>(
   rows.map((row) => {
     const decoded: Record<string, unknown> = {}
     for (const projection of query.projections) {
-      if (projection.alias in row) {
-        setPath(decoded, projection.path, row[projection.alias])
+      if (Object.hasOwn(row, projection.alias)) {
+        setProjectionPath(decoded, projection.path, row[projection.alias])
       }
     }
     return decoded as Row
@@ -120,6 +161,8 @@ export interface RowDecodeError {
     readonly path: readonly string[]
   }
   readonly dbType: Expression.DbType.Any
+  /** Zero-based row index across the query, including preceding streamed chunks. */
+  readonly rowIndex: number
   readonly raw: unknown
   readonly normalized?: unknown
   readonly stage: "normalize" | "schema"
@@ -127,6 +170,7 @@ export interface RowDecodeError {
   readonly schemaError?: {
     readonly message: string
     readonly issue: unknown
+    readonly paths?: readonly (readonly PropertyKey[])[]
   }
 }
 
@@ -151,34 +195,53 @@ export const formatRowDecodeError = (
   })}`
 }
 
-type AstBackedExpression = Expression.Any & {
-  readonly [ExpressionAst.TypeId]: ExpressionAst.Any
+const compileColumn = (column: ProjectionColumn) => {
+  const application = Schema.toType(column.codec)
+  return {
+    column,
+    json: isJsonDbType(column.dbType),
+    transformed: application.ast !== column.codec.ast,
+    accepts: Schema.is(column.codec),
+    decode: Schema.decodeUnknownExit(column.codec as Schema.Decoder<unknown>),
+    // An SQL collation can equate different strings. Never return a value
+    // outside the narrower application type promised by the query.
+    narrowed: column.resultSchema.ast === application.ast ? undefined : Schema.is(column.resultSchema)
+  }
 }
 
-const setPath = (
-  target: Record<string, unknown>,
-  path: readonly string[],
-  value: unknown
-): void => {
-  let current = target
-  for (let index = 0; index < path.length - 1; index++) {
-    const key = path[index]!
-    const existing = current[key]
-    if (typeof existing === "object" && existing !== null && !Array.isArray(existing)) {
-      current = existing as Record<string, unknown>
-      continue
+interface BoundColumn {
+  readonly projection: Projection
+  readonly decoder: ReturnType<typeof compileColumn>
+}
+
+const decodeRow = <Row>(
+  rendered: Renderer.RenderedQuery<Row, string>,
+  columns: readonly BoundColumn[],
+  row: FlatRow,
+  options: DecodeOptions,
+  rowIndex: number
+): Row => {
+  const decoded: Record<string, unknown> = {}
+  for (const column of columns) {
+    const { path, alias } = column.projection
+    if (!Object.hasOwn(row, alias)) {
+      throw makeRowDecodeError(rendered, column, rowIndex, undefined, "schema",
+        new Error(`Missing required projection alias '${alias}'`))
     }
-    const next: Record<string, unknown> = {}
-    current[key] = next
-    current = next
+    const value = decodeValue(rendered, column, rowIndex, row[alias], options)
+    if (column.decoder.narrowed && !column.decoder.narrowed(value)) {
+      throw makeRowDecodeError(rendered, column, rowIndex, row[alias], "schema",
+        new Error("Decoded value does not match the query result schema"), value)
+    }
+    setProjectionPath(decoded, path, value)
   }
-  current[path[path.length - 1]!] = value
+  return decoded as Row
 }
 
 const makeRowDecodeError = (
-  rendered: Renderer.RenderedQuery<any, any>,
-  projection: Renderer.RenderedQuery<any, any>["projections"][number],
-  expression: Expression.Any,
+  rendered: Renderer.RenderedQuery<unknown, string>,
+  { projection, decoder }: BoundColumn,
+  rowIndex: number,
   raw: unknown,
   stage: RowDecodeError["stage"],
   cause: unknown,
@@ -187,7 +250,10 @@ const makeRowDecodeError = (
   const schemaError = Schema.isSchemaError(cause)
     ? {
         message: cause.message,
-        issue: cause.issue
+        issue: cause.issue,
+        paths: SchemaIssue.makeFormatterStandardSchemaV1()(cause.issue).issues.map((issue) =>
+          [...projection.path, ...(issue.path ?? []).map((key) => typeof key === "object" ? key.key : key)]
+        )
       }
     : undefined
   return {
@@ -196,15 +262,10 @@ const makeRowDecodeError = (
       ? `Failed to normalize projection '${projection.alias}'`
       : `Failed to decode projection '${projection.alias}' against its runtime schema`,
     dialect: rendered.dialect,
-    query: {
-      sql: rendered.sql,
-      params: rendered.params
-    },
-    projection: {
-      alias: projection.alias,
-      path: projection.path
-    },
-    dbType: expression[Expression.TypeId].dbType,
+    query: { sql: rendered.sql, params: rendered.params },
+    projection: { alias: projection.alias, path: projection.path },
+    dbType: decoder.column.dbType,
+    rowIndex,
     raw,
     normalized,
     stage,
@@ -213,155 +274,61 @@ const makeRowDecodeError = (
   }
 }
 
-const hasOptionalSourceDependency = (
-  expression: Expression.Any,
-  scope: ImplicationScope
-): boolean => {
-  const state = expression[Expression.TypeId]
-  return Object.keys(state.dependencies).some((sourceName) =>
-    !scope.absentSourceNames.has(sourceName) && scope.sourceModes.get(sourceName) === "optional")
-}
-
-const effectiveRuntimeNullability = (
-  expression: Expression.Any,
-  scope: ImplicationScope
-): Expression.Nullability => {
-  const nullability = expression[Expression.TypeId].nullability
-  const ast = (expression as AstBackedExpression)[ExpressionAst.TypeId]
-  if (ast.kind === "jsonMerge" || ast.kind === "jsonConcat") {
-    const dialect = expression[Expression.TypeId].dialect
-    if ((dialect === "postgres" || dialect === "mysql" || dialect === "sqlite") &&
-      ast.left !== undefined && ast.right !== undefined) {
-      const operandNullability = (value: Expression.Any) => jsonMergeOperandNullability(
-        dialect, value, (input) => effectiveRuntimeNullability(input, scope)
-      )
-      return Query.mergeNullabilityRuntime(operandNullability(ast.left), operandNullability(ast.right))
-    }
-  }
-  if (nullability === "always") {
-    return "always"
-  }
-  if (ast.kind === "column") {
-    const key = columnPredicateKey(ast.tableName, ast.columnName)
-    if (scope.absentSourceNames.has(ast.tableName) || scope.nullKeys.has(key)) {
-      return "always"
-    }
-    if (scope.nonNullKeys.has(key)) {
-      return "never"
-    }
-  }
-  if (Object.keys(expression[Expression.TypeId].dependencies).some((sourceName) => scope.absentSourceNames.has(sourceName))) {
-    return "always"
-  }
-  return hasOptionalSourceDependency(expression, scope)
-    ? "maybe"
-    : nullability
-}
-
-const dbTypeAllowsTopLevelJsonNull = (
-  dbType: Expression.DbType.Any
-): boolean => {
-  if (isDomain(dbType)) {
-    return dbTypeAllowsTopLevelJsonNull(dbType.base)
-  }
-  return ("variant" in dbType && dbType.variant === "json") || dbType.runtime === "json"
-}
-
-const schemaAcceptsNull = (
-  schema: Schema.Top | undefined
-): boolean =>
-  schema !== undefined && (Schema.is(schema) as (value: unknown) => boolean)(null)
-
-interface RowDecodeContext {
-  readonly rendered: Renderer.RenderedQuery<any, any>
-  readonly scope: ImplicationScope
-  readonly driverMode: DriverMode
-  readonly valueMappings?: Expression.DriverValueMappings
-}
-
-const decodeProjectionValue = (
-  context: RowDecodeContext,
-  projection: Renderer.RenderedQuery<any, any>["projections"][number],
-  expression: Expression.Any,
+const decodeValue = (
+  rendered: Renderer.RenderedQuery<unknown, string>,
+  bound: BoundColumn,
+  rowIndex: number,
   raw: unknown,
-  reportInput = false
+  options: DecodeOptions
 ): unknown => {
-  const { rendered, scope, driverMode, valueMappings } = context
-  const schema = expressionRuntimeSchema(expression, { assumptions: scope.assumptions })
+  const { column, json, transformed, accepts, decode } = bound.decoder
   let normalized = raw
-  if (driverMode === "raw") {
+  if (options.driverMode !== "normalized") {
     try {
       normalized = fromDriverValue(raw, {
         dialect: rendered.dialect,
-        dbType: expression[Expression.TypeId].dbType,
-        runtimeSchema: schema,
-        driverValueMapping: expression[Expression.TypeId].driverValueMapping,
-        valueMappings
+        dbType: column.dbType,
+        runtimeSchema: column.codec,
+        driverValueMapping: column.driverValueMapping,
+        valueMappings: options.valueMappings ?? rendered.valueMappings
       })
     } catch (cause) {
-      throw makeRowDecodeError(rendered, projection, expression, raw, "normalize", cause)
+      throw makeRowDecodeError(rendered, bound, rowIndex, raw, "normalize", cause)
     }
   }
 
-  const nullability = effectiveRuntimeNullability(expression, scope)
   if (normalized === null) {
-    if (nullability === "never") {
-      if (dbTypeAllowsTopLevelJsonNull(expression[Expression.TypeId].dbType) && schemaAcceptsNull(schema)) {
-        return null
-      }
-      throw makeRowDecodeError(
-        rendered,
-        projection,
-        expression,
-        raw,
-        "schema",
-        new Error("Received null for a non-null projection"),
-        normalized
-      )
+    if (column.nullability !== "never") return null
+    // A non-null JSON column can still contain a JSON null handled by its codec.
+    if (!json) {
+      throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema",
+        new Error("Received null for a non-null projection"), normalized)
     }
-    return null
   }
-
-  if (nullability === "always") {
-    throw makeRowDecodeError(
-      rendered,
-      projection,
-      expression,
-      raw,
-      "schema",
-      new Error("Received non-null for an always-null projection"),
-      normalized
-    )
+  if (column.nullability === "always") {
+    throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema",
+      new Error("Received non-null for an always-null projection"), normalized)
   }
-
-  if (dbTypeAllowsTopLevelJsonNull(expression[Expression.TypeId].dbType) && !isJsonValue(normalized)) {
-    throw makeRowDecodeError(
-      rendered,
-      projection,
-      expression,
-      raw,
-      "schema",
-      new Error("Expected a JSON value"),
-      normalized
-    )
+  if (json && !isJsonValue(normalized)) {
+    throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema",
+      new Error("Expected a JSON value"), normalized)
   }
-
-  if (schema === undefined) {
-    return normalized
-  }
-
-  if ((Schema.is(schema as Schema.Top) as (value: unknown) => boolean)(normalized)) {
-    return normalized
-  }
-
-  const decoded = (Schema.decodeUnknownExit as any)(schema)(normalized, { reportInput })
-  if (Exit.isSuccess(decoded)) {
-    return decoded.value
-  }
-
-  const cause = Option.match(Exit.findErrorOption(decoded), {
-    onNone: () => decoded.cause,
+  // Encoded and decoded shapes can overlap (for example a string normalization).
+  // A type guard alone would silently bypass such a transform on raw driver rows.
+  const transform = transformed && options.driverMode !== "normalized"
+  if (!transform && accepts(normalized)) return normalized
+  const result = decode(normalized, { reportInput: options.reportInput ?? false })
+  if (Exit.isSuccess(result)) return result.value
+  // An explicit driver mapping can supply an already-decoded scalar. Raw
+  // values must pass the wire codec even when both sides are strings.
+  if (transform && !json && accepts(normalized) && hasDriverDecoder({
+    dbType: column.dbType,
+    driverValueMapping: column.driverValueMapping,
+    valueMappings: options.valueMappings ?? rendered.valueMappings
+  })) return normalized
+  const cause = Option.match(Exit.findErrorOption(result), {
+    onNone: () => result.cause,
     onSome: (schemaError) => schemaError
   })
-  throw makeRowDecodeError(rendered, projection, expression, raw, "schema", cause, normalized)
+  throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema", cause, normalized)
 }

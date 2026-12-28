@@ -35,6 +35,12 @@ export interface EqColumnAtom<
   readonly right: RightKey
 }
 
+/** A strict comparison requires its operands to be non-null both when true and when false. */
+export interface StrictComparisonAtom<Key extends string> {
+  readonly kind: "strict-comparison"
+  readonly keys: readonly Key[]
+}
+
 export interface UnknownAtom<Tag extends string> {
   readonly kind: "unknown"
   readonly tag: Tag
@@ -47,4 +53,5 @@ export type PredicateAtom =
   | NeqLiteralAtom<string, string>
   | LiteralSetAtom<string, string>
   | EqColumnAtom<string, string>
+  | StrictComparisonAtom<string>
   | UnknownAtom<string>

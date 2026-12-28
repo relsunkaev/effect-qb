@@ -1,146 +1,57 @@
 import type { FilterConfig } from "./postgres-config.js"
-import type { ColumnModel } from "effect-qb/postgres/metadata"
 import type { DiscoveredSourceSchema } from "./postgres-source-discovery.js"
+import { dependencies, identity, type CatalogModel } from "./postgres-catalog-graph.js"
+import { objectKey } from "./postgres-catalog-refs.js"
 
-const normalizeSchemas = (filter?: FilterConfig): ReadonlySet<string> | undefined =>
-  filter?.schemas && filter.schemas.length > 0
-    ? new Set(filter.schemas)
-    : undefined
+type Named = { readonly name: string; readonly schemaName?: string }
 
-const normalizeTables = (filter?: FilterConfig): ReadonlySet<string> | undefined =>
-  filter?.tables && filter.tables.length > 0
-    ? new Set(filter.tables)
-    : undefined
-
-const stripTypeDecorations = (ddlType: string): string =>
-  ddlType.trim().replace(/\(.+\)$/, "").replace(/\[\]$/, "")
-
-const sourceIdentityKey = (schemaName: string | undefined, name: string): string =>
-  JSON.stringify([schemaName ?? "public", name])
-
-const parseIdentifierPart = (
-  input: string,
-  start: number
-): { readonly value: string; readonly next: number } | undefined => {
-  if (input[start] === "\"") {
-    let value = ""
-    for (let index = start + 1; index < input.length; index++) {
-      if (input[index] !== "\"") {
-        value += input[index]
-        continue
-      }
-      if (input[index + 1] === "\"") {
-        value += "\""
-        index++
-        continue
-      }
-      return {
-        value,
-        next: index + 1
-      }
-    }
-    return undefined
+/** The same selection applies to discovered declarations and offline catalog snapshots. */
+export const filterSchemaModel = (model: CatalogModel, filter?: FilterConfig): CatalogModel => {
+  const schemas = new Set(filter?.schemas)
+  const names = new Set(filter?.tables)
+  if (!schemas.size && !names.size) return model
+  const inSchema = (item: Named) => !schemas.size || schemas.has(item.schemaName ?? "public")
+  const selected = (item: Named) => inSchema(item) && (!names.size || names.has(item.name))
+  const tables = model.tables.filter(selected)
+  const views = model.views?.filter(selected)
+  const keep = new Set<string>()
+  const retain = (item: Named & { readonly kind: "enum" | "domain" | "table" | "sequence" | "view" }) =>
+    keep.add(identity({ kind: item.kind, schema: item.schemaName ?? "public", name: item.name }))
+  for (const item of [...tables, ...views ?? [], ...(model.sequences ?? []).filter(selected)]) retain(item)
+  if (!names.size) {
+    for (const item of [...model.enums, ...model.domains ?? []]) if (inSchema(item)) retain(item)
   }
-  const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(input.slice(start))
-  return match === null
-    ? undefined
-    : {
-        value: match[0],
-        next: start + match[0].length
-      }
-}
-
-const parseQualifiedDdlType = (
-  ddlType: string
-): { readonly schemaName: string; readonly name: string } | undefined => {
-  const input = stripTypeDecorations(ddlType)
-  const schema = parseIdentifierPart(input, 0)
-  if (schema === undefined || input[schema.next] !== ".") {
-    return undefined
+  // Include referenced types and sequences transitively, but never turn an external relation into a managed table.
+  const prerequisites = new Map<string, string[]>()
+  for (const edge of dependencies(model)) {
+    if (edge.kind !== "type" && edge.kind !== "sequence") continue
+    const owner = identity(edge.object)
+    const next = prerequisites.get(owner) ?? []
+    next.push(identity(edge.requires))
+    prerequisites.set(owner, next)
   }
-  const name = parseIdentifierPart(input, schema.next + 1)
-  return name !== undefined && name.next === input.length
-    ? {
-        schemaName: schema.value,
-        name: name.value
-      }
-    : undefined
+  for (const owner of keep) for (const key of prerequisites.get(owner) ?? []) keep.add(key)
+  const retained = (item: Named & { readonly kind: "enum" | "domain" | "sequence" }) =>
+    keep.has(identity({ kind: item.kind, schema: item.schemaName ?? "public", name: item.name }))
+  return {
+    dialect: "postgres", tables, enums: model.enums.filter(retained),
+    ...(model.extensions ? { extensions: model.extensions } : {}),
+    ...(model.schemas && !names.size ? { schemas: model.schemas.filter((schema) => schemas.has(schema)) } : {}),
+    ...(views ? { views } : {}),
+    ...(model.domains ? { domains: model.domains.filter(retained) } : {}),
+    ...(model.sequences ? { sequences: model.sequences.filter(retained) } : {})
+  }
 }
-
-const enumCandidatesForColumn = (
-  column: ColumnModel,
-  tableSchemaName: string | undefined
-): readonly string[] => {
-  const qualifiedDdlType = parseQualifiedDdlType(column.ddlType)
-  return [
-    sourceIdentityKey(column.typeSchema, column.dbTypeKind),
-    sourceIdentityKey(qualifiedDdlType?.schemaName, qualifiedDdlType?.name ?? column.dbTypeKind),
-    sourceIdentityKey(tableSchemaName, column.dbTypeKind)
-  ]
-}
-
-const matchesTableFilter = (
-  schemaName: string | undefined,
-  name: string,
-  allowedSchemas: ReadonlySet<string> | undefined,
-  allowedTables: ReadonlySet<string> | undefined
-): boolean =>
-  (allowedSchemas === undefined || allowedSchemas.has(schemaName ?? "public"))
-  && (allowedTables === undefined || allowedTables.has(name))
 
 export const filterDiscoveredSourceSchema = (
   discovered: DiscoveredSourceSchema,
   filter?: FilterConfig
 ): DiscoveredSourceSchema => {
-  const allowedSchemas = normalizeSchemas(filter)
-  const allowedTables = normalizeTables(filter)
-  if (allowedSchemas === undefined && allowedTables === undefined) {
-    return discovered
-  }
-
-  const filteredTables = discovered.model.tables.filter((table) =>
-    matchesTableFilter(table.schemaName, table.name, allowedSchemas, allowedTables)
-  )
-  const filteredTableKeys = new Set(filteredTables.map((table) => sourceIdentityKey(table.schemaName, table.name)))
-
-  const sourceEnumKeys = new Set(discovered.model.enums.map((enumType) => sourceIdentityKey(enumType.schemaName, enumType.name)))
-  const referencedEnumKeys = new Set<string>()
-  for (const table of filteredTables) {
-    for (const column of table.columns) {
-      for (const candidate of enumCandidatesForColumn(column, table.schemaName)) {
-        if (sourceEnumKeys.has(candidate)) {
-          referencedEnumKeys.add(candidate)
-        }
-      }
-    }
-  }
-
-  const filteredEnums = discovered.model.enums.filter((enumType) => {
-    const key = sourceIdentityKey(enumType.schemaName, enumType.name)
-    if (referencedEnumKeys.has(key)) {
-      return true
-    }
-    return allowedTables === undefined
-      && (allowedSchemas === undefined || allowedSchemas.has(enumType.schemaName ?? "public"))
-  })
-  const filteredEnumKeys = new Set(filteredEnums.map((enumType) => sourceIdentityKey(enumType.schemaName, enumType.name)))
-
-  const allowedBindingKeys = new Set([
-    ...filteredTableKeys,
-    ...filteredEnumKeys
-  ])
-  const bindings = discovered.bindings.filter((binding) => allowedBindingKeys.has(binding.key))
-  const declarations = discovered.declarations.filter((declaration) =>
-    bindings.some((binding) => binding.declaration === declaration)
-  )
-
-  return {
-    declarations,
-    bindings,
-    model: {
-      dialect: "postgres",
-      enums: filteredEnums,
-      tables: filteredTables
-    }
-  }
+  const model = filterSchemaModel(discovered.model, filter)
+  if (model === discovered.model) return discovered
+  const keys = new Set([...model.tables, ...model.enums, ...model.domains ?? [], ...model.views ?? [], ...model.sequences ?? []]
+    .map((item) => objectKey(item.schemaName, item.name)))
+  const bindings = discovered.bindings.filter((binding) => keys.has(binding.key))
+  const declarations = new Set(bindings.map((binding) => binding.declaration))
+  return { model, bindings, declarations: discovered.declarations.filter((item) => declarations.has(item)) }
 }

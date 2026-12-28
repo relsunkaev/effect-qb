@@ -1,6 +1,6 @@
 {
   "name": "effect-db",
-  "version": "0.26.1",
+  "version": "0.27.0",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -33,6 +33,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./postgres/catalog": {
+      "types": "./dist/postgres/catalog.d.ts",
+      "import": "./dist/postgres/catalog.js"
+    },
     "./postgres/pull": {
       "types": "./dist/postgres/pull.d.ts",
       "import": "./dist/postgres/pull.js"
@@ -52,7 +56,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
-    "prepack": "bun run build"
+    "prepack": "bun run build && bunx tsgo -p tsconfig.declarations.json"
   },
   "dependencies": {
     "effect-qb": "workspace:*",

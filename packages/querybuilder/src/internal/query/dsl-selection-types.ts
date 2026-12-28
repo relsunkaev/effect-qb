@@ -1,3 +1,5 @@
+import type { AssumePredicateStateTrue, PredicateStateFacts, PredicateStateFormula } from "../predicate/analysis.js"
+import type { FormulaOfPredicate } from "../predicate/normalize.js"
 import type { TrueFormula } from "../predicate/formula.js"
 import type * as Expression from "../scalar.js"
 import type { NonEmptyStringInput } from "../table-options.js"
@@ -5,23 +7,17 @@ import type * as Table from "../table.js"
 import type * as QueryAst from "./ast.js"
 import type {
   AvailableNames,
-  DialectAsNumericExpression,
-  DialectOfDialectInput,
-  DialectOfDialectNumericInput,
-  JoinPresenceFormula,
-  PlanAssumptionsAfterHaving,
-  PlanAssumptionsAfterJoin,
-  PlanAssumptionsAfterWhere,
-  PlanFactsAfterHaving,
-  PlanFactsAfterJoin,
-  PlanFactsAfterWhere
+  DialectAsExpression,
+  DialectAsNumericExpression
 } from "./dsl-expression-types.js"
 import type {
   ClausePresenceWitnessKeys,
   ClauseSource,
   FromInput,
   FromPlan,
+  MutationLockModeForStatement,
   MutationOrderLimitSupported,
+  RequireMutationStatement,
   RequireSelectStatement,
   RequireWhereStatement,
   SourceDialectConstraint,
@@ -57,9 +53,16 @@ export type SelectionHasEmptyNestedObject<Selection, IsRoot extends boolean> =
 export type SelectionNestedNonEmptyConstraint<Selection> =
   SelectionHasEmptyNestedObject<Selection, true> extends true ? SelectionNestedEmptyError<Selection> : unknown
 
+/** Resolve each branch before leaving its join scope, keeping correlated fields together. */
+type SetProjectionFacts<Operands extends CoreQuery.Plan.Any> = {
+  readonly setResultRow: CoreQuery.ResultRow<Operands>
+  readonly setRuntimeRow: CoreQuery.RuntimeResultRow<Operands>
+}
+
 export type SetOperationResult<
   LeftPlanValue extends CoreQuery.Plan.Any,
-  RightPlanValue extends CoreQuery.Plan.Any
+  RightPlanValue extends CoreQuery.Plan.Any,
+  Feature extends "setAll" | "setIntersection" = never
 > = CoreQuery.QueryPlan<
   CoreQuery.SelectionOfPlan<LeftPlanValue>,
   never,
@@ -69,38 +72,71 @@ export type SetOperationResult<
   never,
   never,
   TrueFormula,
-  CoreQuery.CapabilitiesOfPlan<LeftPlanValue> | CoreQuery.CapabilitiesOfPlan<RightPlanValue>,
+  CoreQuery.PlanRequirements<LeftPlanValue> | CoreQuery.PlanRequirements<RightPlanValue> | Feature,
   "set",
   any,
   "ready",
-  CoreQuery.CommonSetFacts<LeftPlanValue, RightPlanValue>
+  // UNION can emit either operand. INTERSECT and EXCEPT only filter the left result.
+  CoreQuery.CommonSetFacts<LeftPlanValue, RightPlanValue> & SetProjectionFacts<
+    [Feature] extends [never] ? LeftPlanValue | RightPlanValue : LeftPlanValue
+  >
 >
 
-export type DistinctApi = () =>
+// Exported modifiers need names for their input and output as well as the
+// callable itself. TypeScript lifts both through higher-order calls like when().
+export type SelectInputPlan<PlanValue extends CoreQuery.Plan.Any> = PlanValue & RequireSelectStatement<PlanValue>
+
+type ReturningSelectionNonEmptyConstraint<Selection> =
+  Selection extends Expression.Any
+    ? unknown
+    : [Extract<keyof Selection, string>] extends [never]
+      ? Selection & { readonly __effect_qb_error__: "effect-qb: returning(...) requires at least one selected expression" }
+      : unknown
+
+export type ReturningApi = <const Selection extends CoreQuery.SelectionShape>(
+  selection: Selection &
+    SelectionRootObjectConstraint<Selection> &
+    SelectionNestedNonEmptyConstraint<Selection> &
+    ReturningSelectionNonEmptyConstraint<Selection> &
+    CoreQuery.SelectionProjectionAliasCollisionConstraint<Selection>
+) => ReturningModifier<Selection>
+
+export interface ReturningModifier<Selection extends CoreQuery.SelectionShape> {
   <PlanValue extends CoreQuery.Plan.Any>(
-    plan: PlanValue & RequireSelectStatement<PlanValue>
-  ) => CoreQuery.QueryPlan<
-    CoreQuery.SelectionOfPlan<PlanValue>,
-    CoreQuery.RequiredOfPlan<PlanValue>,
+    plan: ReturningInputPlan<PlanValue>
+  ): ReturningResult<PlanValue, Selection>
+}
+
+export type ReturningInputPlan<PlanValue extends CoreQuery.Plan.Any> = PlanValue & RequireMutationStatement<PlanValue>
+
+export type ReturningResult<PlanValue extends CoreQuery.Plan.Any, Selection extends CoreQuery.SelectionShape> =
+  CoreQuery.QueryPlan<
+    Selection,
+    Exclude<CoreQuery.RequiredOfPlan<PlanValue> | CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AvailableOfPlan<PlanValue>,
-    CoreQuery.PlanDialectOf<PlanValue>,
+    CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.ExtractDialect<Selection>,
     CoreQuery.GroupedOfPlan<PlanValue>,
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
-    CoreQuery.OutstandingOfPlan<PlanValue>,
+    Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.CapabilitiesOfPlan<PlanValue>,
+    CoreQuery.PlanRequirements<PlanValue> | "returning" | CoreQuery.SelectionRequirements<Selection>,
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
     CoreQuery.FactsOfPlan<PlanValue>
   >
 
+export type DistinctApi = () => DistinctModifier
+export interface DistinctModifier {
+  <PlanValue extends CoreQuery.Plan.Any>(plan: SelectInputPlan<PlanValue>): WithPlanRequirements<PlanValue, never>
+}
+
 export type GroupByApi = <Values extends readonly [CoreQuery.GroupByInput, ...CoreQuery.GroupByInput[]]>(
   ...values: Values
-) =>
-  <PlanValue extends CoreQuery.Plan.Any>(
-    plan: PlanValue & RequireSelectStatement<PlanValue>
-  ) => CoreQuery.QueryPlan<
+) => GroupByModifier<Values>
+
+export type GroupByResult<PlanValue extends CoreQuery.Plan.Any, Values extends readonly CoreQuery.GroupByInput[]> =
+  CoreQuery.QueryPlan<
     CoreQuery.SelectionOfPlan<PlanValue>,
     Exclude<CoreQuery.RequiredOfPlan<PlanValue> | CoreQuery.RequiredFromDependencies<CoreQuery.TupleDependencies<Values>>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AvailableOfPlan<PlanValue>,
@@ -109,12 +145,44 @@ export type GroupByApi = <Values extends readonly [CoreQuery.GroupByInput, ...Co
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.RequiredFromDependencies<CoreQuery.TupleDependencies<Values>>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.CapabilitiesOfPlan<PlanValue>,
+    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Values[number]>,
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
     CoreQuery.FactsOfPlan<PlanValue>
   >
+
+export interface GroupByModifier<Values extends readonly CoreQuery.GroupByInput[]> {
+  <PlanValue extends CoreQuery.Plan.Any>(
+    plan: SelectInputPlan<PlanValue>
+  ): GroupByResult<PlanValue, Values>
+}
+
+export type PredicateInputPlan<PlanValue extends CoreQuery.Plan.Any, Clause extends "where" | "having"> =
+  PlanValue & (Clause extends "where" ? RequireWhereStatement<PlanValue> : RequireSelectStatement<PlanValue>)
+
+export type PredicateResult<PlanValue extends CoreQuery.Plan.Any, Predicate extends Expression.Any> =
+  CoreQuery.QueryPlan<
+    CoreQuery.SelectionOfPlan<PlanValue>,
+    CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
+    CoreQuery.AvailableOfPlan<PlanValue>,
+    CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.DialectOf<Predicate>,
+    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.ScopedNamesOfPlan<PlanValue>,
+    CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
+    PredicateStateFormula<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>,
+    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Predicate>,
+    CoreQuery.StatementOfPlan<PlanValue>,
+    CoreQuery.MutationTargetOfPlan<PlanValue>,
+    CoreQuery.InsertSourceStateOfPlan<PlanValue>,
+    PredicateStateFacts<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
+  >
+
+export interface PredicateModifier<Clause extends "where" | "having", Predicate extends Expression.Any> {
+  <PlanValue extends CoreQuery.Plan.Any>(
+    plan: PredicateInputPlan<PlanValue, Clause>
+  ): PredicateResult<PlanValue, Predicate>
+}
 
 export type WhereApi<
   EngineDialect extends string,
@@ -124,31 +192,15 @@ export type WhereApi<
   ProfileTimestampDb extends Expression.DbType.Any,
   ProfileNullDb extends Expression.DbType.Any
 > = <Predicate extends CoreQuery.PredicateInput>(
-    predicate: Predicate
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & RequireWhereStatement<PlanValue>
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
-      CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue> | DialectOfDialectInput<Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
-      PlanAssumptionsAfterWhere<PlanValue, Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      PlanFactsAfterWhere<PlanValue, Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
-    >
+  predicate: Predicate
+) => PredicateModifier<"where", DialectAsExpression<Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>
 
 export type FromApi<EngineDialect extends string, MutationTable extends Table.AnyTable<string>> = <Source extends FromInput>(
   source: Source
 ) => FromPlan<MutationTable, ClauseSource<Source>, EngineDialect>
 
-type JoinConstraint<PlanValue extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string> =
+export type JoinInputPlan<PlanValue extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string> =
+  PlanValue &
   (CoreQuery.StatementOfPlan<PlanValue> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
     ? unknown : never) &
   (keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown) &
@@ -156,12 +208,16 @@ type JoinConstraint<PlanValue extends CoreQuery.Plan.Any, Source extends CoreQue
   SourceRequirementConstraint<PlanValue, Source> &
   SourceDialectConstraint<Source, Dialect>
 
-type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> =
-  <PlanValue extends CoreQuery.Plan.Any>(
-    plan: PlanValue & JoinConstraint<PlanValue, Source, Dialect>
-  ) => CoreQuery.QueryPlan<
+type JoinRequirements<PlanValue extends CoreQuery.Plan.Any, Source> =
+  | CoreQuery.PlanRequirements<PlanValue>
+  | CoreQuery.SourceRequirements<Source>
+  | (CoreQuery.StatementOfPlan<PlanValue> extends "update" ? "joinedUpdate"
+      : CoreQuery.StatementOfPlan<PlanValue> extends "delete" ? "joinedDelete" : never)
+
+export type CrossJoinResult<PlanValue extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike> =
+  CoreQuery.QueryPlan<
     CoreQuery.SelectionOfPlan<PlanValue>,
-    CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, never, "cross", CoreQuery.SourceRequiredOf<Source>>,
+    CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, never, CoreQuery.SourceRequiredOf<Source>>,
     CoreQuery.AddAvailable<
       CoreQuery.AvailableOfPlan<PlanValue>,
       CoreQuery.SourceNameOf<Source>,
@@ -172,20 +228,59 @@ type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> 
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source>,
     CoreQuery.GroupedOfPlan<PlanValue>,
     CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>,
-    CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, never, "cross", CoreQuery.SourceRequiredOf<Source>>,
+    CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, never, CoreQuery.SourceRequiredOf<Source>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<Source>>,
+    JoinRequirements<PlanValue, Source>,
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
     CoreQuery.FactsOfPlan<PlanValue>
   >
 
+export type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> =
+  <PlanValue extends CoreQuery.Plan.Any>(
+    plan: JoinInputPlan<PlanValue, Source, Dialect>
+  ) => CrossJoinResult<PlanValue, Source>
+
 export type CrossJoinApi<Dialect extends string> = <Source extends CoreQuery.SourceLike>(
   table: Source
 ) => CrossJoinPlan<Dialect, ClauseSource<Source>>
 
-type JoinPlan<
+// Convert the predicate once at the clause boundary. The result can be named
+// by composite consumers without carrying all six dialect parameters per join.
+export type JoinResult<
+  PlanValue extends CoreQuery.Plan.Any,
+  Kind extends QueryAst.JoinKind,
+  Source extends CoreQuery.SourceLike,
+  Predicate extends Expression.Any
+> = CoreQuery.QueryPlan<
+  CoreQuery.SelectionOfPlan<PlanValue>,
+  CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, CoreQuery.SourceRequiredOf<Source>>,
+  CoreQuery.AvailableAfterJoin<
+    CoreQuery.AvailableOfPlan<PlanValue>,
+    CoreQuery.SourceNameOf<Source>,
+    Kind,
+    Kind extends "inner" | "left" ? FormulaOfPredicate<Predicate> : TrueFormula,
+    ClausePresenceWitnessKeys<Source>
+  >,
+  CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source> | CoreQuery.DialectOf<Predicate>,
+  CoreQuery.GroupedOfPlan<PlanValue>,
+  CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>,
+  CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, CoreQuery.SourceRequiredOf<Source>>,
+  Kind extends "inner"
+    ? PredicateStateFormula<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
+    : CoreQuery.AssumptionsOfPlan<PlanValue>,
+  JoinRequirements<PlanValue, Source> | CoreQuery.ExpressionRequirements<Predicate>
+    | (Kind extends "full" ? "fullJoin" : Kind extends "right" ? "rightJoin" : never),
+  CoreQuery.StatementOfPlan<PlanValue>,
+  CoreQuery.MutationTargetOfPlan<PlanValue>,
+  CoreQuery.InsertSourceStateOfPlan<PlanValue>,
+  Kind extends "inner"
+    ? PredicateStateFacts<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
+    : CoreQuery.FactsOfPlan<PlanValue>
+>
+
+export type JoinPlan<
   Dialect extends string,
   TextDb extends Expression.DbType.Any,
   NumericDb extends Expression.DbType.Any,
@@ -196,28 +291,8 @@ type JoinPlan<
   Source extends CoreQuery.SourceLike,
   Predicate extends CoreQuery.PredicateInput
 > = <PlanValue extends CoreQuery.Plan.Any>(
-  plan: PlanValue & JoinConstraint<PlanValue, Source, Dialect>
-) => CoreQuery.QueryPlan<
-  CoreQuery.SelectionOfPlan<PlanValue>,
-  CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, Kind, CoreQuery.SourceRequiredOf<Source>>,
-  CoreQuery.AvailableAfterJoin<
-    CoreQuery.AvailableOfPlan<PlanValue>,
-    CoreQuery.SourceNameOf<Source>,
-    Kind,
-    JoinPresenceFormula<Kind, Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    ClausePresenceWitnessKeys<Source>
-  >,
-  CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source> | DialectOfDialectInput<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  CoreQuery.GroupedOfPlan<PlanValue>,
-  CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>,
-  CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, Kind, CoreQuery.SourceRequiredOf<Source>>,
-  PlanAssumptionsAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  CoreQuery.MergeCapabilities<CoreQuery.CapabilitiesOfPlan<PlanValue>, CoreQuery.SourceCapabilitiesOf<Source>>,
-  CoreQuery.StatementOfPlan<PlanValue>,
-  CoreQuery.MutationTargetOfPlan<PlanValue>,
-  CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-  PlanFactsAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
->
+  plan: JoinInputPlan<PlanValue, Source, Dialect>
+) => JoinResult<PlanValue, Kind, Source, DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
 
 export type JoinApi<
   Dialect extends string,
@@ -253,25 +328,39 @@ export type HavingApi<
   ProfileTimestampDb extends Expression.DbType.Any,
   ProfileNullDb extends Expression.DbType.Any
 > = <Predicate extends CoreQuery.HavingPredicateInput>(
-    predicate: Predicate
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & RequireSelectStatement<PlanValue>
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
-      CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue> | DialectOfDialectInput<Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
-      PlanAssumptionsAfterHaving<PlanValue, Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      PlanFactsAfterHaving<PlanValue, Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
-    >
+  predicate: Predicate
+) => PredicateModifier<"having", DialectAsExpression<Predicate, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>
+
+type MutationRequirement<Clause extends string, Statement> =
+  Statement extends "update" | "delete"
+    ? Clause extends "orderBy" ? "mysqlMutationOrder" : Clause extends "limit" ? "mysqlMutationLimit" : never
+    : never
+
+export type OrderingInputPlan<PlanValue extends CoreQuery.Plan.Any, Clause extends string, Dialect extends string> =
+  PlanValue & (Clause extends "offset" ? RequireSelectStatement<PlanValue> : MutationOrderLimitSupported<PlanValue, Dialect>)
+
+export type OrderingResult<PlanValue extends CoreQuery.Plan.Any, Clause extends string, Value extends Expression.Any> =
+  CoreQuery.QueryPlan<
+    CoreQuery.SelectionOfPlan<PlanValue>,
+    CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
+    CoreQuery.AvailableOfPlan<PlanValue>,
+    CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.DialectOf<Value>,
+    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.ScopedNamesOfPlan<PlanValue>,
+    CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
+    CoreQuery.AssumptionsOfPlan<PlanValue>,
+    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Value> | MutationRequirement<Clause, CoreQuery.StatementOfPlan<PlanValue>>,
+    CoreQuery.StatementOfPlan<PlanValue>,
+    CoreQuery.MutationTargetOfPlan<PlanValue>,
+    CoreQuery.InsertSourceStateOfPlan<PlanValue>,
+    CoreQuery.FactsOfPlan<PlanValue>
+  >
+
+export interface OrderingModifier<Clause extends "orderBy" | "limit" | "offset", Dialect extends string, Value extends Expression.Any> {
+  <PlanValue extends CoreQuery.Plan.Any>(
+    plan: OrderingInputPlan<PlanValue, Clause, Dialect>
+  ): OrderingResult<PlanValue, Clause, Value>
+}
 
 export type OrderByApi<
   EngineDialect extends string,
@@ -283,24 +372,47 @@ export type OrderByApi<
 > = <Value extends CoreQuery.ExpressionInput>(
     value: Value,
     direction?: CoreQuery.OrderDirection
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & MutationOrderLimitSupported<PlanValue, EngineDialect>
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
-      CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue> | DialectOfDialectInput<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
-      CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      CoreQuery.FactsOfPlan<PlanValue>
-    >
+  ) => OrderingModifier<"orderBy", EngineDialect, DialectAsExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>
+
+type LockOptions =
+  | { readonly nowait?: boolean; readonly skipLocked?: false }
+  | { readonly nowait?: false; readonly skipLocked?: boolean }
+
+export type WithPlanRequirements<PlanValue extends CoreQuery.Plan.Any, Requirement extends CoreQuery.QueryRequirement> =
+  CoreQuery.QueryPlan<
+    CoreQuery.SelectionOfPlan<PlanValue>,
+    CoreQuery.RequiredOfPlan<PlanValue>,
+    CoreQuery.AvailableOfPlan<PlanValue>,
+    CoreQuery.PlanDialectOf<PlanValue>,
+    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.ScopedNamesOfPlan<PlanValue>,
+    CoreQuery.OutstandingOfPlan<PlanValue>,
+    CoreQuery.AssumptionsOfPlan<PlanValue>,
+    CoreQuery.PlanRequirements<PlanValue> | Requirement,
+    CoreQuery.StatementOfPlan<PlanValue>,
+    CoreQuery.MutationTargetOfPlan<PlanValue>,
+    CoreQuery.InsertSourceStateOfPlan<PlanValue>,
+    CoreQuery.FactsOfPlan<PlanValue>
+  >
+
+export type LockInputPlan<PlanValue extends CoreQuery.Plan.Any, Dialect extends string, Mode extends string> =
+  PlanValue & (Mode extends "update" | "share"
+    ? CoreQuery.StatementOfPlan<PlanValue> extends "select" ? unknown : never
+    : Mode extends MutationLockModeForStatement<CoreQuery.StatementOfPlan<PlanValue>, Dialect> ? unknown : never)
+
+export interface LockModifier<Dialect extends string, Mode extends string> {
+  <PlanValue extends CoreQuery.Plan.Any>(
+    plan: LockInputPlan<PlanValue, Dialect, Mode>
+  ): WithPlanRequirements<PlanValue, Mode extends "update" | "share" ? "locking" | "rowLocking" : "mysqlMutationModifier">
+}
+
+export interface LockApi<Dialect extends string> {
+  (mode: "update" | "share", options?: LockOptions): LockModifier<Dialect, "update" | "share">
+  <Mode extends MutationLockModeForStatement<"update" | "delete", Dialect>>(
+    mode: Mode,
+    options?: LockOptions
+  ): LockModifier<Dialect, Mode>
+}
 
 export type LimitApi<
   EngineDialect extends string,
@@ -311,24 +423,7 @@ export type LimitApi<
   ProfileNullDb extends Expression.DbType.Any
 > = <Value extends CoreQuery.NumericExpressionInput>(
     value: Value
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & MutationOrderLimitSupported<PlanValue, EngineDialect>
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>,
-      CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue> | DialectOfDialectNumericInput<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>,
-      CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      CoreQuery.FactsOfPlan<PlanValue>
-    >
+  ) => OrderingModifier<"limit", EngineDialect, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>
 
 export type OffsetApi<
   EngineDialect extends string,
@@ -339,29 +434,33 @@ export type OffsetApi<
   ProfileNullDb extends Expression.DbType.Any
 > = <Value extends CoreQuery.NumericExpressionInput>(
     value: Value
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & RequireSelectStatement<PlanValue>
-    ) => CoreQuery.QueryPlan<
-      CoreQuery.SelectionOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>,
-      CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue> | DialectOfDialectNumericInput<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>,
-      CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.CapabilitiesOfPlan<PlanValue>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      CoreQuery.FactsOfPlan<PlanValue>
-    >
+  ) => OrderingModifier<"offset", EngineDialect, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>
 
 export type AttachInsertSourceApi<MutationTable extends Table.AnyTable<string>> = (
     plan: CoreQuery.QueryPlan<any, any, any, any, any, any, any, any, any, "insert", MutationTable, "missing">,
     source: CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.CompletePlan<CoreQuery.Plan.Any>
   ) => CoreQuery.QueryPlan<any, any, any, any, any, any, any, any, any, "insert", MutationTable, "ready">
+
+type TransactionIsolation<Dialect extends string> =
+  Dialect extends "mysql" | "sqlite" ? never : "read committed" | "repeatable read" | "serializable"
+
+export type TransactionApi<Dialect extends string> = <
+  Isolation extends TransactionIsolation<Dialect> | undefined = undefined,
+  ReadOnly extends (Dialect extends "sqlite" ? never : boolean) | undefined = undefined
+>(options?: { readonly isolationLevel?: Isolation; readonly readOnly?: ReadOnly }) => CoreQuery.QueryPlan<
+  {},
+  never,
+  {},
+  Dialect,
+  never,
+  never,
+  never,
+  TrueFormula,
+  "transaction"
+    | ([Isolation | ReadOnly] extends [undefined] ? never : "transactionOptions")
+    | ([Isolation] extends [undefined] ? never : "transactionIsolation"),
+  "transaction"
+>
 
 export type CommitApi<EngineDialect extends string> = () => CoreQuery.QueryPlan<
     {},

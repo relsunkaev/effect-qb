@@ -12,6 +12,13 @@ import * as StdRoot from "#standard"
 const userId = "11111111-1111-4111-8111-111111111111"
 
 describe("postgres errors", () => {
+  test("known errors omit missing optional fields and preserve zero values", () => {
+    const error = Postgres.Errors.normalizePostgresDriverError({ code: "23505", position: 0 })
+    expect(error).toMatchObject({ _tag: "@postgres/integrity-constraint-violation/unique-violation", position: 0 })
+    expect("constraintName" in error).toBe(false)
+    expect("query" in error).toBe(false)
+  })
+
   test("catalog descriptors expose SQLSTATE metadata", () => {
     const descriptor = Postgres.Errors.getPostgresErrorDescriptor("23505")
 

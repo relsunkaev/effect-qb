@@ -1,9 +1,10 @@
 import { assumeFormulaTrue, formulaOfExpression as formulaOfExpressionRuntime, trueFormula } from "../predicate/runtime.js"
 import type * as Query from "./plan.js"
 import type * as QueryAst from "./ast.js"
-import { makeRuntimePlan, getAst, getQueryState, currentRequiredList } from "./plan.js"
+import { concreteDialect, makeRuntimePlan, getAst, getQueryState, currentRequiredList } from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
+import { flattenSelection } from "../projections.js"
 
 type DslPlanRuntimeContext = {
   readonly profile: {
@@ -46,7 +47,7 @@ export const makeWhere = (toExpression: (value: Query.PredicateInput) => Express
         required: [...currentRequiredList(current.required), ...predicateRequired].filter((name, index, values) =>
           !(name in current.available) && values.indexOf(name) === index),
         available: current.available,
-        dialect: current.dialect ?? predicateExpression[Expression.TypeId].dialect
+        dialect: concreteDialect(current.dialect, predicateExpression[Expression.TypeId].dialect)
       }, {
         ...currentAst,
         where: [...currentAst.where, {
@@ -65,30 +66,35 @@ export const makeWhere = (toExpression: (value: Query.PredicateInput) => Express
 
 export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
   const sourceRequiredList = (source: any): readonly string[] =>
-    typeof source === "object" && source !== null && "required" in source
+    typeof source === "object" && source !== null && source.kind === "lateral"
       ? currentRequiredList(source.required)
       : []
 
   const buildSetOperation = (kind: QueryAst.SetOperatorKind, all: boolean, left: any, right: any) => {
     const leftState = left[Plan.TypeId]
     const leftAst = getAst(left)
-    const basePlan = leftAst.kind === "set"
-      ? leftAst.setBase ?? left
-      : left
-    const leftOperations = leftAst.kind === "set"
-      ? [...(leftAst.setOperations ?? [])]
-      : []
+    // SQL pairs columns by position. Object types alone cannot distinguish reversed key order.
+    const expected = flattenSelection(leftState.selection)
+    const actual = flattenSelection(right[Plan.TypeId].selection)
+    if (actual.length !== expected.length || actual.some(({ path }, index) =>
+      JSON.stringify(path) !== JSON.stringify(expected[index]!.path))) {
+      throw new Error("Set operation operands must select matching paths in the same order")
+    }
+    // SQL INTERSECT binds tighter than UNION and EXCEPT on PostgreSQL and
+    // MySQL. Keep the left plan grouped if flattening would regroup its rows.
+    const flattenLeft = leftAst.kind === "set" &&
+      !(kind === "intersect" && leftAst.setOperations?.some(op => op.kind !== "intersect"))
     return makeRuntimePlan({
       selection: leftState.selection,
       required: undefined,
       available: {},
-      dialect: leftState.dialect ?? right[Plan.TypeId].dialect
+      dialect: concreteDialect(leftState.dialect, right[Plan.TypeId].dialect)
     }, {
       kind: "set",
       select: leftState.selection,
-      setBase: basePlan,
+      setBase: flattenLeft ? leftAst.setBase : left,
       setOperations: [
-        ...leftOperations,
+        ...(flattenLeft ? leftAst.setOperations ?? [] : []),
         {
           kind,
           all,
@@ -130,7 +136,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
           required: [...currentRequiredList(current.required), ...sourceRequired].filter((name, index, values) =>
             !(name in nextAvailable) && values.indexOf(name) === index),
           available: nextAvailable,
-          dialect: current.dialect
+          dialect: concreteDialect(current.dialect, sourceLike[Plan.TypeId]?.dialect ?? sourceLike.dialect)
         }, {
           ...currentAst,
           from: {
@@ -162,7 +168,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
           required: [...currentRequiredList(current.required), ...sourceRequired].filter((name, index, values) =>
             !(name in nextAvailable) && values.indexOf(name) === index),
           available: nextAvailable,
-          dialect: current.dialect
+          dialect: concreteDialect(current.dialect, sourceLike[Plan.TypeId]?.dialect ?? sourceLike.dialect)
         }, {
           ...currentAst,
           fromSources: [
@@ -196,7 +202,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
         required: [...currentRequiredList(current.required), ...predicateRequired].filter((name, index, values) =>
           !(name in current.available) && values.indexOf(name) === index),
         available: current.available,
-        dialect: current.dialect ?? predicateExpression[Expression.TypeId].dialect
+        dialect: concreteDialect(current.dialect, predicateExpression[Expression.TypeId].dialect)
       }, {
         ...currentAst,
         having: [...currentAst.having, {
@@ -236,7 +242,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
         required: [...currentRequiredList(current.required), ...sourceRequired].filter((name, index, values) =>
           !(name in nextAvailable) && values.indexOf(name) === index),
         available: nextAvailable,
-        dialect: current.dialect ?? table[Plan.TypeId]?.dialect ?? table.dialect
+        dialect: concreteDialect(current.dialect, table[Plan.TypeId]?.dialect ?? table.dialect)
       }, {
         ...currentAst,
         joins: [...currentAst.joins, {
@@ -288,7 +294,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
         required: [...currentRequiredList(current.required), ...sourceRequired, ...ctx.extractRequiredFromDialectInputRuntime(on)].filter((name, index, values) =>
           !(name in nextAvailable) && values.indexOf(name) === index),
         available: nextAvailable,
-        dialect: current.dialect ?? table.dialect ?? onExpression[Expression.TypeId].dialect
+        dialect: concreteDialect(current.dialect, table[Plan.TypeId]?.dialect ?? table.dialect, onExpression[Expression.TypeId].dialect)
       }, {
         ...currentAst,
         joins: [...currentAst.joins, {
@@ -319,7 +325,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
         required: [...currentRequiredList(current.required), ...required].filter((name, index, values) =>
           !(name in current.available) && values.indexOf(name) === index),
         available: current.available,
-        dialect: current.dialect ?? expression[Expression.TypeId].dialect
+        dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
       }, {
         ...currentAst,
         orderBy: [...currentAst.orderBy, {
@@ -391,7 +397,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
         required: [...currentRequiredList(current.required), ...required].filter((name, index, values) =>
           !(name in current.available) && values.indexOf(name) === index),
         available: current.available,
-        dialect: current.dialect ?? expression[Expression.TypeId].dialect
+        dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
       }, {
         ...currentAst,
         limit: expression
@@ -414,7 +420,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
         required: [...currentRequiredList(current.required), ...required].filter((name, index, values) =>
           !(name in current.available) && values.indexOf(name) === index),
         available: current.available,
-        dialect: current.dialect ?? expression[Expression.TypeId].dialect
+        dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
       }, {
         ...currentAst,
         offset: expression

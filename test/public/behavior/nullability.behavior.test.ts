@@ -151,7 +151,7 @@ describe("nullability behavior", () => {
     expect(Effect.runSync(unsafeAny(executor.execute(plan)))).toEqual(rows)
   })
 
-  test("searched case applies branch-local refinement to SQL while runtime stays conservative", () => {
+  test("searched case rules out impossible NULLs after a non-null fallback", () => {
     const { users, posts } = makeRootSocialGraph()
 
     const plan = Q.select({
@@ -163,22 +163,20 @@ describe("nullability behavior", () => {
       Q.leftJoin(posts, Q.eq(users.id, posts.userId))
     )
 
-    const rows = Effect.runSync(unsafeAny(Executor.make({
-      driver: Executor.driver("postgres", () => Effect.succeed([
-        {
-          normalizedTitle: null
-        }
-      ]))
-    }).execute(plan))) as ReadonlyArray<unknown>
-
-    expect(rows).toEqual([
-      {
-        normalizedTitle: null
-      }
-    ])
+    const run = (value: string | null) => Executor.make({
+      driver: Executor.driver("postgres", () => Effect.succeed([{ normalizedTitle: value }]))
+    }).execute(plan)
+    expect(Effect.runSync(Effect.flip(run(null)))).toMatchObject({
+      _tag: "RowDecodeError",
+      stage: "schema",
+      projection: { alias: "normalizedTitle" }
+    })
+    for (const value of ["HELLO", "missing"]) {
+      expect(Effect.runSync(run(value))).toEqual([{ normalizedTitle: value }])
+    }
   })
 
-  test("searched case stays conservative after filtered left joins", () => {
+  test("searched case preserves a guaranteed fallback after a filtered left join", () => {
     const { users, posts } = makeRootSocialGraph()
 
     const plan = Q.select({
@@ -192,24 +190,16 @@ describe("nullability behavior", () => {
       Q.where(Q.isNotNull(posts.id))
     )
 
-    const rows = Effect.runSync(unsafeAny(Executor.make({
-      driver: Executor.driver("postgres", () => Effect.succeed([
-        {
-          normalizedTitle: null
-        },
-        {
-          normalizedTitle: "HELLO"
-        }
-      ]))
-    }).execute(plan))) as ReadonlyArray<unknown>
-
-    expect(rows).toEqual([
-      {
-        normalizedTitle: null
-      },
-      {
-        normalizedTitle: "HELLO"
-      }
-    ])
+    const run = (value: string | null) => Executor.make({
+      driver: Executor.driver("postgres", () => Effect.succeed([{ normalizedTitle: value }]))
+    }).execute(plan)
+    expect(Effect.runSync(Effect.flip(run(null)))).toMatchObject({
+      _tag: "RowDecodeError",
+      stage: "schema",
+      projection: { alias: "normalizedTitle" }
+    })
+    for (const value of ["HELLO", "UNTITLED"]) {
+      expect(Effect.runSync(run(value))).toEqual([{ normalizedTitle: value }])
+    }
   })
 })

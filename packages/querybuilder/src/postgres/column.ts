@@ -61,7 +61,7 @@ export const custom = <SchemaType extends Schema.Top, Db extends Expression.DbTy
   dbType: Db
 ) =>
   makeColumnDefinition(schema as unknown as Schema.Schema<NonNullable<Schema.Schema.Type<SchemaType>>>, {
-    dbType: enrichDbType(postgresDatatypes, dbType) as WithStoredJson<Db, Schema.Codec.Encoded<SchemaType>>,
+    dbType: enrichDbType(postgresDatatypes, dbType) as WithStoredJson<Db, Schema.Codec.Encoded<SchemaType>, Schema.Schema.Type<SchemaType>>,
     nullable: false,
     hasDefault: false,
     generated: false,

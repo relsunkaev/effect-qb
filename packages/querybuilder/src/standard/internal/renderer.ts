@@ -1,7 +1,7 @@
-import * as Query from "../../internal/query/plan.js"
+import type * as Query from "../../internal/query/plan.js"
 import type * as Expression from "../../internal/scalar.js"
 import type * as Casing from "../../internal/casing.js"
-import { type RenderState } from "../../internal/dialect.js"
+import { renderPlan } from "../../internal/sql-fragment.js"
 import { type Projection } from "../../internal/projections.js"
 import { standardDialect } from "../dialect.js"
 
@@ -20,25 +20,5 @@ export interface StandardRenderOptions {
 export const renderStandardPlan = <PlanValue extends Query.Plan.Any>(
   plan: Query.DialectCompatiblePlan<PlanValue, "standard">,
   options: StandardRenderOptions = {}
-): StandardRenderResult => {
-  const state: RenderState = {
-    params: [],
-    valueMappings: options.valueMappings,
-    casing: options.casing,
-    ctes: [],
-    cteNames: new Set<string>(),
-    cteSources: new Map<string, unknown>(),
-    sourceNames: new Map()
-  }
-  const rendered = standardDialect.renderQueryAst(
-    Query.getAst(plan as Query.Plan.Any) as any,
-    state,
-    standardDialect
-  )
-  return {
-    sql: rendered.sql,
-    params: state.params,
-    projections: rendered.projections,
-    valueMappings: state.valueMappings
-  }
-}
+): StandardRenderResult =>
+  renderPlan(plan as Query.Plan.Any, standardDialect, options)

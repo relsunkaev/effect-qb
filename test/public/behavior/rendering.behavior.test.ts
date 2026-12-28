@@ -814,7 +814,7 @@ describe("rendering behavior", () => {
 
     const rendered = Renderer.make().render(plan)
 
-    expect(rendered.sql).toBe('select $1 as "answer", $2 as "label"')
+    expect(rendered.sql).toBe('select cast($1 as float8) as "answer", $2 as "label"')
     expect(rendered.params).toEqual([42, "user"])
     expect(rendered.projections).toEqual([
       { path: ["answer"], alias: "answer" },

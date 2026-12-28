@@ -1,13 +1,14 @@
 import * as Schema from "effect/Schema"
 import * as ExpressionAst from "../expression-ast.js"
 import { dedupeGroupedExpressions } from "../grouping-key.js"
-import { makeExpression, makeRuntimePlan, getAst, updatePlan, extractRequiredRuntime } from "./plan.js"
+import { makeExpression, makeRuntimePlan, getAst, updatePlan, selectionMetadata } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 
 type DslQueryRuntimeContext = {
   readonly profile: {
     readonly dialect: string
+    readonly numericDb: Expression.DbType.Any
   }
   readonly ValuesInputProto: object
   readonly normalizeValuesRow: (row: any) => Record<string, Expression.Any>
@@ -25,10 +26,20 @@ export const groupBy = (...values: readonly Expression.Any[]) =>
   })
 
 export const returning = (selection: Query.SelectionShape) =>
-  (plan: Query.Plan.Any) => updatePlan(plan, {
-    ast: { select: selection },
-    additionalRequired: extractRequiredRuntime(selection)
-  })
+  (plan: Query.Plan.Any) => {
+    const snapshot = selectionMetadata(selection)
+    return updatePlan(plan, {
+      ast: { select: snapshot.selection },
+      additionalRequired: snapshot.required
+    })
+  }
+
+const assertStandalone = (value: Expression.Any) => {
+  const { kind, dependencies } = value[Expression.TypeId]
+  if (kind !== "scalar" || Object.keys(dependencies).length > 0) {
+    throw new Error("values and unnest require standalone scalar expressions")
+  }
+}
 
 const sourceColumnMetadata = (values: readonly Expression.Any[]): Expression.Any => {
   const firstNonNull = values.find((value) => value[Expression.TypeId].nullability !== "always")
@@ -59,6 +70,7 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       !columnNames.every((name) => Object.hasOwn(row, name)))) {
       throw new Error("values rows must project the same columns")
     }
+    for (const row of normalizedRows) for (const name of columnNames) assertStandalone(row[name]!)
     const source = Object.assign(Object.create(ctx.ValuesInputProto), {
       kind: "values",
       dialect: ctx.profile.dialect,
@@ -85,12 +97,14 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       throw new Error("unnest column arrays must have the same length")
     }
     const normalizedColumns = ctx.normalizeUnnestColumns(columns)
+    for (const column of Object.values(normalizedColumns)) column.forEach(assertStandalone)
     const columnNames = Object.keys(normalizedColumns)
     const selection = Object.fromEntries(
       columnNames.map((columnName) => [columnName, sourceColumnMetadata(normalizedColumns[columnName]!)])
     ) as Record<string, Expression.Any>
     const columnsSelection = ctx.makeColumnReferenceSelection(alias, selection)
-    const source = {
+    return {
+      ...columnsSelection,
       kind: "unnest",
       name: alias,
       baseName: alias,
@@ -99,18 +113,27 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       arrays: normalizedColumns,
       columns: columnsSelection
     }
-    return Object.assign(source, columnsSelection)
   }
 
   const generateSeries = (start: any, stop: any, step?: any, alias = "series") => {
     const startExpression = ctx.toDialectNumericExpression(start)
     const stopExpression = ctx.toDialectNumericExpression(stop)
     const stepExpression = step === undefined ? undefined : ctx.toDialectNumericExpression(step)
-    const valueSelection = {
-      value: startExpression
-    } as Record<string, Expression.Any>
-    const columns = ctx.makeColumnReferenceSelection(alias, valueSelection)
-    const source = {
+    // The range can contain many values. Its result codec is independent of
+    // the first argument's literal schema or custom column mapping.
+    const columns = ctx.makeColumnReferenceSelection(alias, {
+      value: makeExpression({
+        runtime: undefined,
+        dbType: ctx.profile.numericDb,
+        runtimeSchema: Schema.Number,
+        nullability: "never",
+        dialect: ctx.profile.dialect,
+        kind: "scalar",
+        dependencies: {}
+      }, { kind: "column", tableName: alias, columnName: "value" })
+    })
+    return {
+      ...columns,
       kind: "tableFunction",
       name: alias,
       baseName: alias,
@@ -121,18 +144,16 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
         : [startExpression, stopExpression, stepExpression] as readonly Expression.Any[],
       columns
     }
-    return Object.assign(source, columns)
   }
 
   const select = (selection: any = {}) => {
+    const snapshot = selectionMetadata(selection, ctx.profile.dialect)
     return makeRuntimePlan({
-      selection,
-      required: extractRequiredRuntime(selection),
-      available: {},
-      dialect: ctx.profile.dialect
+      ...snapshot,
+      available: {}
     }, {
       kind: "select",
-      select: selection
+      select: snapshot.selection
     }, {
       capabilities: "read",
       statement: "select"

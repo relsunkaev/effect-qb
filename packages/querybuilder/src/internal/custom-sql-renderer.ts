@@ -1,4 +1,4 @@
-import type { RenderState, SqlDialect } from "./dialect.js"
+import { sqlText, type RenderState, type SqlDialect } from "./dialect.js"
 import type * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
 
@@ -12,6 +12,7 @@ export const renderCustomSql = (
     throw new Error(`SQL expression requires the ${node.dialect} renderer`)
   }
   return node.strings.map((part, index) => {
+    sqlText(part)
     const value = node.values[index]
     if (value === undefined) {
       return part

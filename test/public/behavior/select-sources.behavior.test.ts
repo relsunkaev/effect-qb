@@ -31,6 +31,13 @@ const renderPostgres = (plan: unknown) => Postgres.Renderer.make().render(unsafe
 const renderMysql = (plan: unknown) => Mysql.Renderer.make().render(unsafeAny(plan))
 
 describe("select sources behavior", () => {
+  test("values and unnest cannot reference tables missing from their SQL scope", () => {
+    const row = unsafeAny({ id: pgUsers.id })
+    const columns = unsafeAny({ id: [pgUsers.id] })
+    expect(() => StdRoot.Query.values([row])).toThrow("standalone scalar")
+    expect(() => StdRoot.Query.unnest(columns, "s")).toThrow("standalone scalar")
+  })
+
   test("rejects unequal runtime unnest column lengths", () => {
     const ids: [number, ...number[]] = [1, 2]
     const labels: [string, ...string[]] = ["one"]
@@ -95,7 +102,7 @@ describe("select sources behavior", () => {
         email: valuesSource.email
       }).pipe(StdRoot.Query.from(valuesSource))
     ).sql).toBe(
-      'select "seed"."id" as "id", "seed"."email" as "email" from (select $1 as "id", $2 as "email" union all select $3 as "id", $4 as "email") as "seed"("id", "email")'
+      'select "seed"."id" as "id", "seed"."email" as "email" from (select cast($1 as float8) as "id", $2 as "email" union all select cast($3 as float8) as "id", $4 as "email") as "seed"("id", "email")'
     )
 
     expect(renderPostgres(
@@ -104,7 +111,7 @@ describe("select sources behavior", () => {
         email: unnestSource.email
       }).pipe(StdRoot.Query.from(unnestSource))
     ).sql).toBe(
-      'select "seed_rows"."id" as "id", "seed_rows"."email" as "email" from (select $1 as "id", $2 as "email" union all select $3 as "id", $4 as "email") as "seed_rows"("id", "email")'
+      'select "seed_rows"."id" as "id", "seed_rows"."email" as "email" from (select cast($1 as float8) as "id", $2 as "email" union all select cast($3 as float8) as "id", $4 as "email") as "seed_rows"("id", "email")'
     )
 
     expect(renderPostgres(
@@ -112,7 +119,7 @@ describe("select sources behavior", () => {
         value: seriesSource.value
       }).pipe(StdRoot.Query.from(seriesSource))
     ).sql).toBe(
-      'select "series"."value" as "value" from generate_series($1, $2, $3) as "series"("value")'
+      'select "series"."value" as "value" from generate_series(cast($1 as numeric), cast($2 as numeric), cast($3 as numeric)) as "series"("value")'
     )
   })
 
@@ -147,7 +154,7 @@ describe("select sources behavior", () => {
     )
 
     expect(rendered.sql).toBe(
-      'select "seed"."id" as "id", "seed"."email" as "email" from (select $1 as "id", $2 as "email" union all select $3 as "id", $4 as "email") as "seed"("id", "email")'
+      'select "seed"."id" as "id", "seed"."email" as "email" from (select cast($1 as float8) as "id", $2 as "email" union all select cast($3 as float8) as "id", $4 as "email") as "seed"("id", "email")'
     )
     expect(rendered.params).toEqual([1, "alice@example.com", 2, "bob@example.com"])
   })

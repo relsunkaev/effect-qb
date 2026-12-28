@@ -15,10 +15,8 @@ const casedColumnName = (
   tableName?: string
 ): string => {
   if (tableName !== undefined) {
-    const mapped = state.sourceNames?.get(tableName)?.columns.get(columnName)
-    if (mapped !== undefined) {
-      return mapped
-    }
+    const source = state.sourceNames?.get(tableName)
+    if (source) return source.columns.get(columnName) ?? columnName
   }
   return Casing.applyCategory(state.casing, "columns", columnName)
 }
@@ -103,10 +101,9 @@ const registerSourceReference = (
     return
   }
   if ("columns" in source && typeof source.columns === "object" && source.columns !== null) {
-    state.sourceNames?.set(tableName, {
-      tableName,
-      columns: new Map(Object.keys(source.columns).map((columnName) => [columnName, columnName] as const))
-    })
+    // Only physical tables need a name mapping. Local references already use
+    // the emitted aliases, which can differ from the keys of source.columns.
+    state.sourceNames?.set(tableName, { tableName, columns: new Map() })
   }
 }
 
@@ -135,4 +132,26 @@ export const registerQuerySources = (
   if (ast.using !== undefined) {
     registerSourceReference(ast.using.source, ast.using.tableName, state)
   }
+}
+
+/** Names used here are physical, after casing and before table aliases. */
+export const renderPhysicalTable = (
+  source: unknown,
+  tableName: string,
+  baseTableName: string,
+  state: RenderState,
+  dialect: SqlDialect
+): string => {
+  const table = typeof source === "object" && source !== null && Table.TypeId in source
+    ? source as Table.AnyTable
+    : undefined
+  const metadata = table?.[Table.TypeId]
+  const casing = table ? casingForTable(table, state) : state.casing
+  const base = Casing.applyCategory(casing, "tables", metadata?.baseName ?? baseTableName)
+  const alias = metadata?.kind === "alias" ? tableName
+    : metadata ? base : Casing.applyCategory(casing, "tables", tableName)
+  const schema = metadata?.schemaName === undefined ? undefined
+    : Casing.applyCategory(casing, "schemas", metadata.schemaName)
+  if (!schema || schema === "public") state.unqualifiedTables?.add(base)
+  return dialect.renderTableReference(alias, base, schema)
 }

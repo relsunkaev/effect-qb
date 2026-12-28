@@ -3,29 +3,29 @@ import * as Schema from "effect/Schema"
 import { standardDatatypes } from "../standard/datatypes/index.js"
 import * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
+import type { AstBackedExpression } from "./query/dsl-expression-types.js"
 import {
   makeExpression,
   mergeManyDependencies,
-  mergeNullabilityManyRuntime,
-  type MergeNullabilityTuple,
+  booleanNullabilityRuntime,
+  type BooleanNullability,
   type PredicateInput,
   type TupleDependencies,
   type TupleDialect
 } from "./query/plan.js"
 
-type BooleanLiteral<Value extends boolean> = Expression.Scalar<
+type BooleanLiteral<Value extends boolean | null> = AstBackedExpression<
   Value,
   ReturnType<typeof standardDatatypes.boolean>,
-  "never",
+  Value extends null ? "always" : "never",
   "standard",
   "scalar",
-  never
-> & {
-  readonly [ExpressionAst.TypeId]: ExpressionAst.LiteralNode<Value>
-}
+  never,
+  ExpressionAst.LiteralNode<Value>
+>
 
 type AsPredicate<Value extends PredicateInput> =
-  Value extends Expression.Any ? Value : BooleanLiteral<Extract<Value, boolean>>
+  Value extends Expression.Any ? Value : BooleanLiteral<Extract<Value, boolean | null>>
 
 type PredicateTuple<Values extends readonly PredicateInput[]> = {
   readonly [Key in keyof Values]: AsPredicate<Values[Key]>
@@ -34,24 +34,23 @@ type PredicateTuple<Values extends readonly PredicateInput[]> = {
 type CombinedPredicate<
   Kind extends "and" | "or",
   Values extends readonly PredicateInput[]
-> = Values extends readonly [] ? BooleanLiteral<Kind extends "and" ? true : false> : Expression.Scalar<
+> = Values extends readonly [] ? BooleanLiteral<Kind extends "and" ? true : false> : AstBackedExpression<
   boolean,
   ReturnType<typeof standardDatatypes.boolean>,
-  MergeNullabilityTuple<PredicateTuple<Values>>,
+  BooleanNullability<PredicateTuple<Values>>,
   TupleDialect<PredicateTuple<Values>>,
   "scalar",
-  TupleDependencies<PredicateTuple<Values>>
-> & {
-  readonly [ExpressionAst.TypeId]: ExpressionAst.VariadicNode<Kind, PredicateTuple<Values>>
-}
+  TupleDependencies<PredicateTuple<Values>>,
+  ExpressionAst.VariadicNode<Kind, PredicateTuple<Values>>
+>
 
-const booleanLiteral = <const Value extends boolean>(
+const booleanLiteral = <const Value extends boolean | null>(
   value: Value
 ): BooleanLiteral<Value> => makeExpression({
   runtime: value,
   dbType: standardDatatypes.boolean(),
-  runtimeSchema: Schema.Boolean,
-  nullability: "never",
+  runtimeSchema: value === null ? Schema.Null : Schema.Boolean,
+  nullability: (value === null ? "always" : "never") as Value extends null ? "always" : "never",
   dialect: "standard",
   kind: "scalar",
   dependencies: {}
@@ -72,12 +71,12 @@ const combine = <
     return booleanLiteral(identity) as unknown as CombinedPredicate<Kind, Values>
   }
   const expressions = values.map((value) =>
-    typeof value === "boolean" ? booleanLiteral(value) : value) as PredicateTuple<Values>
+    value === null || typeof value === "boolean" ? booleanLiteral(value) : value) as PredicateTuple<Values>
   return makeExpression({
     runtime: identity,
     dbType: standardDatatypes.boolean(),
     runtimeSchema: Schema.Boolean,
-    nullability: mergeNullabilityManyRuntime(expressions),
+    nullability: booleanNullabilityRuntime(expressions),
     dialect: expressions.find((value) => value[Expression.TypeId].dialect !== "standard")?.[Expression.TypeId].dialect ??
       expressions[0]![Expression.TypeId].dialect,
     kind: "scalar",
@@ -103,13 +102,14 @@ export const orAll = <
 /** Applies a query modifier only when the condition is true. */
 export const when = <
   const Condition extends boolean,
-  Modifier extends (value: any) => any
+  Value,
+  Modified
 >(
   condition: Condition,
-  modifier: Modifier
-) => <Value>(
+  modifier: (value: Value) => Modified
+) => (
   value: Value
-): Condition extends true ? ReturnType<Modifier> : Condition extends false ? Value : Value | ReturnType<Modifier> =>
+): Condition extends true ? Modified : Value =>
   (condition ? modifier(value) : value) as never
 
 /**

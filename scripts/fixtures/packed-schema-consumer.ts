@@ -2,7 +2,7 @@ import type * as Effect from "effect/Effect"
 import type { BaseSelectType, BigIntString, InstantString, LocalDateString } from "effect-qb"
 import type { BulkInsertError, PostgresDriverError, PostgresErrorFields, PostgresErrorLike, PostgresQueryContext } from "effect-qb/postgres"
 import { Column, Query, Table } from "effect-qb"
-import { AccountRecord, accounts, archived, documents, insertMeasurements, measurements, nullableDocuments } from "./dist/schema.js"
+import { AccountRecord, accounts, archived, documents, insertMeasurements, measurements, nullableDocuments, positive, readingIds, readings, recent } from "./dist/schema.js"
 import { recordMeasurements } from "./dist/writes.js"
 
 const account: Table.InsertOf<typeof accounts> = { id: "a1", profile: { count: 2 } }
@@ -40,3 +40,18 @@ declare const measurement: Measurement
 insertMeasurements([measurement])
 // @ts-expect-error unbranded strings cannot replace a BIGINT identifier
 insertMeasurements([{ ...measurement, id: "1" }])
+
+const qualifiedSequence: "metrics.reading_ids" = readingIds.qualifiedName()
+const qualifiedDomain: "metrics.positive" = positive.qualifiedName()
+const reading: Table.InsertOf<typeof readings> = { amount: 4, profile: { count: 7 } }
+const latest = Query.select({
+  amount: recent.value, profile: recent.detail.profile, stored: recent.detail.profile.count
+}).pipe(Query.from(recent))
+type Latest = Query.ResultRow<typeof latest>
+type PositiveAmount = Assert<Equal<Latest["amount"], number>>
+type Decoded = Assert<Equal<Latest["profile"]["count"], number>>
+type Stored = Assert<Equal<Latest["stored"], string>>
+// @ts-expect-error the domain keeps the base column's insert type
+const badReading: Table.InsertOf<typeof readings> = { amount: "4", profile: { count: 7 } }
+// @ts-expect-error views remain read-only across declaration boundaries
+Query.delete(recent)

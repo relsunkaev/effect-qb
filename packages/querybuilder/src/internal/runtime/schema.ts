@@ -6,15 +6,9 @@ import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
 import * as Query from "../query/plan.js"
 import * as JsonPath from "../json/path.js"
-import type { PredicateFormula } from "../predicate/formula.js"
-import {
-  assumeFormulaFalse,
-  assumeFormulaTrue,
-  contradictsFormula,
-  formulaOfExpression as formulaOfExpressionRuntime,
-  impliesFormula
-} from "../predicate/runtime.js"
+import type { ProjectionScope } from "../projection-model.js"
 import { flattenSelection } from "../projections.js"
+import { isJsonDbType } from "./driver-value-mapping.js"
 import {
   BigIntStringSchema,
   DecimalStringSchema,
@@ -29,10 +23,6 @@ import {
 import type { RuntimeTag } from "../datatypes/shape.js"
 
 export type RuntimeSchema = Schema.Top
-
-type SchemaContext = {
-  readonly assumptions: PredicateFormula
-}
 
 const schemaCache = new WeakMap<Expression.Any, RuntimeSchema | undefined>()
 
@@ -89,6 +79,9 @@ const runtimeTagOfBaseDbType = (
 export const runtimeSchemaForDbType = (
   dbType: Expression.DbType.Any
 ): RuntimeSchema | undefined => {
+  if ("codec" in dbType && Schema.isSchema(dbType.codec)) {
+    return dbType.codec
+  }
   if (isDomain(dbType)) {
     return runtimeSchemaForDbType(dbType.base)
   }
@@ -151,6 +144,23 @@ const propertyAstOf = (
   }
 }
 
+/** The decoded value of a transformed field can have several valid SQL spellings. */
+export const hasTransformedJsonField = (ast: SchemaAST.AST, path: readonly string[]): boolean => {
+  const [head, ...tail] = path
+  if (head === undefined) return ast.encoding !== undefined
+  if (ast._tag === "Suspend") return hasTransformedJsonField(ast.thunk(), path)
+  if (ast._tag === "Union") return ast.types.some(member => hasTransformedJsonField(member, path))
+  const property = propertyAstOf(ast, head)
+  if (property !== undefined) return hasTransformedJsonField(property, tail)
+  if (!ast.encoding || ast._tag !== "Objects") return false
+  // encodeKeys preserves each property's encoded AST under its new name.
+  // Ignore unrelated transforms, regardless of the order of the keys.
+  const encoded = propertyAstOf(SchemaAST.toEncoded(ast), head)
+  return encoded !== undefined && ast.propertySignatures.some(
+    ({ type }) => SchemaAST.toEncoded(type) === encoded && hasTransformedJsonField(type, tail)
+  )
+}
+
 const numberAstOf = (
   ast: SchemaAST.AST,
   index: number
@@ -159,7 +169,7 @@ const numberAstOf = (
     case "Suspend":
       return numberAstOf(ast.thunk(), index)
     case "Arrays": {
-      const element = ast.elements[index]
+      const element = index < 0 && ast.rest.length === 0 ? ast.elements.at(index) : ast.elements[index]
       if (element !== undefined) {
         return element
       }
@@ -213,52 +223,167 @@ const schemaAstAtExactJsonPath = (
   return current
 }
 
-/**
- * Rebuild changed containers using the stored shape. Reusing the
- * original document schema would reject shape-changing SQL mutation results.
- */
-const setJsonPathAst = (
+// JSON literals are operands too. Their keys and tuple positions determine
+// which stored fields an insert or a merge can change.
+const literalJsonAst = (value: unknown): SchemaAST.AST => {
+  if (Array.isArray(value)) return new SchemaAST.Arrays(false, value.map(literalJsonAst), [])
+  if (isRecord(value)) return new SchemaAST.Objects(Object.entries(value).map(([key, item]) =>
+    new SchemaAST.PropertySignature(key, literalJsonAst(item))
+  ), [])
+  if (value === null) return Schema.Null.ast
+  return typeof value === "number" || typeof value === "string" || typeof value === "boolean"
+    ? Schema.Literal(value).ast : JsonValueSchema.ast
+}
+
+type JsonEdit =
+  | { readonly kind: "delete" }
+  | { readonly kind: "insert"; readonly value: SchemaAST.AST; readonly after: boolean }
+  | { readonly kind: "set"; readonly value: SchemaAST.AST }
+
+const optional = (ast: SchemaAST.AST) => Schema.optionalKey(makeSchemaFromAst(ast)).ast
+
+/** Rebuild only the changed containers, retaining the encoded schemas of untouched siblings. */
+const editJsonPathAst = (
   ast: SchemaAST.AST,
   segments: readonly JsonPath.ExactSegment[],
-  next: SchemaAST.AST
+  edit: JsonEdit
 ): SchemaAST.AST => {
   const [head, ...tail] = segments
-  if (head === undefined) return next
-  if (ast._tag === "Suspend") return setJsonPathAst(ast.thunk(), segments, next)
+  if (head === undefined) return edit.kind === "delete" ? ast : edit.value
+  if (ast === JsonValueSchema.ast) return ast
+  if (ast._tag === "Suspend") return editJsonPathAst(ast.thunk(), segments, edit)
   if (ast._tag === "Union") {
-    return new SchemaAST.Union(ast.types.map((member) => setJsonPathAst(member, segments, next)), { mode: "anyOf" })
+    return unionAst(ast.types.map((member) => editJsonPathAst(member, segments, edit)))!
   }
   if (head.kind === "key" && ast._tag === "Objects") {
     const existing = ast.propertySignatures.find((property) => property.name === head.key)
     const child = existing?.type ?? propertyAstOf(ast, head.key)
-    const updated = tail.length === 0 ? next : child === undefined
-      ? JsonValueSchema.ast
-      : setJsonPathAst(child, tail, next)
-    // Missing intermediate containers may remain missing in the database.
-    const field = tail.length > 0 && child?.context?.isOptional === true
-      ? Schema.optionalKey(makeSchemaFromAst(updated)).ast
-      : updated
+    const siblings = ast.propertySignatures.filter((property) => property.name !== head.key)
+    if (!tail.length && edit.kind === "delete") return new SchemaAST.Objects(siblings, ast.indexSignatures)
+    if (tail.length && !child) return ast
+    let field = editJsonPathAst(child ?? JsonValueSchema.ast, tail, edit)
+    if (tail.length && child?.context?.isOptional) field = optional(field)
+    if (!tail.length && edit.kind === "insert" && child) {
+      // Object insertion is a no-op if the key already exists.
+      if (existing && !child.context?.isOptional) return ast
+      field = unionAst([child, edit.value])!
+    }
     return new SchemaAST.Objects([
-      ...ast.propertySignatures.filter((property) => property.name !== head.key),
+      ...siblings,
       new SchemaAST.PropertySignature(head.key, field)
     ], ast.indexSignatures)
   }
   if (head.kind === "index" && ast._tag === "Arrays") {
     const index = head.index < 0 ? ast.elements.length + head.index : head.index
-    if (ast.rest.length === 0 && index >= 0 && index < ast.elements.length) {
-      return new SchemaAST.Arrays(ast.isMutable, ast.elements.map((element, position) =>
-        position === index ? setJsonPathAst(element, tail, next) : element
-      ), [])
+    if (!ast.rest.length && !ast.elements.some((item) => item.context?.isOptional)) {
+      const elements = [...ast.elements]
+      if (!tail.length && edit.kind === "insert") {
+        elements.splice(Math.max(0, index + Number(edit.after)), 0, edit.value)
+      } else if (elements[index]) {
+        if (!tail.length && edit.kind === "delete") elements.splice(index, 1)
+        else elements[index] = editJsonPathAst(elements[index], tail, edit)
+      } else if (!tail.length && edit.kind === "set") {
+        // An out-of-range write may append/prepend or be ignored by the engine.
+        elements.splice(Math.max(0, index), 0, edit.value)
+        return unionAst([ast, new SchemaAST.Arrays(ast.isMutable, elements, [])])!
+      }
+      return new SchemaAST.Arrays(ast.isMutable, elements, [])
     }
-    // An array write can affect one existing element or append a new one.
+    if (!tail.length && edit.kind === "delete" && !ast.elements.length) return ast
     const members = [...ast.elements, ...ast.rest]
-    const updated = tail.length === 0 ? [next] : members.map((member) => setJsonPathAst(member, tail, next))
+    const updated = members.map((member) => editJsonPathAst(member, tail, edit))
     return new SchemaAST.Arrays(ast.isMutable, [], [
       unionAst([...members, ...updated]) ?? JsonValueSchema.ast
     ])
   }
   // A null/scalar intermediate value cannot be traversed by a JSON mutation.
   return ast
+}
+
+/** Both PostgreSQL strip_nulls and SQLite merge-patch remove null object keys, never array elements. */
+const withoutNull = (ast: SchemaAST.AST): SchemaAST.AST => {
+  if (ast._tag === "Null" || ast._tag === "Undefined") return Schema.Never.ast
+  if (ast._tag !== "Union") return ast
+  const members = ast.types.map(withoutNull)
+  return members.every((member, index) => member === ast.types[index]) ? ast :
+    unionAst(members.filter((member) => member._tag !== "Never")) ?? Schema.Never.ast
+}
+
+const nonNullField = (ast: SchemaAST.AST): SchemaAST.AST => {
+  const present = withoutNull(ast)
+  return present === ast ? ast : optional(present)
+}
+
+const stripJsonNulls = (ast: SchemaAST.AST): SchemaAST.AST => {
+  switch (ast._tag) {
+    case "Suspend":
+      return Schema.suspend(() => makeSchemaFromAst(stripJsonNulls(ast.thunk()))).ast
+    case "Union":
+      return unionAst(ast.types.map(stripJsonNulls))!
+    case "Arrays":
+      return new SchemaAST.Arrays(ast.isMutable, ast.elements.map(stripJsonNulls), ast.rest.map(stripJsonNulls))
+    case "Objects":
+      return new SchemaAST.Objects(ast.propertySignatures.map(({ name, type }) => {
+        const field = nonNullField(stripJsonNulls(type))
+        return new SchemaAST.PropertySignature(name, type.context?.isOptional ? optional(field) : field)
+      }), ast.indexSignatures.map(({ parameter, type }) =>
+        new SchemaAST.IndexSignature(parameter, withoutNull(stripJsonNulls(type)))
+      ))
+    default:
+      return ast
+  }
+}
+
+/** Mirror JsonMergeValue on encoded operands, including the type-level recursion bound. */
+const mergeJsonAst = (
+  dialect: string, left: SchemaAST.AST, right: SchemaAST.AST, depth = 0
+): SchemaAST.AST => {
+  if (depth >= 12) return JsonValueSchema.ast
+  if (right._tag === "Unknown" || right._tag === "Any") return JsonValueSchema.ast
+  if (right._tag === "Suspend") return mergeJsonAst(dialect, left, right.thunk(), depth)
+  if (right._tag === "Union") return unionAst(right.types.map(item => mergeJsonAst(dialect, left, item, depth)))!
+  if (dialect === "sqlite" && right._tag !== "Objects") return right
+  if (left._tag === "Unknown" || left._tag === "Any") return JsonValueSchema.ast
+  if (left._tag === "Suspend") return mergeJsonAst(dialect, left.thunk(), right, depth)
+  if (left._tag === "Union") return unionAst(left.types.map(item => mergeJsonAst(dialect, item, right, depth)))!
+  if (right._tag === "Objects" && (left._tag === "Objects" || dialect === "sqlite")) {
+    const base = left._tag === "Objects" ? left : undefined
+    // A record with dynamic keys can overwrite any statically known field.
+    if (base?.indexSignatures.length || right.indexSignatures.length) {
+      return Schema.Record(Schema.String, JsonValueSchema).ast
+    }
+    const fields = new Map(base?.propertySignatures.map(({ name, type }) => [name, type]))
+    for (const { name, type } of right.propertySignatures) {
+      const previous = fields.get(name)
+      const patch = dialect === "sqlite" ? nonNullField(type) : type
+      let field = patch
+      if (dialect === "sqlite" || (dialect === "mysql" && previous)) {
+        field = mergeJsonAst(dialect, previous ?? Schema.Null.ast, patch, depth + 1)
+        if (previous?.context?.isOptional) {
+          // If an optional left key was absent, there is no conflicting value.
+          field = unionAst([field, dialect === "mysql" ? patch :
+            mergeJsonAst(dialect, Schema.Null.ast, patch, depth + 1)])!
+        }
+      }
+      if (type.context?.isOptional && previous) field = unionAst([field, previous])!
+      if (patch.context?.isOptional && (!previous || previous.context?.isOptional || patch !== type)) {
+        field = optional(field)
+      }
+      fields.set(name, field)
+    }
+    return new SchemaAST.Objects(Array.from(fields, ([name, type]) => new SchemaAST.PropertySignature(name, type)), [])
+  }
+  // PostgreSQL || and MySQL JSON_MERGE_PRESERVE wrap non-arrays as singletons.
+  // Optionality belongs to the source object key. Once present, that value is
+  // a required array element even when followed by a required sibling.
+  const items = (ast: SchemaAST.AST) => ast._tag === "Arrays"
+    ? [...ast.elements, ...ast.rest]
+    : [ast.context?.isOptional ? new SchemaAST.Union([ast], { mode: "anyOf" }) : ast]
+  const elements = [...items(left), ...items(right)]
+  return (left._tag === "Arrays" && left.rest.length) || (right._tag === "Arrays" && right.rest.length) ||
+      elements.some((item) => item.context?.isOptional)
+    ? new SchemaAST.Arrays(false, [], [unionAst(elements)!])
+    : new SchemaAST.Arrays(false, elements, [])
 }
 
 const unionSchemas = (schemas: ReadonlyArray<RuntimeSchema | undefined>): RuntimeSchema | undefined => {
@@ -312,21 +437,23 @@ const jsonCompatibleSchema = (schema: RuntimeSchema | undefined): RuntimeSchema 
 
 const jsonInputRuntimeSchema = (
   expression: Expression.Any,
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema | undefined => {
   const schema = expressionRuntimeSchema(expression, context)
-  const db = expression[Expression.TypeId].dbType
-  const stored = schema !== undefined && (db.kind === "json" || db.kind === "jsonb")
+  const { dbType, runtimeSchema } = expression[Expression.TypeId]
+  const stored = schema !== undefined && (isJsonDbType(dbType) || runtimeSchema !== undefined)
     ? Schema.toEncoded(schema)
     : schema
-  return stored !== undefined && expression[Expression.TypeId].nullability !== "never"
+  const mode = context?.nullabilityOf(expression) ?? expression[Expression.TypeId].nullability
+  if (mode === "always") return Schema.Null
+  return stored !== undefined && mode === "maybe"
     ? Schema.NullOr(stored)
     : stored
 }
 
 const buildStructSchema = (
   entries: readonly { readonly key: string; readonly value: Expression.Any }[],
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema => {
   const fields = Object.fromEntries(
     entries.map((entry) => [entry.key, jsonInputRuntimeSchema(entry.value, context) ?? JsonValueSchema])
@@ -334,12 +461,12 @@ const buildStructSchema = (
   return Schema.Struct(fields as Record<string, RuntimeSchema>)
 }
 
-const buildTupleSchema = (values: readonly Expression.Any[], context?: SchemaContext): RuntimeSchema =>
+const buildTupleSchema = (values: readonly Expression.Any[], context?: ProjectionScope): RuntimeSchema =>
   Schema.Tuple(values.map((value) => jsonInputRuntimeSchema(value, context) ?? JsonValueSchema))
 
 const deriveCaseSchema = (
   ast: ExpressionAst.CaseNode,
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema | undefined => {
   if (context === undefined) {
     return unionSchemas([
@@ -348,48 +475,27 @@ const deriveCaseSchema = (
     ])
   }
 
-  const schemas: RuntimeSchema[] = []
-  let elseAssumptions = context.assumptions
-
-  for (const branch of ast.branches) {
-    const whenFormula = formulaOfExpressionRuntime(branch.when)
-    if (contradictsFormula(elseAssumptions, whenFormula)) {
-      continue
-    }
-
-    const branchContext = { assumptions: assumeFormulaTrue(elseAssumptions, whenFormula) }
-    const branchSchema = expressionRuntimeSchema(branch.then, branchContext)
-    if (branchSchema !== undefined) {
-      schemas.push(branchSchema)
-    }
-
-    if (impliesFormula(elseAssumptions, whenFormula)) {
-      return unionSchemas(schemas)
-    }
-
-    elseAssumptions = assumeFormulaFalse(elseAssumptions, whenFormula)
-  }
-
-  const elseSchema = expressionRuntimeSchema(ast.else, { assumptions: elseAssumptions })
-  return unionSchemas(elseSchema === undefined ? schemas : [...schemas, elseSchema])
+  return unionSchemas(context.branches(ast).map(({ expression, context }) =>
+    expressionRuntimeSchema(expression, context)
+  ))
 }
 
 const deriveRuntimeSchema = (
   expression: Expression.Any,
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema | undefined => {
   const state = expression[Expression.TypeId]
-  if (state.runtimeSchema !== undefined) {
-    return state.runtimeSchema
-  }
   const ast = (expression as Expression.Any & {
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
   })[ExpressionAst.TypeId]
+  if (context && ast.kind === "scalarSubquery") return context.scalar(ast.plan).codec
+  if (state.runtimeSchema !== undefined) return state.runtimeSchema
   switch (ast.kind) {
     case "column":
     case "excluded":
       return state.runtimeSchema
     case "literal":
+      if (isJsonDbType(state.dbType)) return makeSchemaFromAst(literalJsonAst(ast.value))
       if (ast.value === null) {
         return Schema.Null
       }
@@ -454,7 +560,7 @@ const deriveRuntimeSchema = (
     case "scalarSubquery":
       {
         const selection = firstSelectedExpression(ast.plan)
-        return selection === undefined ? undefined : expressionRuntimeSchema(selection, context)
+        return selection === undefined ? undefined : expressionRuntimeSchema(selection)
       }
     case "window":
       return ast.function === "over" && ast.value !== undefined
@@ -473,25 +579,36 @@ const deriveRuntimeSchema = (
       const subAst = schemaAstAtExactJsonPath(baseSchema, segments)
       return subAst === undefined ? JsonValueSchema : makeSchemaFromAst(subAst)
     }
-    case "jsonSet": {
-      const rootSchema = expressionRuntimeSchema(ast.base!, context)
-      const baseSchema = rootSchema === undefined ? undefined : Schema.toEncoded(rootSchema)
-      const nextSchema = jsonInputRuntimeSchema(ast.newValue!, context)
-      if (baseSchema === undefined || nextSchema === undefined || ast.segments === undefined ||
-        !exactJsonSegments(ast.segments)) return JsonValueSchema
-      const updated = makeSchemaFromAst(setJsonPathAst(baseSchema.ast, ast.segments, nextSchema.ast))
-      return ast.createMissing === false ? unionSchemas([updated, baseSchema]) : updated
-    }
     case "jsonDelete":
     case "jsonDeletePath":
     case "jsonRemove":
     case "jsonInsert":
-      return JsonValueSchema
-    case "jsonStripNulls":
-      return JsonValueSchema
+    case "jsonSet": {
+      const rootSchema = expressionRuntimeSchema(ast.base!, context)
+      const baseSchema = rootSchema === undefined ? undefined : Schema.toEncoded(rootSchema)
+      if (baseSchema === undefined || ast.segments === undefined ||
+        !exactJsonSegments(ast.segments)) return JsonValueSchema
+      const edit: JsonEdit = ast.kind === "jsonSet"
+        ? { kind: "set", value: (jsonInputRuntimeSchema(ast.newValue!, context) ?? JsonValueSchema).ast }
+        : ast.kind === "jsonInsert"
+          ? { kind: "insert", value: (jsonInputRuntimeSchema(ast.insert!, context) ?? JsonValueSchema).ast,
+              after: ast.insertAfter === true }
+          : { kind: "delete" }
+      const updated = makeSchemaFromAst(editJsonPathAst(baseSchema.ast, ast.segments, edit))
+      return ast.kind === "jsonSet" && ast.createMissing === false ? unionSchemas([updated, baseSchema]) : updated
+    }
+    case "jsonStripNulls": {
+      const schema = expressionRuntimeSchema(ast.value!, context)
+      return schema ? makeSchemaFromAst(stripJsonNulls(Schema.toEncoded(schema).ast)) : JsonValueSchema
+    }
     case "jsonConcat":
-    case "jsonMerge":
-      return JsonValueSchema
+    case "jsonMerge": {
+      const left = expressionRuntimeSchema(ast.left!, context)
+      const right = expressionRuntimeSchema(ast.right!, context)
+      return left && right
+        ? makeSchemaFromAst(mergeJsonAst(state.dialect, Schema.toEncoded(left).ast, Schema.toEncoded(right).ast))
+        : JsonValueSchema
+    }
     case "jsonBuildObject":
       return buildStructSchema(ast.entries ?? [], context)
     case "jsonBuildArray":
@@ -506,7 +623,7 @@ const deriveRuntimeSchema = (
 
 export const expressionRuntimeSchema = (
   expression: Expression.Any,
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema | undefined => {
   if (context !== undefined) {
     return deriveRuntimeSchema(expression, context) ?? runtimeSchemaForDbType(expression[Expression.TypeId].dbType)

@@ -4,11 +4,11 @@ import * as Expression from "../scalar.js"
 import * as RowSet from "../row-set.js"
 import * as ExpressionAst from "../expression-ast.js"
 import * as QueryAst from "./ast.js"
-import type { QueryCapability } from "./requirements.js"
 import type { PredicateContext } from "../predicate/context.js"
 import type { PredicateFormula } from "../predicate/formula.js"
 import { trueFormula } from "../predicate/runtime.js"
 import type {
+  PlanRequirement,
   TupleDependencies,
   GroupingKeyOfAst,
   TrueAssumptions,
@@ -38,7 +38,7 @@ export const makePlan = <
   ScopedNames extends string = Extract<keyof Available, string>,
   Outstanding extends string = Extract<Required, string>,
   Assumptions extends PredicateFormula = TrueAssumptions,
-  Capabilities extends QueryCapability = "read",
+  Capabilities extends PlanRequirement = "read",
   Statement extends QueryAst.QueryStatement = "select",
   Target = any,
   InsertState extends InsertSourceState = InsertSourceState,
@@ -266,27 +266,27 @@ export const mergeManyDependencies = <Values extends readonly Expression.Any[]>(
     {}
   ) as Record<TupleDependencies<Values>, true>
 
-/**
- * Collects the required table names referenced by a runtime selection object.
- *
- * This mirrors the `ExtractRequired<...>` type-level computation so runtime plan
- * metadata stays aligned with the static model.
- */
-export const extractRequiredRuntime = (selection: SelectionShape): readonly string[] => {
+// A portable clause never masks an engine-specific expression or source.
+// Analysis still visits every node to detect conflicting engines.
+export const concreteDialect = (...dialects: readonly (string | undefined)[]): string =>
+  dialects.find(dialect => dialect !== undefined && dialect !== "standard") ?? "standard"
+
+/** Collect the inputs and engine of a projection in one walk. */
+export const selectionMetadata = (selection: SelectionShape, dialect = "standard") => {
   const required = new Set<string>()
-  const visit = (value: SelectionShape): void => {
+  const visit = (value: SelectionShape): SelectionShape => {
     if (Expression.TypeId in value) {
+      if (dialect === "standard") dialect = value[Expression.TypeId].dialect
       for (const tableName of Object.keys(value[Expression.TypeId].dependencies)) {
         required.add(tableName)
       }
-      return
+      return value
     }
-    for (const nested of Object.values(value)) {
-      visit(nested)
-    }
+    // Keep the plan's structure stable even if a caller reuses and edits their
+    // selection object. Expressions and their codecs retain their identity.
+    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, child]) => [key, visit(child)])))
   }
-  visit(selection)
-  return [...required]
+  return { selection: visit(selection), required: [...required], dialect }
 }
 
 /** Extracts the single top-level expression from a scalar subquery selection. */

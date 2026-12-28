@@ -1,8 +1,8 @@
 import type * as Expression from "../scalar.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import type { PredicateKeyOfExpression, ValueKey } from "./key.js"
-import type { AllFormula, AnyFormula, AtomFormula, FalseFormula, NotFormula, PredicateFormula, TrueFormula } from "./formula.js"
-import type { EqColumnAtom, EqLiteralAtom, LiteralSetAtom, NeqLiteralAtom, NonNullAtom, NullAtom, UnknownAtom } from "./atom.js"
+import type { AllFormula, AnyFormula, AtomFormula, FalseFormula, Not, PredicateFormula, TrueFormula } from "./formula.js"
+import type { EqColumnAtom, EqLiteralAtom, LiteralSetAtom, NonNullAtom, NullAtom, StrictComparisonAtom, UnknownAtom } from "./atom.js"
 
 type AstOf<Value extends Expression.Any> = Value extends {
   readonly [ExpressionAst.TypeId]: infer Ast extends ExpressionAst.Any
@@ -12,148 +12,75 @@ type LiteralValueOfExpression<Value extends Expression.Any> = AstOf<Value> exten
   ? Literal
   : never
 
+type IsUnion<Value, Candidate = Value> =
+  [Value] extends [never]
+    ? false
+    : Value extends unknown
+      ? [Candidate] extends [Value] ? false : true
+      : false
+
+// A runtime choice between two columns proves nothing about either one individually.
+type KnownKey<Value extends Expression.Any, Key extends string = PredicateKeyOfExpression<Value>> =
+  IsUnion<Key> extends true ? never : Key
+
 type True = TrueFormula
 type False = FalseFormula
 
 type UnknownTag<Tag extends string> = AtomFormula<UnknownAtom<Tag>>
-type AtomOf<Atom extends import("./atom.js").PredicateAtom> = AtomFormula<Atom>
-type FactOf<Atom extends import("./atom.js").PredicateAtom> = AtomFormula<Atom>
 
-type NonNullFactsOfExpression<Value extends Expression.Any> =
-  [PredicateKeyOfExpression<Value>] extends [never]
-    ? never
-    : FactOf<NonNullAtom<PredicateKeyOfExpression<Value>>>
+// Knowing both operands are present is necessary, but not sufficient, for
+// a comparison to hold. Negation preserves that requirement.
+type StrictComparison<
+  Left extends Expression.Any,
+  Right extends Expression.Any,
+  Keys extends string = KnownKey<Left> | KnownKey<Right>
+> = [Keys] extends [never] ? UnknownTag<"comparison"> : AtomFormula<StrictComparisonAtom<Keys>>
 
-type CombineFacts<
-  Left extends PredicateFormula,
-  Right extends PredicateFormula
-> = [Left] extends [never]
-  ? Right
-  : [Right] extends [never]
-    ? Left
-    : import("./formula.js").NormalizeBooleanConstants<AllFormula<[Left, Right]>>
+// A union or a pattern such as `order-${number}` is a set of possible inputs.
+// Only singleton keys require a property in the mapped record.
+type IsKnownLiteral<Value> =
+  [Value] extends [never] ? false :
+  IsUnion<Value> extends true ? false :
+  Value extends string | number ? {} extends Record<Value, unknown> ? false : true :
+  Value extends boolean | null ? true : false
 
-type FactsOfExpressions<Values extends readonly Expression.Any[]> =
-  Values extends readonly [
-    infer Head extends Expression.Any,
-    ...infer Tail extends readonly Expression.Any[]
-  ]
-    ? CombineFacts<FormulaOfExpression<Head>, FactsOfExpressions<Tail>>
-    : never
+type LiteralEquality<Left, Right, NullSafe extends boolean> =
+  false extends IsKnownLiteral<Left> | IsKnownLiteral<Right> ? UnknownTag<"eq:unknown"> :
+  [NullSafe, null] extends [false, Left | Right] ? UnknownTag<"eq:null"> :
+  [Left] extends [Right] ? True : False
+
+type OrdinaryEquality<Key extends string, Value> =
+  IsKnownLiteral<Value> extends false ? AtomFormula<StrictComparisonAtom<Key>> :
+  Value extends null ? UnknownTag<"eq:null"> : AtomFormula<EqLiteralAtom<Key, ValueKey<Value>>>
+
+// IS DISTINCT FROM also accepts SQL NULL. Keep this branch visible when
+// negating a null-safe comparison against a non-null value.
+type KeyEquality<Key extends string, Value, NullSafe extends boolean> =
+  NullSafe extends false ? OrdinaryEquality<Key, Value> :
+  [Value] extends [never] ? UnknownTag<"distinct:unknown"> :
+  [Value] extends [null] ? AtomFormula<NullAtom<Key>> :
+  null extends Value ? UnknownTag<"distinct:unknown"> :
+  AllFormula<[AtomFormula<NonNullAtom<Key>>, OrdinaryEquality<Key, Value>]>
 
 type FormulaOfEq<
   Left extends Expression.Any,
-  Right extends Expression.Any
-> =
-  [PredicateKeyOfExpression<Left>] extends [never]
-    ? [PredicateKeyOfExpression<Right>] extends [never]
-      ? LiteralValueOfExpression<Left> extends infer LeftLiteral
-        ? LiteralValueOfExpression<Right> extends infer RightLiteral
-          ? [LeftLiteral] extends [never]
-            ? UnknownTag<"eq:unsupported">
-            : [RightLiteral] extends [never]
-              ? UnknownTag<"eq:unsupported">
-              : LeftLiteral extends null
-                ? False
-                : RightLiteral extends null
-                  ? False
-              : [LeftLiteral] extends [RightLiteral]
-                ? True
-                : False
-          : UnknownTag<"eq:unsupported">
-        : UnknownTag<"eq:unsupported">
-      : LiteralValueOfExpression<Left> extends infer LeftLiteral
-        ? [LeftLiteral] extends [never]
-          ? UnknownTag<"eq:unsupported">
-          : LeftLiteral extends null
-            ? False
-            : AtomOf<EqLiteralAtom<PredicateKeyOfExpression<Right>, ValueKey<LeftLiteral>>>
-        : UnknownTag<"eq:unsupported">
-    : [PredicateKeyOfExpression<Right>] extends [never]
-      ? LiteralValueOfExpression<Right> extends infer RightLiteral
-        ? [RightLiteral] extends [never]
-          ? UnknownTag<"eq:unsupported">
-          : RightLiteral extends null
-            ? False
-            : AtomOf<EqLiteralAtom<PredicateKeyOfExpression<Left>, ValueKey<RightLiteral>>>
-        : UnknownTag<"eq:unsupported">
-      : AtomOf<import("./atom.js").EqColumnAtom<PredicateKeyOfExpression<Left>, PredicateKeyOfExpression<Right>>>
-
-type FormulaOfNeq<
-  Left extends Expression.Any,
-  Right extends Expression.Any
-> =
-  [PredicateKeyOfExpression<Left>] extends [never]
-    ? [PredicateKeyOfExpression<Right>] extends [never]
-      ? LiteralValueOfExpression<Left> extends infer LeftLiteral
-        ? LiteralValueOfExpression<Right> extends infer RightLiteral
-          ? [LeftLiteral] extends [never]
-            ? UnknownTag<"neq:unsupported">
-            : [RightLiteral] extends [never]
-              ? UnknownTag<"neq:unsupported">
-              : LeftLiteral extends null
-                ? False
-                : RightLiteral extends null
-                  ? False
-                  : [LeftLiteral] extends [RightLiteral]
-                    ? False
-                    : True
-          : UnknownTag<"neq:unsupported">
-        : UnknownTag<"neq:unsupported">
-      : LiteralValueOfExpression<Left> extends infer LeftLiteral
-        ? [LeftLiteral] extends [never]
-          ? UnknownTag<"neq:unsupported">
-          : LeftLiteral extends null
-            ? False
-            : AtomOf<NeqLiteralAtom<PredicateKeyOfExpression<Right>, ValueKey<LeftLiteral>>>
-        : UnknownTag<"neq:unsupported">
-    : [PredicateKeyOfExpression<Right>] extends [never]
-      ? LiteralValueOfExpression<Right> extends infer RightLiteral
-        ? [RightLiteral] extends [never]
-          ? UnknownTag<"neq:unsupported">
-          : RightLiteral extends null
-            ? False
-            : AtomOf<NeqLiteralAtom<PredicateKeyOfExpression<Left>, ValueKey<RightLiteral>>>
-        : UnknownTag<"neq:unsupported">
-      : CombineFacts<NonNullFactsOfExpression<Left>, NonNullFactsOfExpression<Right>>
-
-type FormulaOfIsNotDistinctFrom<
-  Left extends Expression.Any,
-  Right extends Expression.Any
-> =
-  LiteralValueOfExpression<Left> extends infer LeftLiteral
-    ? LiteralValueOfExpression<Right> extends infer RightLiteral
-      ? [LeftLiteral] extends [never]
-        ? [RightLiteral] extends [never]
-          ? UnknownTag<"isNotDistinctFrom:unsupported">
-          : RightLiteral extends null
-            ? [PredicateKeyOfExpression<Left>] extends [never]
-              ? UnknownTag<"isNotDistinctFrom:unsupported">
-              : AtomOf<NullAtom<PredicateKeyOfExpression<Left>>>
-            : UnknownTag<"isNotDistinctFrom:unsupported">
-        : LeftLiteral extends null
-          ? [PredicateKeyOfExpression<Right>] extends [never]
-            ? UnknownTag<"isNotDistinctFrom:unsupported">
-            : AtomOf<NullAtom<PredicateKeyOfExpression<Right>>>
-          : RightLiteral extends null
-            ? [PredicateKeyOfExpression<Left>] extends [never]
-              ? UnknownTag<"isNotDistinctFrom:unsupported">
-              : AtomOf<NullAtom<PredicateKeyOfExpression<Left>>>
-            : [PredicateKeyOfExpression<Left>] extends [never]
-              ? [PredicateKeyOfExpression<Right>] extends [never]
-                ? CombineFacts<NonNullFactsOfExpression<Left>, NonNullFactsOfExpression<Right>>
-                : AtomOf<EqLiteralAtom<PredicateKeyOfExpression<Right>, ValueKey<LeftLiteral>>>
-              : AtomOf<EqLiteralAtom<PredicateKeyOfExpression<Left>, ValueKey<RightLiteral>>>
-      : UnknownTag<"isNotDistinctFrom:unsupported">
-    : UnknownTag<"isNotDistinctFrom:unsupported">
+  Right extends Expression.Any,
+  NullSafe extends boolean = false,
+  LeftKey extends string = KnownKey<Left>,
+  RightKey extends string = KnownKey<Right>
+> = [LeftKey] extends [never]
+  ? [RightKey] extends [never]
+    ? LiteralEquality<LiteralValueOfExpression<Left>, LiteralValueOfExpression<Right>, NullSafe>
+    : KeyEquality<RightKey, LiteralValueOfExpression<Left>, NullSafe>
+  : [RightKey] extends [never]
+    ? KeyEquality<LeftKey, LiteralValueOfExpression<Right>, NullSafe>
+    : NullSafe extends true
+      ? UnknownTag<"distinct:columns">
+      : AtomFormula<EqColumnAtom<LeftKey, RightKey>>
 
 type OrFormulas<
   Items extends readonly PredicateFormula[]
 > = import("./formula.js").NormalizeBooleanConstants<AnyFormula<Items>>
-
-type AndFormulas<
-  Items extends readonly PredicateFormula[]
-> = import("./formula.js").NormalizeBooleanConstants<AllFormula<Items>>
 
 type FormulaTupleOf<
   Values extends readonly Expression.Any[]
@@ -185,13 +112,6 @@ type LiteralSetDetails<Formula extends PredicateFormula> =
       ? readonly [Key, Values]
       : never
 
-type IsUnion<Value, Candidate = Value> =
-  [Value] extends [never]
-    ? false
-    : Value extends unknown
-      ? [Candidate] extends [Value] ? false : true
-      : false
-
 type CompactOrLiteralSet<
   Items extends readonly PredicateFormula[],
   Key extends string = never,
@@ -203,20 +123,17 @@ type CompactOrLiteralSet<
     infer Head extends PredicateFormula,
     ...infer Tail extends readonly PredicateFormula[]
   ]
-    ? LiteralSetDetails<Head> extends readonly [infer HeadKey extends string, infer HeadValues extends string]
-      ? IsUnion<HeadKey> extends true
-        ? never
-        : [Key] extends [never]
-          ? CompactOrLiteralSet<Tail, HeadKey, HeadValues, readonly [...Seen, unknown]>
-          : [HeadKey] extends [Key]
-            ? [Key] extends [HeadKey]
-              ? CompactOrLiteralSet<Tail, Key, Values | HeadValues, readonly [...Seen, unknown]>
-              : never
+    ? [LiteralSetDetails<Head>] extends [never] ? never
+      : LiteralSetDetails<Head> extends readonly [infer HeadKey extends string, infer HeadValues extends string]
+        ? IsUnion<HeadKey> extends true ? never
+          : [Key] extends [never] ? CompactOrLiteralSet<Tail, HeadKey, HeadValues, readonly [...Seen, unknown]>
+          : [HeadKey, Key] extends [Key, HeadKey]
+            ? CompactOrLiteralSet<Tail, Key, Values | HeadValues, readonly [...Seen, unknown]>
             : never
-      : never
+        : never
     : [Key] extends [never]
       ? never
-      : AtomOf<LiteralSetAtom<Key, Values>>
+      : AtomFormula<LiteralSetAtom<Key, Values>>
 
 type FormulaOfInValues<
   Left extends Expression.Any,
@@ -240,74 +157,53 @@ type LiteralSetValuesOf<
   ...infer Tail extends readonly Expression.Any[]
 ]
   ? LiteralValueOfExpression<Head> extends infer Literal
-    ? [Literal] extends [never]
-      ? never
-      : Literal extends null
-        ? never
-        : LiteralSetValuesOf<Tail, Current | ValueKey<Literal>, readonly [...Seen, unknown]>
+    ? IsKnownLiteral<Literal> extends true
+      ? [Literal] extends [null] ? never : LiteralSetValuesOf<Tail, Current | ValueKey<Literal>, readonly [...Seen, unknown]>
+      : never
     : never
   : Current
 
 type FormulaOfIn<
   Left extends Expression.Any,
   Values extends readonly Expression.Any[]
-> = [PredicateKeyOfExpression<Left>] extends [never]
+> = [KnownKey<Left>] extends [never]
   ? OrFormulas<FormulaOfInValues<Left, Values>>
   : LiteralSetValuesOf<Values> extends infer ValueSet extends string
     ? [ValueSet] extends [never]
       ? OrFormulas<FormulaOfInValues<Left, Values>>
       : string extends ValueSet
-        ? CombineFacts<NonNullFactsOfExpression<Left>, UnknownTag<"in:literal-set-too-large">>
-        : AtomOf<LiteralSetAtom<PredicateKeyOfExpression<Left>, ValueSet>>
+        ? AtomFormula<StrictComparisonAtom<KnownKey<Left>>>
+        : AtomFormula<LiteralSetAtom<KnownKey<Left>, ValueSet>>
     : OrFormulas<FormulaOfInValues<Left, Values>>
-
-type FormulaOfNotInValues<
-  Left extends Expression.Any,
-  Values extends readonly Expression.Any[],
-  Current extends readonly PredicateFormula[] = []
-> = Values extends readonly [
-  infer Head extends Expression.Any,
-  ...infer Tail extends readonly Expression.Any[]
-]
-  ? FormulaOfNotInValues<Left, Tail, [...Current, FormulaOfNeq<Left, Head>]>
-  : Current
 
 type FormulaOfVariadic<
   Kind extends ExpressionAst.VariadicKind,
   Values extends readonly Expression.Any[]
-> = Kind extends "and"
-  ? AllFormulaOfValues<Values>
-  : Kind extends "or"
-    ? AnyFormulaOfValues<Values>
-    : Kind extends "in"
-      ? Values extends readonly [infer Left extends Expression.Any, ...infer Tail extends readonly Expression.Any[]]
-        ? FormulaOfIn<Left, Tail>
-        : False
-  : Kind extends "notIn"
+> = Kind extends "and" ? AllFormulaOfValues<Values>
+  : Kind extends "or" ? AnyFormulaOfValues<Values>
+  : Kind extends "in" | "notIn"
     ? Values extends readonly [infer Left extends Expression.Any, ...infer Tail extends readonly Expression.Any[]]
-      ? CombineFacts<NonNullFactsOfExpression<Left>, AndFormulas<FormulaOfNotInValues<Left, Tail>>>
-      : True
-        : Kind extends "between"
-          ? FactsOfExpressions<Values> extends infer Facts extends PredicateFormula
-            ? [Facts] extends [never]
-              ? UnknownTag<"variadic:between">
-              : CombineFacts<Facts, UnknownTag<"variadic:between">>
-            : UnknownTag<"variadic:between">
-        : UnknownTag<`variadic:${Kind}`>
+      ? Kind extends "in" ? FormulaOfIn<Left, Tail> : Not<OrFormulas<FormulaOfInValues<Left, Tail>>>
+      : Kind extends "in" ? False : True
+  : Kind extends "between"
+    ? Values extends readonly [infer Value extends Expression.Any, infer Lower extends Expression.Any, infer Upper extends Expression.Any]
+      ? AllFormula<[StrictComparison<Value, Lower>, StrictComparison<Value, Upper>]>
+      : UnknownTag<"variadic:between">
+  : UnknownTag<`variadic:${Kind}`>
 
 type FormulaOfUnary<
   Kind extends ExpressionAst.UnaryKind,
   Inner extends Expression.Any
 > = Kind extends "isNull"
-  ? [PredicateKeyOfExpression<Inner>] extends [never]
+  ? [KnownKey<Inner>] extends [never]
     ? UnknownTag<"isNull:unsupported">
-    : AtomOf<NullAtom<PredicateKeyOfExpression<Inner>>>
+    : AtomFormula<NullAtom<KnownKey<Inner>>>
   : Kind extends "isNotNull"
-    ? [PredicateKeyOfExpression<Inner>] extends [never]
+    ? [KnownKey<Inner>] extends [never]
       ? UnknownTag<"isNotNull:unsupported">
-      : AtomOf<NonNullAtom<PredicateKeyOfExpression<Inner>>>
+      : AtomFormula<NonNullAtom<KnownKey<Inner>>>
     : Kind extends "not"
-      ? import("./formula.js").Not<FormulaOfExpression<Inner>>
+      ? Not<FormulaOfExpression<Inner>>
       : UnknownTag<`unary:${Kind}`>
 
 type FormulaOfBinary<
@@ -317,14 +213,12 @@ type FormulaOfBinary<
 > = Kind extends "eq"
   ? FormulaOfEq<Left, Right>
   : Kind extends "neq"
-    ? FormulaOfNeq<Left, Right>
-    : Kind extends "lt" | "lte" | "gt" | "gte" | "like" | "ilike" | "contains" | "containedBy" | "overlaps"
-      ? CombineFacts<NonNullFactsOfExpression<Left>, NonNullFactsOfExpression<Right>>
-      : Kind extends "isNotDistinctFrom"
-        ? FormulaOfIsNotDistinctFrom<Left, Right>
-        : Kind extends "isDistinctFrom"
-          ? import("./formula.js").Not<FormulaOfIsNotDistinctFrom<Left, Right>>
-          : CombineFacts<NonNullFactsOfExpression<Left>, NonNullFactsOfExpression<Right>>
+    ? Not<FormulaOfEq<Left, Right>>
+    : Kind extends "isNotDistinctFrom"
+      ? FormulaOfEq<Left, Right, true>
+      : Kind extends "isDistinctFrom"
+        ? Not<FormulaOfEq<Left, Right, true>>
+        : StrictComparison<Left, Right>
 
 type FormulaOfAst<
   Ast extends ExpressionAst.Any

@@ -64,8 +64,8 @@ void queryError
 
 class EmailAlreadyTaken extends Error {
   constructor(readonly details: {
-    readonly constraint?: string
-    readonly table?: string
+    readonly constraint: string | undefined
+    readonly table: string | undefined
   }) {
     super("Email already taken")
   }

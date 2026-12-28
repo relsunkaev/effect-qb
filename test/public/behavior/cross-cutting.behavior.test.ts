@@ -87,10 +87,12 @@ describe("cross-cutting statement behavior", () => {
     expect(() => Mysql.Renderer.make().render(unsupportedTruncatePlan)).toThrow(
       "Unsupported mysql truncate options"
     )
-    expect(Mysql.Renderer.make().render(StdRoot.Query.transaction({
+    expect(() => Mysql.Renderer.make().render(StdRoot.Query.transaction({
       isolationLevel: "serializable",
       readOnly: true
-    })).sql).toBe("start transaction isolation level serializable, read only")
+    }) as never)).toThrow("Unsupported mysql transaction isolation")
+    expect(Mysql.Renderer.make().render(StdRoot.Query.transaction({ readOnly: true })).sql)
+      .toBe("start transaction read only")
     expect(Mysql.Renderer.make().render(StdRoot.Query.commit()).sql).toBe("commit")
     expect(Mysql.Renderer.make().render(StdRoot.Query.rollback()).sql).toBe("rollback")
     expect(Mysql.Renderer.make().render(StdRoot.Query.savepoint("before_merge")).sql).toBe("savepoint `before_merge`")

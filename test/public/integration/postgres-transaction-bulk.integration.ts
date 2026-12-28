@@ -6,9 +6,26 @@ import * as Schema from "effect/Schema"
 import * as SqlClient from "effect/sql/SqlClient"
 import { Column, Query, Table } from "#standard"
 import * as Pg from "#postgres"
+import { unsafeAny } from "../../helpers/unsafe.ts"
 import { runPostgres } from "./helpers.ts"
 
 const serializable = Pg.Executor.withTransaction({ isolationLevel: "serializable" })
+
+test("array-valued insert rows retain their boundaries, including an empty array", async () => {
+  const items = Table.make("list_items", {
+    id: Column.int(), tags: Column.text().pipe(Pg.Column.array())
+  })
+  // Plain JS callers can supply nested arrays even though they are not SQL literals.
+  const source = Query.unnest(unsafeAny({ id: [1, 2], tags: [["red", "blue"], []] }), "input")
+  await runPostgres(Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql.unsafe("create temporary table list_items (id int, tags text[]) on commit drop")
+    const insert = Query.insert(items).pipe(Query.from(unsafeAny(source)))
+    yield* Pg.Executor.make().execute(unsafeAny(insert))
+    const rows = yield* sql.unsafe("select id, cardinality(tags) as size, tags[2] as second from list_items order by id")
+    expect(rows).toEqual([{ id: 1, size: 2, second: "blue" }, { id: 2, size: 0, second: null }])
+  }).pipe(serializable))
+})
 
 test("postgres sets isolation on the ambient connection and rejects changes at a savepoint", async () => {
   const result = await runPostgres(Effect.gen(function*() {

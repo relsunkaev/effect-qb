@@ -6,31 +6,47 @@ interface BundleFixture {
   readonly name: string
   readonly entry: string
   readonly member: string
-  readonly call: string
+  readonly call?: string
   readonly args?: string
   readonly forbidden: readonly string[]
   readonly required?: readonly string[]
-  readonly maxBytes?: number
+  readonly maxBytes: number
 }
 
+const constructionOnly = ["/dialect-renderers/", "/errors/", "pgsql-ast-parser"]
 const fixtures: readonly BundleFixture[] = [
-  { name: "column", maxBytes: 25000, entry: "index", member: "Column", call: "text", forbidden: ["/dialect-renderers/", "/errors/", "pgsql-ast-parser"] },
-  { name: "sqlite renderer", maxBytes: 130000, entry: "sqlite", member: "Renderer", call: "make", forbidden: ["/errors/", "pgsql-ast-parser"] },
-  { name: "mysql renderer", maxBytes: 130000, entry: "mysql", member: "Renderer", call: "make", forbidden: ["/errors/", "pgsql-ast-parser"] },
-  { name: "postgres renderer", maxBytes: 130000, entry: "postgres", member: "Renderer", call: "make", forbidden: ["/errors/", "pgsql-ast-parser"] },
-  { name: "postgres executor", maxBytes: 250000, entry: "postgres", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser"] },
-  { name: "mysql executor", entry: "mysql", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser"], required: ["/mysql/errors/catalog.js"] },
-  { name: "postgres schema parsing", entry: "postgres", member: "SchemaExpression", call: "parseExpression", args: '"1 + 2"', forbidden: [], required: ["pgsql-ast-parser"] }
+  { name: "column", maxBytes: 25000, entry: ".", member: "Column", call: "text", forbidden: constructionOnly },
+  { name: "query", maxBytes: 115000, entry: ".", member: "Query", call: "select", args: "{}", forbidden: constructionOnly },
+  { name: "standalone select", maxBytes: 55000, entry: "./query", member: "select", args: "{}",
+    forbidden: [...constructionOnly, "/query/analysis.js", "/row-decoder.js", "/projection-model.js"] },
+  { name: "inspection", maxBytes: 20000, entry: "./inspection", member: "analyze", args: "globalThis.plan", forbidden: constructionOnly },
+  { name: "projection", maxBytes: 45000, entry: ".", member: "Projection", call: "compile", args: "globalThis.plan", forbidden: constructionOnly },
+  { name: "statement", maxBytes: 10000, entry: "./statement", member: "make", args: "globalThis.params, globalThis.build", forbidden: constructionOnly },
+  { name: "trigram", maxBytes: 35000, entry: "./postgres/trigram", member: "similarity", args: '"abc", "abd"', forbidden: constructionOnly },
+  { name: "sqlite renderer", maxBytes: 130000, entry: "./sqlite", member: "Renderer", call: "make", forbidden: ["/errors/", "pgsql-ast-parser"] },
+  { name: "mysql renderer", maxBytes: 130000, entry: "./mysql", member: "Renderer", call: "make", forbidden: ["/errors/", "pgsql-ast-parser"] },
+  { name: "postgres renderer", maxBytes: 130000, entry: "./postgres", member: "Renderer", call: "make", forbidden: ["/errors/", "pgsql-ast-parser"] },
+  { name: "postgres compiler", maxBytes: 130000, entry: "./postgres", member: "Compiler", call: "compile", args: "globalThis.plan", forbidden: ["/errors/", "pgsql-ast-parser"] },
+  { name: "postgres executor", maxBytes: 250000, entry: "./postgres", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser"] },
+  { name: "sqlite executor", maxBytes: 180000, entry: "./sqlite", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser", "/mysql/errors/", "/postgres/errors/"] },
+  { name: "mysql executor", maxBytes: 1200000, entry: "./mysql", member: "Executor", call: "make", forbidden: ["pgsql-ast-parser"], required: ["/mysql/errors/catalog.js"] },
+  { name: "postgres schema parsing", maxBytes: 400000, entry: "./postgres", member: "SchemaExpression", call: "parseExpression", args: '"1 + 2"', forbidden: [], required: ["pgsql-ast-parser"] }
 ]
 
 /** Inspect emitted contributions, not resolution: unused modules may be visited then removed. */
 export const verifyRuntimeBundles = async (packageDir: string) => {
+  const { exports } = await Bun.file(join(packageDir, "package.json")).json() as {
+    exports: Record<string, { import?: string }>
+  }
   const measurements: Array<{ name: string; bytes: number; gzipBytes: number }> = []
   for (const fixture of fixtures) {
-    const entry = join(packageDir, "dist", `${fixture.entry}.js`)
+    const target = exports[fixture.entry]?.import
+    if (!target) throw new Error(`Missing package export ${fixture.entry}`)
+    const entry = join(packageDir, target)
+    const callee = fixture.call ? `${fixture.member}.${fixture.call}` : fixture.member
     const result = await build({
       stdin: {
-        contents: `import { ${fixture.member} } from ${JSON.stringify(entry)}; console.log(${fixture.member}.${fixture.call}(${fixture.args ?? ""}));`,
+        contents: `import { ${fixture.member} } from ${JSON.stringify(entry)}; console.log(${callee}(${fixture.args ?? ""}));`,
         resolveDir: packageDir
       },
       bundle: true,
@@ -57,7 +73,7 @@ export const verifyRuntimeBundles = async (packageDir: string) => {
     if (output === undefined || output.contents.length === 0) throw new Error(`${fixture.name} produced no bundle`)
     // A prebundled input can hide its dependency names from the metafile.
     // Generous budgets catch that regression without pinning exact output bytes.
-    if (fixture.maxBytes !== undefined && output.contents.length > fixture.maxBytes) {
+    if (output.contents.length > fixture.maxBytes) {
       throw new Error(`${fixture.name} exceeds its runtime bundle budget: ${output.contents.length} > ${fixture.maxBytes}`)
     }
     measurements.push({ name: fixture.name, bytes: output.contents.length, gzipBytes: gzipSync(output.contents).length })
@@ -65,6 +81,37 @@ export const verifyRuntimeBundles = async (packageDir: string) => {
   return measurements
 }
 
+// effect-db publishes separate, already bundled Node entry points. Check the
+// actual files consumers load, allowing 30–50% over the measured build sizes.
+const databaseBudgets = {
+  ".": 14000,
+  "effectdb": 400000,
+  "./postgres/catalog": 65000,
+  "./postgres/migrate": 48000,
+  "./postgres/pull": 200000,
+  "./postgres/push": 220000
+}
+
+export const verifyDatabaseBundles = async (packageDir: string) => {
+  const { exports, bin } = await Bun.file(join(packageDir, "package.json")).json() as {
+    exports: Record<string, { import?: string }>
+    bin: { effectdb?: string }
+  }
+  const measurements: Array<{ name: string; bytes: number }> = []
+  for (const [name, maximum] of Object.entries(databaseBudgets)) {
+    const target = name === "effectdb" ? bin.effectdb : exports[name]?.import
+    if (!target) throw new Error(`Missing effect-db entry: ${name}`)
+    const file = Bun.file(join(packageDir, target))
+    if (!await file.exists() || !file.size) throw new Error(`Missing effect-db bundle: ${target}`)
+    if (file.size > maximum) {
+      throw new Error(`effect-db ${target} exceeds its runtime bundle budget: ${file.size} > ${maximum}`)
+    }
+    measurements.push({ name, bytes: file.size })
+  }
+  return measurements
+}
+
 if (import.meta.main) {
   console.log(await verifyRuntimeBundles(resolve("packages/querybuilder")))
+  console.log(await verifyDatabaseBundles(resolve("packages/database")))
 }

@@ -2,15 +2,18 @@ import { pipeArguments,type Pipeable } from "effect/Pipeable"
 import * as Schema from "effect/Schema"
 import * as ExpressionAst from "../expression-ast.js"
 import * as JsonPath from "../json/path.js"
+import { withJsonPathAccess } from "../json/path-access.js"
 import { normalizeDbValue } from "../runtime/normalize.js"
+import { isJsonDbType } from "../runtime/driver-value-mapping.js"
 import * as Expression from "../scalar.js"
 import type {
+  AstBackedExpression,
   DialectAsExpression,
   DialectAsNumericExpression,
   DialectAsStringExpression,
   QuantifiedComparisonOperator
 } from "./dsl-expression-types.js"
-import type { JsonDbOfExpression,JsonExpressionLike } from "./dsl-json-types.js"
+import type { JsonDbOfExpression, JsonExpressionLike, JsonConversion, JsonValueExpression, JsonValueInput } from "./dsl-json-types.js"
 import { makeDialectColumn,makeDialectLiteral,type DialectLiteralExpression,type QueryDialectProfile } from "./literal.js"
 import * as CoreQuery from "./plan.js"
 
@@ -97,8 +100,69 @@ export const isExpressionValue = (value: unknown): value is Expression.Any =>
 export const isJsonExpressionValue = (value: unknown): value is JsonExpressionLike<any> =>
   isExpressionValue(value) && (() => {
     const dbType = value[Expression.TypeId].dbType as { readonly variant?: string; readonly kind?: string }
-    return dbType.variant === "json" || dbType.kind === "json" || dbType.kind === "jsonb"
+    return dbType.variant === "json" || dbType.variant === "jsonb" || dbType.kind === "json" || dbType.kind === "jsonb"
   })()
+
+/** Constructors preserve JSON operands. Explicit conversions change the stored variant. */
+export function jsonInput<D extends string, Value extends JsonValueInput>(
+  value: Value, dbType: Expression.DbType.Json<D, "json">
+): JsonValueExpression<D, Value>
+export function jsonInput<
+  Value extends JsonValueInput,
+  Db extends Expression.DbType.Json<any, any>,
+  Kind extends "jsonToJson" | "jsonToJsonb"
+>(value: Value, dbType: Db, conversion: Kind): JsonConversion<Db["dialect"], Value, Db, Kind>
+export function jsonInput(
+  value: JsonValueInput,
+  dbType: Expression.DbType.Json<any, any>,
+  conversion?: "jsonToJson" | "jsonToJsonb"
+): Expression.Any {
+  if (isJsonExpressionValue(value) && (!conversion || jsonDbTypeOf(value).variant === dbType.variant)) {
+    return value
+  }
+  if (!isExpressionValue(value)) {
+    return withJsonPathAccess(CoreQuery.makeExpression({
+      runtime: value,
+      dbType,
+      nullability: value === null ? "always" : "never",
+      dialect: dbType.dialect,
+      kind: "scalar",
+      dependencies: {}
+    }, { kind: "literal", value }))
+  }
+  const { nullability, dialect, kind, dependencies } = value[Expression.TypeId]
+  return withJsonPathAccess(CoreQuery.makeExpression({
+    runtime: undefined, dbType, nullability, dialect, kind, dependencies
+  }, { kind: conversion ?? "jsonToJson", value }))
+}
+
+/** Like the JSON document itself, a key test can be SQL NULL. */
+export const jsonKeyPredicates = <Db extends Expression.DbType.Any>(dbType: Db) => {
+  const check = <
+    Base extends JsonExpressionLike<any>,
+    Kind extends ExpressionAst.JsonKeyPredicateKind,
+    const Keys extends readonly string[]
+  >(base: Base, kind: Kind, keys: Keys): AstBackedExpression<
+    boolean, Db, Expression.NullabilityOf<Base>, CoreQuery.DialectOf<Base>,
+    Expression.KindOf<Base>, Expression.DependenciesOf<Base>, ExpressionAst.JsonKeyPredicateNode<Kind, Base, Keys>
+  > => {
+    const state = base[Expression.TypeId]
+    return CoreQuery.makeExpression({
+      runtime: true, dbType, nullability: state.nullability, dialect: state.dialect,
+      kind: state.kind, dependencies: state.dependencies
+    }, { kind, base, keys })
+  }
+  return {
+    jsonHasKey: <Base extends JsonExpressionLike<any>, Key extends string>(base: Base, key: Key) =>
+      check(base, "jsonHasKey", [key]),
+    jsonKeyExists: <Base extends JsonExpressionLike<any>, Key extends string>(base: Base, key: Key) =>
+      check(base, "jsonKeyExists", [key]),
+    jsonHasAnyKeys: <Base extends JsonExpressionLike<any>, Keys extends readonly [string, ...string[]]>(base: Base, ...keys: Keys) =>
+      check(base, "jsonHasAnyKeys", keys),
+    jsonHasAllKeys: <Base extends JsonExpressionLike<any>, Keys extends readonly [string, ...string[]]>(base: Base, ...keys: Keys) =>
+      check(base, "jsonHasAllKeys", keys)
+  }
+}
 
 export const isJsonPathValue = (value: unknown): value is JsonPath.Path<any> =>
   value !== null && typeof value === "object" && JsonPath.TypeId in value
@@ -165,60 +229,32 @@ export const toMutationValueExpression = <Value>(
       ? normalized
       : (Schema.decodeUnknownSync as any)(columnState.runtimeSchema)(normalized)
   }
+  let candidate: unknown = value
   if (value !== null && typeof value === "object" && Expression.TypeId in value) {
     const expression = value as unknown as Expression.Any
     const ast = (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
-    if (ast.kind === "literal") {
-      const normalizedValue = normalizeMutationValue(ast.value)
-      return CoreQuery.makeExpression({
-        runtime: normalizedValue,
-        dbType: columnState.dbType,
-        runtimeSchema: columnState.runtimeSchema,
-        driverValueMapping: columnState.driverValueMapping,
-        nullability: normalizedValue === null ? "always" : "never",
-        dialect: columnState.dialect,
-        kind: "scalar",
-        dependencies: {}
-      }, {
-        kind: "literal",
-        value: normalizedValue
-      })
-    }
-    return retargetLiteralExpression(value as unknown as Expression.Any, column)
+    if (ast.kind !== "literal") return expression
+    candidate = ast.value
   }
-  const normalizedValue = normalizeMutationValue(value)
+  const normalizedValue = normalizeMutationValue(candidate)
+  // A non-nullable JSON codec can accept null as the document itself.
+  // For a nullable target, null always means SQL NULL, as in Statement.bind.
+  const sqlNull = normalizedValue === null &&
+    (columnState.nullability !== "never" || !isJsonDbType(columnState.dbType))
   return CoreQuery.makeExpression({
-    runtime: normalizedValue as Value,
+    runtime: normalizedValue,
     dbType: columnState.dbType,
     runtimeSchema: columnState.runtimeSchema,
     driverValueMapping: columnState.driverValueMapping,
-    nullability: normalizedValue === null ? "always" : "never",
+    nullability: sqlNull ? "always" : "never",
     dialect: columnState.dialect,
     kind: "scalar",
-
     dependencies: {}
   }, {
     kind: "literal",
     value: normalizedValue
   })
 }
-
-export const renderQuantifiedComparisonAst = (
-  left: Expression.Any,
-  plan: CoreQuery.Plan.Any,
-  operator: QuantifiedComparisonOperator,
-  quantifier: "any" | "all"
-): ExpressionAst.QuantifiedComparisonNode<
-  "comparisonAny" | "comparisonAll",
-  QuantifiedComparisonOperator,
-  Expression.Any,
-  CoreQuery.Plan.Any
-> => ({
-  kind: quantifier === "any" ? "comparisonAny" : "comparisonAll",
-  operator,
-  left,
-  plan
-})
 
 export const renderComparisonOperator = (operator: QuantifiedComparisonOperator): "=" | "<>" | "<" | "<=" | ">" | ">=" =>
   operator === "eq"
@@ -237,10 +273,10 @@ export const makeColumnReferenceSelection = <Alias extends string, Selection ext
   alias: Alias,
   selection: Selection
 ): CoreQuery.DerivedSelectionOf<Selection, Alias> => {
-  const columns: Record<string, unknown> = {}
+  const columns: Record<string, unknown> = Object.create(null)
   for (const [columnName, expression] of Object.entries(selection)) {
     const state = expression[Expression.TypeId]
-    columns[columnName] = CoreQuery.makeExpression({
+    columns[columnName] = withJsonPathAccess(CoreQuery.makeExpression({
       runtime: undefined as never,
       dbType: state.dbType,
       runtimeSchema: state.runtimeSchema,
@@ -255,22 +291,29 @@ export const makeColumnReferenceSelection = <Alias extends string, Selection ext
       kind: "column",
       tableName: alias,
       columnName
-    } as ExpressionAst.ColumnNode<Alias, string>)
+    } as ExpressionAst.ColumnNode<Alias, string>))
   }
   return columns as CoreQuery.DerivedSelectionOf<Selection, Alias>
+}
+
+/** Keep metadata distinct from the complete column map, including names such as `rows` and `name`. */
+export const makeAliasedValuesSource = (input: CoreQuery.AnyValuesInput, alias: string) => {
+  const columns = makeColumnReferenceSelection(alias, input.selection)
+  return {
+    ...columns,
+    kind: "values" as const,
+    name: alias,
+    baseName: alias,
+    dialect: input.dialect,
+    rows: input.rows,
+    columns
+  }
 }
 
 export const getMutationColumn = (
   columns: Record<string, unknown>,
   columnName: string
 ): Expression.Any => columns[columnName] as Expression.Any
-
-export const normalizeInsertSelectColumns = (
-  selection: Record<string, Expression.Any>
-): readonly [string, ...string[]] => {
-  const columns = Object.keys(selection)
-  return columns as [string, ...string[]]
-}
 
 export const defaultIndexName = (
   tableName: string,

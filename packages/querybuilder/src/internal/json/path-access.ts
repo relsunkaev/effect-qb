@@ -1,3 +1,5 @@
+import { accessSegments, isExpression, normalizeSegment } from "./path-operation.js"
+import type { AstBackedExpression } from "../query/dsl-expression-types.js"
 import type { StoredOf, WithoutStoredJson } from "./storage.js"
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
@@ -42,7 +44,7 @@ type JsonAccessParts<
   Depth["length"] extends 8 ? readonly [Value, Acc] :
     [JsonAccessAst<Value>] extends [never]
       ? readonly [Value, Acc]
-      : JsonAccessAst<Value> extends ExpressionAst.JsonAccessNode<any, infer Base extends Expression.Any, infer Segments>
+      : JsonAccessAst<Value> extends ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, infer Base extends Expression.Any, infer Segments>
       ? JsonAccessParts<Base, readonly [...SegmentTuple<Segments>, ...Acc], readonly [...Depth, unknown]>
       : readonly [Value, Acc]
 
@@ -71,20 +73,19 @@ type JsonAccessExpression<
   Base extends AnyJsonExpression,
   Segments extends readonly JsonPath.CanonicalSegment[]
 > = WithJsonPathAccess<
-  Expression.Scalar<
+  AstBackedExpression<
     JsonPathOutput<StoredOf<JsonAccessBase<Base>>, Segments, "json.get">,
     WithoutStoredJson<Expression.DbTypeOf<JsonAccessBase<Base>>>,
     JsonNullabilityOf<JsonPathOutput<StoredOf<JsonAccessBase<Base>>, Segments, "json.get">>,
     Expression.DbTypeOf<JsonAccessBase<Base>>["dialect"],
     Expression.KindOf<JsonAccessBase<Base>>,
-    Expression.DependenciesOf<JsonAccessBase<Base>>
-  > & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.JsonAccessNode<
+    Expression.DependenciesOf<JsonAccessBase<Base>>,
+    ExpressionAst.JsonAccessNode<
       JsonPath.IsExactPath<JsonPath.Path<Segments>> extends true ? "jsonPath" : "jsonTraverse",
       JsonAccessBase<Base>,
       Segments
     >
-  }
+  >
 >
 
 type JsonKeyAccess<
@@ -178,17 +179,6 @@ export type WithJsonPathAccess<Value> = Value extends AnyJsonExpression
   ? Value & JsonPathAccessors<Value>
   : Value
 
-const accessKinds = new Set<string>([
-  "jsonGet",
-  "jsonPath",
-  "jsonAccess",
-  "jsonTraverse",
-  "jsonGetText",
-  "jsonPathText",
-  "jsonAccessText",
-  "jsonTraverseText"
-])
-
 const reservedKeys = new Set<string>([
   "pipe",
   "then",
@@ -205,12 +195,6 @@ const reservedKeys = new Set<string>([
   "name"
 ])
 
-const isObjectLike = (value: unknown): value is object =>
-  (typeof value === "object" || typeof value === "function") && value !== null
-
-const isExpression = (value: unknown): value is Expression.Any =>
-  isObjectLike(value) && Expression.TypeId in value
-
 const isJsonExpression = (value: unknown): value is AnyJsonExpression => {
   if (!isExpression(value)) {
     return false
@@ -221,40 +205,6 @@ const isJsonExpression = (value: unknown): value is AnyJsonExpression => {
 
 const isWrapped = (value: object): boolean =>
   (value as { readonly [WrappedTypeId]?: true })[WrappedTypeId] === true
-
-const normalizeSegment = (segment: JsonPath.CanonicalSegment): JsonPath.CanonicalSegment => {
-  switch (segment.kind) {
-    case "key":
-      return JsonPath.key(segment.key)
-    case "index":
-      return JsonPath.index(segment.index)
-    case "wildcard":
-      return JsonPath.wildcard()
-    case "slice":
-      return JsonPath.slice(segment.start, segment.end)
-    case "descend":
-      return JsonPath.descend()
-  }
-}
-
-const accessPathOf = (value: Expression.Any): {
-  readonly base: Expression.Any
-  readonly segments: readonly JsonPath.CanonicalSegment[]
-} => {
-  const segments: JsonPath.CanonicalSegment[] = []
-  let base: Expression.Any = value
-  while (isExpression(base)) {
-    const ast = (base as Expression.Any & {
-      readonly [ExpressionAst.TypeId]?: ExpressionAst.Any
-    })[ExpressionAst.TypeId] as { readonly kind?: unknown; readonly base?: unknown; readonly segments?: unknown } | undefined
-    if (ast === undefined || typeof ast.kind !== "string" || !accessKinds.has(ast.kind) || !isExpression(ast.base) || !Array.isArray(ast.segments)) {
-      break
-    }
-    segments.unshift(...ast.segments.map(normalizeSegment))
-    base = ast.base
-  }
-  return { base, segments }
-}
 
 const isIntegerProperty = (property: string): boolean =>
   /^(?:-?(?:0|[1-9][0-9]*))$/.test(property)
@@ -301,7 +251,7 @@ const makePathExpression = (
   value: AnyJsonExpression,
   segment: JsonPath.CanonicalSegment
 ): AnyJsonExpression => {
-  const access = accessPathOf(value)
+  const access = accessSegments(value)
   const segments = [...access.segments, normalizeSegment(segment)]
   const base = access.base as AnyJsonExpression
   const baseState = base[Expression.TypeId]
@@ -311,13 +261,14 @@ const makePathExpression = (
       runtime: undefined,
       runtimeSchema: undefined,
       driverValueMapping: undefined,
-      nullability: undefined as unknown as Expression.Nullability
+      // SQL path access may find no value even on a non-null document.
+      nullability: baseState.nullability === "always" ? "always" : "maybe"
     },
     {
       kind: jsonAccessKind(segments),
       base,
       segments
-    } satisfies ExpressionAst.JsonAccessNode<any, any, any>
+    } satisfies ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, any, any>
   ) as AnyJsonExpression)
 }
 
@@ -340,7 +291,7 @@ const pathProxyHandler: ProxyHandler<AnyJsonExpression> = {
 }
 
 export const withJsonPathAccess = <Value>(value: Value): WithJsonPathAccess<Value> => {
-  if (!isObjectLike(value) || !isJsonExpression(value) || isWrapped(value)) {
+  if (!isJsonExpression(value) || isWrapped(value)) {
     return value as WithJsonPathAccess<Value>
   }
   const proxy = new Proxy(value, pathProxyHandler) as unknown as WithJsonPathAccess<Value> & {

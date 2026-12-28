@@ -2,10 +2,7 @@ import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
 import type { PredicateAtom } from "./atom.js"
 import type {
-  EqColumnAtom,
-  EqLiteralAtom,
   LiteralSetAtom,
-  NeqLiteralAtom,
   NonNullAtom,
   NullAtom,
   UnknownAtom
@@ -230,6 +227,9 @@ const applyAtom = (context: MutableContext, atom: PredicateAtom): void => {
     case "eq-column":
       applyEqColumn(context, atom.left, atom.right)
       return
+    case "strict-comparison":
+      for (const key of atom.keys) addNonNull(context, key)
+      return
     case "unknown":
       context.unknown = true
       return
@@ -256,6 +256,9 @@ const applyNegativeAtom = (context: MutableContext, atom: PredicateAtom): void =
     case "eq-column":
       addNonNull(context, atom.left)
       addNonNull(context, atom.right)
+      return
+    case "strict-comparison":
+      for (const key of atom.keys) addNonNull(context, key)
       return
     case "unknown":
       context.unknown = true
@@ -445,7 +448,7 @@ const jsonPathPredicateKeyOfExpression = (value: Expression.Any): string | undef
   }
 }
 
-const predicateKeyOfExpression = (value: Expression.Any): string | undefined =>
+export const predicateKeyOfExpression = (value: Expression.Any): string | undefined =>
   columnKeyOfExpression(value) ?? castPredicateKeyOfExpression(value) ?? jsonPathPredicateKeyOfExpression(value)
 
 const castPredicateKeyOfExpression = (value: Expression.Any): string | undefined => {
@@ -459,7 +462,7 @@ const castPredicateKeyOfExpression = (value: Expression.Any): string | undefined
     : undefined
 }
 
-const valueKeyOfLiteral = (value: unknown): string => {
+export const valueKeyOfLiteral = (value: unknown): string => {
   if (typeof value === "string") {
     return `string:${value}`
   }
@@ -481,158 +484,44 @@ const valueKeyOfLiteral = (value: unknown): string => {
   return "unknown"
 }
 
-const nonNullFactsOfExpression = (value: Expression.Any): PredicateFormula | undefined => {
-  const key = predicateKeyOfExpression(value)
-  return key === undefined ? undefined : atomFormula<NonNullAtom<string>>({ kind: "is-not-null", key })
-}
-
-const combineFacts = (
-  left: PredicateFormula | undefined,
-  right: PredicateFormula | undefined
-): PredicateFormula => {
-  if (left === undefined) {
-    return right ?? trueFormula()
-  }
-  if (right === undefined) {
-    return left
-  }
-  return andFormula(left, right)
-}
-
-const formulaOfEq = (left: Expression.Any, right: Expression.Any): PredicateFormula => {
-  const leftKey = predicateKeyOfExpression(left)
-  const rightKey = predicateKeyOfExpression(right)
-  const leftAst = astOf(left)
-  const rightAst = astOf(right)
-  const leftLiteral = leftAst.kind === "literal" ? leftAst.value : undefined
-  const rightLiteral = rightAst.kind === "literal" ? rightAst.value : undefined
-
-  if (leftKey === undefined && rightKey === undefined) {
-    if (leftAst.kind !== "literal" || rightAst.kind !== "literal") {
-      return unknownTag("eq:unsupported")
-    }
-    if (leftLiteral === null || rightLiteral === null) {
-      return falseFormula()
-    }
-    return Object.is(leftLiteral, rightLiteral) ? trueFormula() : falseFormula()
-  }
-
-  if (leftKey === undefined) {
-    if (leftAst.kind !== "literal") {
-      return unknownTag("eq:unsupported")
-    }
-    if (leftLiteral === null) {
-      return falseFormula()
-    }
-    return atomFormula<EqLiteralAtom<string, string>>({
-      kind: "eq-literal",
-      key: rightKey!,
-      value: valueKeyOfLiteral(leftLiteral)
-    })
-  }
-
-  if (rightKey === undefined) {
-    if (rightAst.kind !== "literal") {
-      return unknownTag("eq:unsupported")
-    }
-    if (rightLiteral === null) {
-      return falseFormula()
-    }
-    return atomFormula<EqLiteralAtom<string, string>>({
-      kind: "eq-literal",
-      key: leftKey,
-      value: valueKeyOfLiteral(rightLiteral)
-    })
-  }
-
-  return atomFormula<EqColumnAtom<string, string>>({
-    kind: "eq-column",
-    left: leftKey,
-    right: rightKey
+// Both TRUE and FALSE of a strict comparison require non-null operands.
+// Non-null operands alone never prove a particular comparison.
+const strictComparison = (left: Expression.Any, right: Expression.Any): PredicateFormula =>
+  atomFormula({
+    kind: "strict-comparison",
+    keys: [predicateKeyOfExpression(left), predicateKeyOfExpression(right)].filter(key => key !== undefined)
   })
-}
 
-const formulaOfNeq = (left: Expression.Any, right: Expression.Any): PredicateFormula => {
+const formulaOfEq = (left: Expression.Any, right: Expression.Any, nullSafe = false): PredicateFormula => {
   const leftKey = predicateKeyOfExpression(left)
   const rightKey = predicateKeyOfExpression(right)
-  const leftAst = astOf(left)
-  const rightAst = astOf(right)
-  const leftLiteral = leftAst.kind === "literal" ? leftAst.value : undefined
-  const rightLiteral = rightAst.kind === "literal" ? rightAst.value : undefined
+  const a = astOf(left)
+  const b = astOf(right)
 
-  if (leftKey === undefined && rightKey === undefined) {
-    if (leftAst.kind !== "literal" || rightAst.kind !== "literal") {
-      return unknownTag("neq:unsupported")
-    }
-    if (leftLiteral === null || rightLiteral === null) {
-      return falseFormula()
-    }
-    return Object.is(leftLiteral, rightLiteral) ? falseFormula() : trueFormula()
+  if (a.kind === "literal" && b.kind === "literal") {
+    if (!nullSafe && (a.value === null || b.value === null)) return unknownTag("eq:null")
+    const value = valueKeyOfLiteral(a.value)
+    if (value === "unknown") return unknownTag("eq:unsupported")
+    return value === valueKeyOfLiteral(b.value) ? trueFormula() : falseFormula()
   }
-
-  if (leftKey === undefined) {
-    if (leftAst.kind !== "literal") {
-      return unknownTag("neq:unsupported")
-    }
-    if (leftLiteral === null) {
-      return falseFormula()
-    }
-    return atomFormula<NeqLiteralAtom<string, string>>({
-      kind: "neq-literal",
-      key: rightKey!,
-      value: valueKeyOfLiteral(leftLiteral)
-    })
+  if (leftKey !== undefined && rightKey !== undefined) {
+    return nullSafe
+      ? unknownTag("isNotDistinctFrom:columns")
+      : atomFormula({ kind: "eq-column", left: leftKey, right: rightKey })
   }
 
-  if (rightKey === undefined) {
-    if (rightAst.kind !== "literal") {
-      return unknownTag("neq:unsupported")
-    }
-    if (rightLiteral === null) {
-      return falseFormula()
-    }
-    return atomFormula<NeqLiteralAtom<string, string>>({
-      kind: "neq-literal",
-      key: leftKey,
-      value: valueKeyOfLiteral(rightLiteral)
-    })
+  const key = leftKey ?? rightKey
+  const literal = leftKey === undefined ? a : b
+  if (key === undefined || literal.kind !== "literal") {
+    return nullSafe ? unknownTag("isNotDistinctFrom:unsupported") : strictComparison(left, right)
   }
-
-  return combineFacts(nonNullFactsOfExpression(left), nonNullFactsOfExpression(right))
-}
-
-const formulaOfIsNotDistinctFrom = (left: Expression.Any, right: Expression.Any): PredicateFormula => {
-  const leftKey = predicateKeyOfExpression(left)
-  const rightKey = predicateKeyOfExpression(right)
-  const leftAst = astOf(left)
-  const rightAst = astOf(right)
-  const leftLiteral = leftAst.kind === "literal" ? leftAst.value : undefined
-  const rightLiteral = rightAst.kind === "literal" ? rightAst.value : undefined
-
-  if (leftAst.kind === "literal" && rightAst.kind === "literal") {
-    return Object.is(leftLiteral, rightLiteral) ? trueFormula() : falseFormula()
+  if (literal.value === null) {
+    // SQL equality with NULL is UNKNOWN, even when the predicate is negated.
+    return nullSafe ? atomFormula({ kind: "is-null", key }) : unknownTag("eq:null")
   }
-  if (leftAst.kind === "literal" && leftLiteral === null && rightKey !== undefined) {
-    return atomFormula<NullAtom<string>>({ kind: "is-null", key: rightKey })
-  }
-  if (rightAst.kind === "literal" && rightLiteral === null && leftKey !== undefined) {
-    return atomFormula<NullAtom<string>>({ kind: "is-null", key: leftKey })
-  }
-  if (leftAst.kind === "literal" && rightKey !== undefined) {
-    return atomFormula<EqLiteralAtom<string, string>>({
-      kind: "eq-literal",
-      key: rightKey,
-      value: valueKeyOfLiteral(leftLiteral)
-    })
-  }
-  if (rightAst.kind === "literal" && leftKey !== undefined) {
-    return atomFormula<EqLiteralAtom<string, string>>({
-      kind: "eq-literal",
-      key: leftKey,
-      value: valueKeyOfLiteral(rightLiteral)
-    })
-  }
-  return unknownTag("isNotDistinctFrom:unsupported")
+  const equal = atomFormula({ kind: "eq-literal", key, value: valueKeyOfLiteral(literal.value) })
+  // Unlike ordinary equality, a negated null-safe comparison can match SQL NULL.
+  return nullSafe ? andFormula(atomFormula({ kind: "is-not-null", key }), equal) : equal
 }
 
 export const normalizeFormula = (formula: PredicateFormula): PredicateFormula => {
@@ -728,11 +617,11 @@ export const formulaOfExpression = (value: Expression.Any): PredicateFormula => 
     case "eq":
       return formulaOfEq(ast.left, ast.right)
     case "neq":
-      return formulaOfNeq(ast.left, ast.right)
+      return notFormula(formulaOfEq(ast.left, ast.right))
     case "isNotDistinctFrom":
-      return formulaOfIsNotDistinctFrom(ast.left, ast.right)
+      return formulaOfEq(ast.left, ast.right, true)
     case "isDistinctFrom":
-      return notFormula(formulaOfIsNotDistinctFrom(ast.left, ast.right))
+      return notFormula(formulaOfEq(ast.left, ast.right, true))
     case "and":
       return allFormula(ast.values.map((value: Expression.Any) => formulaOfExpression(value)))
     case "or":
@@ -755,19 +644,15 @@ export const formulaOfExpression = (value: Expression.Any): PredicateFormula => 
       const [left, ...rest] = ast.values
       return left === undefined
         ? trueFormula()
-        : combineFacts(
-            nonNullFactsOfExpression(left),
-            allFormula(rest.map((value: Expression.Any) => formulaOfNeq(left, value)))
-          )
+        : allFormula(rest.map((value: Expression.Any) => notFormula(formulaOfEq(left, value))))
     }
-    case "between":
-      return combineFacts(
-        ast.values.reduce<PredicateFormula | undefined>(
-          (current: PredicateFormula | undefined, entry: Expression.Any) => combineFacts(current, nonNullFactsOfExpression(entry)),
-          undefined
-        ),
-        unknownTag("variadic:between")
-      )
+    case "between": {
+      // NOT BETWEEN can match even if one bound is NULL.
+      const [value, lower, upper] = ast.values
+      return value && lower && upper
+        ? andFormula(strictComparison(value, lower), strictComparison(value, upper))
+        : unknownTag("variadic:between")
+    }
     case "lt":
     case "lte":
     case "gt":
@@ -777,7 +662,7 @@ export const formulaOfExpression = (value: Expression.Any): PredicateFormula => 
     case "contains":
     case "containedBy":
     case "overlaps":
-      return combineFacts(nonNullFactsOfExpression(ast.left), nonNullFactsOfExpression(ast.right))
+      return strictComparison(ast.left, ast.right)
     default:
       return unknownTag(`expr:${ast.kind}`)
   }
@@ -810,3 +695,24 @@ export const guaranteedNullKeys = (assumptions: PredicateFormula): ReadonlySet<s
 
 export const guaranteedSourceNames = (assumptions: PredicateFormula): ReadonlySet<string> =>
   analyzeFormula(assumptions).sourceNames
+
+/** Reachable CASE outputs and the facts in scope when that output is selected. */
+export const caseResults = (
+  ast: ExpressionAst.CaseNode,
+  assumptions: PredicateFormula,
+  nullabilityOf: (value: Expression.Any) => Expression.Nullability
+) => {
+  const results: Array<{ readonly expression: Expression.Any; readonly assumptions: PredicateFormula }> = []
+  for (const branch of ast.branches) {
+    const when = formulaOfExpression(branch.when)
+    if (contradictsFormula(assumptions, when)) continue
+    results.push({ expression: branch.then, assumptions: assumeFormulaTrue(assumptions, when) })
+    // A nullable WHEN also falls through on UNKNOWN. Only apply the
+    // negated predicate when the condition is known to be two-valued.
+    if (nullabilityOf(branch.when) !== "never") continue
+    if (impliesFormula(assumptions, when)) return results
+    assumptions = assumeFormulaFalse(assumptions, when)
+  }
+  results.push({ expression: ast.else, assumptions })
+  return results
+}

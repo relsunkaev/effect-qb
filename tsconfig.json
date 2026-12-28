@@ -17,8 +17,15 @@
     // Share symbol-backed types between workspace sources and public imports.
     "paths": {
       "effect-qb": ["./packages/querybuilder/src/index.ts"],
+      "effect-qb/query": ["./packages/querybuilder/src/standard/query.ts"],
+      "effect-qb/inspection": ["./packages/querybuilder/src/inspection.ts"],
+      "effect-qb/statement": ["./packages/querybuilder/src/statement.ts"],
       "effect-qb/postgres": ["./packages/querybuilder/src/postgres.ts"],
+      "effect-qb/postgres/trigram": ["./packages/querybuilder/src/postgres/trigram.ts"],
       "effect-qb/postgres/metadata": ["./packages/querybuilder/src/postgres/metadata.ts"],
+      "effect-db": ["./packages/database/src/index.ts"],
+      "effect-db/postgres/catalog": ["./packages/database/src/postgres/catalog.ts"],
+      "effect-db/postgres/push": ["./packages/database/src/postgres/push.ts"],
       "effect-qb/mysql": ["./packages/querybuilder/src/mysql.ts"],
       "effect-qb/sqlite": ["./packages/querybuilder/src/sqlite.ts"]
     },

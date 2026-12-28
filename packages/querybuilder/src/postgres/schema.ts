@@ -6,6 +6,9 @@ import * as Casing from "../internal/casing.js"
 import * as BaseTable from "../internal/table.js"
 import type { TableFieldMap } from "../internal/schema-derivation.js"
 import { make as makeTable } from "../standard/table.js"
+import type { SequenceOptions } from "./sequence.js"
+import { domainForSchema, type DomainFactory } from "./domain.js"
+import { forSchema as viewForSchema } from "./view.js"
 import { enumType, sequence, type EnumDefinition, type SequenceDefinition } from "./schema-management.js"
 
 type InlinePrimaryKeyKeys<Fields extends TableFieldMap> = Extract<{
@@ -57,6 +60,8 @@ export type SchemaNamespace<SchemaName extends string> = Pipeable & {
     fields: Fields & BaseTable.NonEmptyFieldMap<Fields> & ValidatePostgresSchemaFields<Fields>,
     ...options: Options & BaseTable.ValidateDeclaredOptions<BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName>, Options>
   ) => ApplySchemaTableOptions<Name, Fields, PrimaryKeyColumns, SchemaName, Options>
+  readonly domain: DomainFactory<SchemaName>
+  readonly view: ReturnType<typeof viewForSchema>
   readonly enum: <
     Name extends string,
     const Values extends readonly [string, ...string[]]
@@ -67,7 +72,8 @@ export type SchemaNamespace<SchemaName extends string> = Pipeable & {
   readonly sequence: <
     Name extends string
   >(
-    name: BaseTable.NonEmptyStringInput<Name>
+    name: BaseTable.NonEmptyStringInput<Name>,
+    options?: SequenceOptions
   ) => SequenceDefinition<Name, SchemaName>
   readonly withSchema: <
     Table extends BaseTable.TableDefinition<any, any, any, any, any, any>
@@ -104,6 +110,8 @@ export const make = <SchemaName extends string>(
     }
     return options.casing === undefined ? table : BaseTable.withCasing(table as any, options.casing)
   }) as SchemaNamespace<SchemaName>["table"]
+  namespace.domain = domainForSchema(physicalSchemaName, options.casing)
+  namespace.view = viewForSchema(schemaName, options.casing)
   namespace.enum = <
     Name extends string,
     const Values extends readonly [string, ...string[]]
@@ -114,8 +122,9 @@ export const make = <SchemaName extends string>(
   namespace.sequence = <
     Name extends string
   >(
-    name: BaseTable.NonEmptyStringInput<Name>
-  ) => sequence(Casing.applyCategory(options.casing, "sequences", name), physicalSchemaName) as SequenceDefinition<Name, SchemaName>
+    name: BaseTable.NonEmptyStringInput<Name>,
+    sequenceOptions?: SequenceOptions
+  ) => sequence(Casing.applyCategory(options.casing, "sequences", name), physicalSchemaName, sequenceOptions) as SequenceDefinition<Name, SchemaName>
   namespace.withSchema = <
     Table extends BaseTable.TableDefinition<any, any, any, any, any, any>
   >(table: Table & ValidatePostgresSchemaTable<Table>) => BaseTable.withSchema(table, schemaName, options.casing)

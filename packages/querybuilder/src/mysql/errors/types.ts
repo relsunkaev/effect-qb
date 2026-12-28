@@ -44,31 +44,31 @@ export abstract class MysqlKnownErrorClass extends Error implements MysqlKnownEr
   abstract readonly symbol: MysqlErrorSymbol
   abstract readonly documentedSqlState?: string | undefined
   abstract readonly messageTemplate: string
-  readonly errno?
-  readonly sqlState?
-  readonly sqlMessage?
-  readonly fatal?
-  readonly sql?
-  readonly syscall?
-  readonly address?
-  readonly port?
-  readonly hostname?
-  readonly query?
+  declare readonly errno?: number
+  declare readonly sqlState?: string
+  declare readonly sqlMessage?: string
+  declare readonly fatal?: boolean
+  declare readonly sql?: string
+  declare readonly syscall?: string
+  declare readonly address?: string
+  declare readonly port?: number
+  declare readonly hostname?: string
+  declare readonly query?: MysqlQueryContext
   readonly raw
 
   constructor(args: MysqlKnownErrorArgs) {
     super(args.message)
     this.name = new.target.name
-    this.errno = args.errno
-    this.sqlState = args.sqlState
-    this.sqlMessage = args.sqlMessage
-    this.fatal = args.fatal
-    this.sql = args.sql
-    this.syscall = args.syscall
-    this.address = args.address
-    this.port = args.port
-    this.hostname = args.hostname
-    this.query = args.query
+    if (args.errno !== undefined) this.errno = args.errno
+    if (args.sqlState !== undefined) this.sqlState = args.sqlState
+    if (args.sqlMessage !== undefined) this.sqlMessage = args.sqlMessage
+    if (args.fatal !== undefined) this.fatal = args.fatal
+    if (args.sql !== undefined) this.sql = args.sql
+    if (args.syscall !== undefined) this.syscall = args.syscall
+    if (args.address !== undefined) this.address = args.address
+    if (args.port !== undefined) this.port = args.port
+    if (args.hostname !== undefined) this.hostname = args.hostname
+    if (args.query !== undefined) this.query = args.query
     this.raw = args.raw
   }
 }

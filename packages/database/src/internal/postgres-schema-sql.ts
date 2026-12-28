@@ -1,69 +1,14 @@
 import type { ColumnModel, EnumModel, TableModel } from "effect-qb/postgres/metadata"
 import { SchemaExpression } from "effect-qb/postgres"
 import type { IndexKeySpec, TableOptionSpec } from "effect-qb/postgres/metadata"
+import { parseQualifiedIdentifier, quote } from "./postgres-identifier.js"
 
-const quote = (value: string): string =>
-  `"${value.replaceAll("\"", "\"\"")}"`
+export { quote }
 
-const qualify = (schemaName: string | undefined, name: string): string =>
+type TableName = Pick<TableModel, "schemaName" | "name">
+
+export const qualify = (schemaName: string | undefined, name: string): string =>
   `${quote(schemaName ?? "public")}.${quote(name)}`
-
-const parseIdentifierPart = (
-  input: string,
-  start: number
-): { readonly value: string; readonly next: number } | undefined => {
-  if (input[start] === "\"") {
-    let value = ""
-    for (let index = start + 1; index < input.length; index++) {
-      if (input[index] !== "\"") {
-        value += input[index]
-        continue
-      }
-      if (input[index + 1] === "\"") {
-        value += "\""
-        index++
-        continue
-      }
-      return {
-        value,
-        next: index + 1
-      }
-    }
-    return undefined
-  }
-  const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(input.slice(start))
-  return match === null
-    ? undefined
-    : {
-        value: match[0],
-        next: start + match[0].length
-      }
-}
-
-const parseQualifiedIdentifier = (value: string): readonly string[] | undefined => {
-  const input = value.trim()
-  if (input.length === 0) {
-    return undefined
-  }
-  const parts: string[] = []
-  let index = 0
-  while (index < input.length) {
-    const part = parseIdentifierPart(input, index)
-    if (part === undefined) {
-      return undefined
-    }
-    parts.push(part.value)
-    index = part.next
-    if (index === input.length) {
-      return parts
-    }
-    if (input[index] !== ".") {
-      return undefined
-    }
-    index += 1
-  }
-  return undefined
-}
 
 const qualifyIdentifier = (value: string): string =>
   (parseQualifiedIdentifier(value) ?? value.split(".")).map(quote).join(".")
@@ -114,7 +59,7 @@ export const defaultIndexName = (
 ): string => `${tableName}_${keys.join("_")}_${unique ? "uniq" : "idx"}`
 
 export const defaultConstraintName = (
-  table: TableModel,
+  table: TableName,
   option: Exclude<TableOptionSpec, { readonly kind: "index" }>
 ): string => {
   switch (option.kind) {
@@ -147,7 +92,7 @@ export const renderColumnDefinition = (column: ColumnModel): string => {
   return clauses.join(" ")
 }
 
-const renderConstraint = (table: TableModel, option: Exclude<TableOptionSpec, { readonly kind: "index" }>): string => {
+const renderConstraint = (table: TableName, option: Exclude<TableOptionSpec, { readonly kind: "index" }>): string => {
   switch (option.kind) {
     case "primaryKey":
       return `${option.name ? `constraint ${quote(option.name)} ` : ""}primary key (${option.columns.map(quote).join(", ")})${option.deferrable ? ` deferrable${option.initiallyDeferred ? " initially deferred" : ""}` : ""}`
@@ -162,7 +107,7 @@ const renderConstraint = (table: TableModel, option: Exclude<TableOptionSpec, { 
   }
 }
 
-const isKnownConstraintOption = (
+export const isKnownConstraintOption = (
   option: unknown
 ): option is Exclude<TableOptionSpec, { readonly kind: "index" }> => {
   if (typeof option !== "object" || option === null || !("kind" in option)) {
@@ -172,7 +117,7 @@ const isKnownConstraintOption = (
     option as { readonly name?: unknown }
   ).name === undefined || typeof (option as { readonly name?: unknown }).name === "string"
   const hasStringColumns = (value: unknown): value is readonly string[] =>
-    Array.isArray(value) && value.every((column) => typeof column === "string")
+    Array.isArray(value) && value.length > 0 && value.every((column) => typeof column === "string")
   switch ((option as { readonly kind?: unknown }).kind) {
     case "primaryKey":
     case "unique":
@@ -217,7 +162,7 @@ const isIndexKeySpec = (key: unknown): key is IndexKeySpec => {
   return false
 }
 
-const indexKeysOf = (option: Extract<TableOptionSpec, { readonly kind: "index" }>): readonly IndexKeySpec[] => {
+export const indexKeysOf = (option: Extract<TableOptionSpec, { readonly kind: "index" }>): readonly IndexKeySpec[] => {
   if (Array.isArray(option.keys)) {
     return option.keys.filter(isIndexKeySpec)
   }
@@ -281,7 +226,7 @@ const renderOptionalIndexPredicate = (predicate: unknown): string => {
 }
 
 export const renderIndexDefinition = (
-  table: TableModel,
+  table: TableName,
   option: Extract<TableOptionSpec, { readonly kind: "index" }>
 ): string => {
   const keys = indexKeysOf(option)
@@ -335,59 +280,72 @@ export const renderRenameEnum = (
 ): string =>
   `alter type ${qualify(enumType.schemaName, enumType.name)} rename to ${quote(nextName)}`
 
-export const renderDropTable = (table: TableModel): string =>
+export const renderDropTable = (table: TableName): string =>
   `drop table ${qualify(table.schemaName, table.name)}`
 
 export const renderRenameTable = (
-  table: TableModel,
+  table: TableName,
   nextName: string
 ): string =>
   `alter table ${qualify(table.schemaName, table.name)} rename to ${quote(nextName)}`
 
 export const renderRenameColumn = (
-  table: TableModel,
+  table: TableName,
   column: string,
   nextName: string
 ): string =>
   `alter table ${qualify(table.schemaName, table.name)} rename column ${quote(column)} to ${quote(nextName)}`
 
 export const renderRenameConstraint = (
-  table: TableModel,
+  table: TableName,
   name: string,
   nextName: string
 ): string =>
   `alter table ${qualify(table.schemaName, table.name)} rename constraint ${quote(name)} to ${quote(nextName)}`
 
 export const renderRenameIndex = (
-  table: TableModel,
+  table: TableName,
   name: string,
   nextName: string
 ): string =>
   `alter index ${qualify(table.schemaName, name)} rename to ${quote(nextName)}`
 
-export const renderAddColumn = (table: TableModel, column: ColumnModel): string =>
+export const renderAddColumn = (table: TableName, column: ColumnModel): string =>
   `alter table ${qualify(table.schemaName, table.name)} add column ${renderColumnDefinition(column)}`
 
-export const renderDropColumn = (table: TableModel, column: ColumnModel): string =>
+export const renderDropColumn = (table: TableName, column: ColumnModel): string =>
   `alter table ${qualify(table.schemaName, table.name)} drop column ${quote(column.name)}`
 
+export const renderAlterColumn = (
+  table: TableName,
+  column: ColumnModel,
+  attribute: "nullable" | "default" | "type"
+): string => {
+  const prefix = `alter table ${qualify(table.schemaName, table.name)} alter column ${quote(column.name)}`
+  switch (attribute) {
+    case "nullable": return `${prefix} ${column.nullable ? "drop" : "set"} not null`
+    case "default": return `${prefix} ${column.defaultSql === undefined ? "drop default" : `set default ${column.defaultSql}`}`
+    case "type": return `${prefix} type ${column.ddlType}`
+  }
+}
+
 export const renderAddConstraint = (
-  table: TableModel,
+  table: TableName,
   option: Exclude<TableOptionSpec, { readonly kind: "index" }>
 ): string =>
   `alter table ${qualify(table.schemaName, table.name)} add ${renderConstraint(table, {
     ...option,
     name: option.name ?? defaultConstraintName(table, option)
-  })}`
+  })}${"validated" in option && option.validated === false ? " not valid" : ""}`
 
 export const renderDropConstraint = (
-  table: TableModel,
+  table: TableName,
   option: Exclude<TableOptionSpec, { readonly kind: "index" }>
 ): string =>
   `alter table ${qualify(table.schemaName, table.name)} drop constraint ${quote(option.name ?? defaultConstraintName(table, option))}`
 
 export const renderDropIndex = (
-  table: TableModel,
+  table: TableName,
   option: Extract<TableOptionSpec, { readonly kind: "index" }>
 ): string => {
   const keys = indexKeysOf(option)

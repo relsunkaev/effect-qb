@@ -4,6 +4,32 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.27.0 - 2026-12-28
+
+### Query compilation and execution
+
+- Compile a query once and bind named inputs with `Statement.make` and the dialect's `Compiler`.
+- Inspect reads, writes, dependencies, SQL requirements and result columns. Check a target's known version and extensions with `effect-qb/inspection`.
+- Inspect individual expressions with `Projection.describe`. Reuse projection codecs and derive a schema for decoded results with `Query.resultSchema`.
+- Compose read-only and mutation policies, observation and tracing on executors. Render and binding failures now reach the Effect error channel.
+- Preserve CTE scopes and parameter order, including nested writes, grouped expressions and expression-backed inserts. Build a recursive CTE with `Query.withRecursive(seed, name, step)`.
+- Preserve stored JSON shapes in mutation results and use the column codec for window defaults.
+
+### Compatibility
+
+- Rendering and execution now reject unsupported SQL features, including those inside nested queries. Row locks carry the `locking` capability. Opaque SQL requires a permissive executor.
+- Incomplete plans fail before driver execution. A database collation that returns a value outside the inferred literal type can cause a typed row decoding error.
+- MySQL joined updates qualify their targets. Joined and multi-table writes reject single-table ordering and limits.
+- Use `.columns` for derived fields whose names collide with source metadata. Set operands must project matching paths in the same order.
+- Exported query plans and prepared statements support composite declaration emit. New packed checks cover strict optional properties, downstream imports and isolated CLI installation.
+
+### PostgreSQL
+
+- Define custom SQL types, scalar functions, aggregates and binary operators. Import trigram expressions from `effect-qb/postgres/trigram`.
+- Declare domains, standalone sequences and typed views, including materialized views. Inspect dependency order, risks and available rollback SQL before applying changes.
+- Plan validation for existing unvalidated constraints and track external extension dependencies.
+- Save versioned catalogs, compare snapshots offline, check drift and verify migrations on a disposable database. Dry runs and checks leave the migration ledger untouched.
+
 ## 0.26.1 - 2026-12-11
 
 ### Packaging

@@ -11,3 +11,8 @@
 
 - Release commits are created by `bun run release`.
 - Keep release-related changes isolated from feature work when possible.
+- Compare the [acceptance criteria](docs/foundations.md) with the request and
+  record evidence for each requirement on the candidate revision.
+- Wait for all checks on the merged commit before dispatching publication.
+  The publish workflow checks the exact commit, required job names and individual
+  steps before creating a tag. Keep `scripts/verify-release-ci.ts` in sync with CI.

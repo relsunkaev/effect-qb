@@ -5,6 +5,8 @@ import * as Plan from "./row-set.js"
 import * as Expression from "./scalar.js"
 import * as ExpressionAst from "./expression-ast.js"
 import type { Any as AnyExpression } from "./scalar.js"
+import type { ExpressionRequirements } from "./query/plan-types.js"
+import type { SqlFeature } from "./query/requirements.js"
 import type { TrueFormula } from "./predicate/formula.js"
 import type { BoundColumnFrom } from "./column-state.js"
 import { bindColumn, BoundColumnTypeId, type AnyBoundColumn, type AnyColumnDefinition } from "./column-state.js"
@@ -230,14 +232,20 @@ type OptionValidationArgs<
   Spec extends TableOptionSpec
 > = OptionInputConstraint<Table, Spec> extends never ? [never] : []
 
-type CheckOptionDialect<Spec> =
+type OptionRequirements<Spec> =
   Spec extends { readonly kind: "check" }
     ? (Spec extends { readonly noInherit: true } ? "postgres" : never) |
       (Spec extends { readonly predicate: infer Predicate extends AnyExpression }
-        ? string extends Predicate[Expression.TypeId]["dialect"] ? never
-          : Exclude<Predicate[Expression.TypeId]["dialect"], "standard">
+        ? (string extends Predicate[Expression.TypeId]["dialect"] ? never
+          : Exclude<Predicate[Expression.TypeId]["dialect"], "standard">)
+          | Extract<ExpressionRequirements<Predicate>, SqlFeature>
         : never)
-    : never
+    : Spec extends { readonly kind: "unique" }
+      ? (Spec extends { readonly nullsNotDistinct: true } ? "uniqueNullsNotDistinct" : never)
+        | (Spec extends { readonly deferrable: true } ? "deferrableUnique" : never)
+      : Spec extends { readonly kind: "primaryKey"; readonly deferrable: true } ? "deferrablePrimaryKey"
+        : Spec extends { readonly kind: "foreignKey"; readonly deferrable: true } ? "deferrableForeignKey"
+          : never
 
 type TableCheckDialects<Table extends AnyTable> =
   string extends Table[typeof TypeId][typeof CheckDialectsTypeId]
@@ -255,7 +263,7 @@ type ApplyOption<
     "schema",
     TableSchemaNameOf<Table>,
     TableConflictArbitersOf<Table> | ConflictArbiterFromOption<Spec>,
-    TableCheckDialects<Table> | CheckOptionDialect<Spec>
+    TableCheckDialects<Table> | OptionRequirements<Spec>
   >
   : TableDefinition<
     TableNameOf<Table>,
@@ -264,7 +272,7 @@ type ApplyOption<
     "schema",
     TableSchemaNameOf<Table>,
     TableConflictArbitersOf<Table> | ConflictArbiterFromOption<Spec>,
-    TableCheckDialects<Table> | CheckOptionDialect<Spec>
+    TableCheckDialects<Table> | OptionRequirements<Spec>
   >
 
 type ApplyTableOption<
@@ -401,7 +409,7 @@ type ApplyTableOptions<
   "schema",
   SchemaName,
   ConflictArbiters | ConflictArbitersFromOptions<Specs>,
-  CheckDialects | CheckOptionDialect<Specs[number]>
+  CheckDialects | OptionRequirements<Specs[number]>
 >
 
 /** The primary key after `Specs`: the last primary-key option's columns, or the table's own. */
@@ -564,11 +572,14 @@ export type TableClassStatic<
     TableDialect<Fields>
   >
 
-/** Dialect requirements introduced by checks on a CREATE TABLE statement. */
-export type CheckDialectsOf<Table extends AnyTable> =
+type CheckRequirementsOf<Table extends AnyTable> =
   Table extends { readonly [options]: infer Options extends DeclaredTableOptions }
-    ? CheckOptionDialect<Options[number]["option"]>
+    ? OptionRequirements<Options[number]["option"]>
     : TableCheckDialects<Table>
+
+/** Checks constrain CREATE TABLE without restricting reads of the table. */
+export type CheckDialectsOf<Table extends AnyTable> = Exclude<CheckRequirementsOf<Table>, SqlFeature>
+export type CheckFeaturesOf<Table extends AnyTable> = Extract<CheckRequirementsOf<Table>, SqlFeature>
 
 const checkDialectsOf = (options: TableOptionSpec | readonly TableOptionSpec[]): readonly string[] =>
   (Array.isArray(options) ? options : [options]).flatMap((option) => {
@@ -589,10 +600,11 @@ export const createTableDialect = (table: AnyTable): string => {
 }
 
 /** Minimal structural table-like contract used across helper APIs. */
-export type AnyTable<Dialect extends string = string> = {
+export interface AnyTable<Dialect extends string = string>
+  extends Plan.RowSet<any, any, Record<string, Plan.AnySource>, Dialect> {
   readonly [TypeId]: TableState<string, TableFieldMap, string, TableKind, string | undefined, ConflictArbiter>
   readonly [OptionsSymbol]: readonly TableOptionSpec[]
-} & Plan.RowSet<any, any, Record<string, Plan.AnySource>, Dialect>
+}
 
 type CheckExpression = Exclude<DdlExpressionLike, AnyExpression> |
   Expression.BooleanExpression<"scalar">
@@ -611,9 +623,9 @@ type CheckSubquery<Value, Depth extends readonly unknown[] = []> =
             }[keyof Value]
             : never
 
-type CheckSubqueryGuard<Value> = true extends CheckSubquery<Value> ? never : unknown
+export type CheckSubqueryGuard<Value> = true extends CheckSubquery<Value> ? never : unknown
 
-const containsCheckSubquery = (value: unknown): boolean => {
+export const containsCheckSubquery = (value: unknown): boolean => {
   if (typeof value !== "object" || value === null) return false
   if (ExpressionAst.TypeId in value) {
     const ast = value[ExpressionAst.TypeId] as ExpressionAst.Any

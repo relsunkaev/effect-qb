@@ -22,6 +22,7 @@ const main = async () => {
     "--root",
     "src",
     "src/index.ts",
+    "src/postgres/catalog.ts",
     "src/postgres/pull.ts",
     "src/postgres/push.ts",
     "src/postgres/migrate.ts",
@@ -40,6 +41,8 @@ const main = async () => {
   const declarations = Bun.spawn([
     join(cwd, "..", "..", "node_modules", ".bin", "tsgo"),
     "--ignoreConfig",
+    // Keep declaration emit deterministic, as in the querybuilder build.
+    "--singleThreaded",
     "--declaration",
     "--emitDeclarationOnly",
     "--outDir",
@@ -58,6 +61,7 @@ const main = async () => {
     "--types",
     "node",
     "src/index.ts",
+    "src/postgres/catalog.ts",
     "src/postgres/pull.ts",
     "src/postgres/push.ts",
     "src/postgres/migrate.ts"

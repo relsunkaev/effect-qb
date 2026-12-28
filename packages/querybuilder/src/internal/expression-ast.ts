@@ -2,6 +2,7 @@ import type * as Expression from "./scalar.js"
 import type * as Query from "./query/plan.js"
 import type * as JsonPath from "./json/path.js"
 import type { JsonNode } from "./json/ast.js"
+import type { ParameterMarker } from "./parameter.js"
 
 /** Symbol used to attach internal expression-AST metadata to runtime values. */
 export const TypeId: unique symbol = Symbol.for("effect-qb/ExpressionAst")
@@ -22,6 +23,12 @@ export interface ColumnNode<
 export interface LiteralNode<Value = unknown> {
   readonly kind: "literal"
   readonly value: Value
+}
+
+/** A bind slot with a value supplied at execution time. */
+export interface ParameterNode<Name extends string = string> {
+  readonly kind: "parameter"
+  readonly value: ParameterMarker<Name>
 }
 
 /** Explicit type cast captured by the internal expression AST. */
@@ -52,6 +59,7 @@ export interface FunctionCallNode<
   readonly kind: "function"
   readonly name: Name
   readonly args: Args
+  readonly readOnly?: boolean
 }
 
 /** Safely quoted identifier interpolation inside a custom SQL expression. */
@@ -69,6 +77,8 @@ export interface CustomSqlNode<
 > {
   readonly kind: "customSql"
   readonly dialect?: string
+  readonly extension?: string
+  readonly readOnly?: boolean
   readonly strings: readonly string[]
   readonly values: Values
 }
@@ -173,30 +183,34 @@ export interface CaseNode<
   readonly else: Else
 }
 
+/** Subquery builders carry their own traversal so standalone projections
+ * over scalar columns can omit statement traversal from their bundle. */
+export interface Subquery<PlanValue extends Query.Plan.Any = Query.Plan.Any> {
+  readonly plan: PlanValue
+  readonly visitQuery: typeof import("./query/visitor.js").visitQuery
+}
+
 /** `exists (<subquery>)` expression node. */
 export interface ExistsNode<
   PlanValue extends Query.Plan.Any = Query.Plan.Any
-> {
+> extends Subquery<PlanValue> {
   readonly kind: "exists"
-  readonly plan: PlanValue
 }
 
 /** Scalar subquery expression node. */
 export interface ScalarSubqueryNode<
   PlanValue extends Query.Plan.Any = Query.Plan.Any
-> {
+> extends Subquery<PlanValue> {
   readonly kind: "scalarSubquery"
-  readonly plan: PlanValue
 }
 
 /** `value in (<subquery>)` expression node. */
 export interface InSubqueryNode<
   Left extends Expression.Any = Expression.Any,
   PlanValue extends Query.Plan.Any = Query.Plan.Any
-> {
+> extends Subquery<PlanValue> {
   readonly kind: "inSubquery"
   readonly left: Left
-  readonly plan: PlanValue
 }
 
 /** `value <op> any|all (<subquery>)` expression node. */
@@ -205,11 +219,10 @@ export interface QuantifiedComparisonNode<
   Operator extends "eq" | "neq" | "lt" | "lte" | "gt" | "gte" = "eq" | "neq" | "lt" | "lte" | "gt" | "gte",
   Left extends Expression.Any = Expression.Any,
   PlanValue extends Query.Plan.Any = Query.Plan.Any
-> {
+> extends Subquery<PlanValue> {
   readonly kind: Kind
   readonly operator: Operator
   readonly left: Left
-  readonly plan: PlanValue
 }
 
 /** Ordering term inside a window specification. */
@@ -409,6 +422,7 @@ export interface JsonUnaryNode<
 export type Any =
   | ColumnNode
   | LiteralNode
+  | ParameterNode
   | CastNode
   | CollateNode
   | FunctionCallNode

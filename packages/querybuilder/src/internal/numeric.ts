@@ -29,7 +29,7 @@ type NumberLiteral<Value extends number> = Expression.Scalar<
 type AsExpression<Value extends NumericExpressionInput> =
   Value extends Expression.Any ? Value : NumberLiteral<Extract<Value, number>>
 
-type BinaryResult<
+export type BinaryResult<
   Kind extends Extract<ExpressionAst.BinaryKind, "add" | "subtract" | "multiply" | "divide">,
   Left extends NumericExpressionInput,
   Right extends NumericExpressionInput
@@ -146,7 +146,7 @@ export const divide = <Left extends NumericExpressionInput, Right extends Numeri
   right: Right
 ): BinaryResult<"divide", Left, Right> => binary("divide", left, right)
 
-type UnaryResult<
+export type UnaryResult<
   Kind extends Extract<ExpressionAst.UnaryKind, "abs" | "negate">,
   Value extends NumericExpressionInput,
   Nullable extends Expression.Nullability,

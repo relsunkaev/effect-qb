@@ -1,48 +1,20 @@
 import type * as Expression from "../../internal/scalar.js"
 import type { RenderState, SqlDialect } from "../../internal/dialect.js"
+import { renderPostgresDdlLiteral } from "../../internal/dialect-renderers/postgres.js"
 import * as SchemaExpression from "../../internal/schema-expression.js"
 import type { DdlExpressionLike } from "../../internal/table-options.js"
 import { parse, toSql } from "pgsql-ast-parser"
 import { postgresDialect } from "./dialect.js"
 
-export const renderDdlExpression = (
-  expression: DdlExpressionLike,
-  state: RenderState,
-  dialect: SqlDialect
-): string =>
-  SchemaExpression.isSchemaExpression(expression)
-    ? SchemaExpression.render(expression)
-    : dialect.renderExpression(expression as Expression.Any, state, dialect)
-
-const escapeString = (value: string): string => `'${value.replaceAll("'", "''")}'`
-
 const inlineLiteralDialect: SqlDialect<"postgres"> = {
   ...postgresDialect,
-  renderLiteral(value) {
-    if (value === null) {
-      return "null"
-    }
-    if (typeof value === "boolean") {
-      return value ? "true" : "false"
-    }
-    if (typeof value === "number" || typeof value === "bigint") {
-      return String(value)
-    }
-    if (value instanceof Date) {
-      if (Number.isNaN(value.getTime())) {
-        throw new Error("Expected a valid Date value")
-      }
-      return escapeString(value.toISOString())
-    }
-    return escapeString(String(value))
-  }
+  renderLiteral: renderPostgresDdlLiteral
 }
 
 const makeExpressionState = (state: Partial<RenderState> = {}): RenderState => ({
   ...state,
   params: [],
   ctes: [],
-  cteNames: new Set(),
   cteSources: new Map()
 })
 
@@ -54,75 +26,58 @@ export const renderDdlExpressionSql = (
     ? SchemaExpression.render(expression)
     : inlineLiteralDialect.renderExpression(expression as Expression.Any, makeExpressionState(state), inlineLiteralDialect)
 
+// Mask identifiers and literals before inspecting parentheses or numeric tokens.
+const quoted = /'(?:[^']|'')*'|"(?:[^"]|"")*"/g
+
 const stripRedundantOuterParens = (value: string): string => {
   let current = value.trim()
   while (current.startsWith("(") && current.endsWith(")")) {
+    const inner = current.slice(1, -1)
     let depth = 0
-    let wrapsWholeExpression = true
-    let inSingleQuote = false
-    let inDoubleQuote = false
-    for (let index = 0; index < current.length; index++) {
-      const char = current[index]!
-      const previous = index > 0 ? current[index - 1] : undefined
-      if (char === "'" && !inDoubleQuote && previous !== "\\") {
-        inSingleQuote = !inSingleQuote
-        continue
-      }
-      if (char === "\"" && !inSingleQuote && previous !== "\\") {
-        inDoubleQuote = !inDoubleQuote
-        continue
-      }
-      if (inSingleQuote || inDoubleQuote) {
-        continue
-      }
-      if (char === "(") {
-        depth += 1
-      } else if (char === ")") {
-        depth -= 1
-        if (depth === 0 && index < current.length - 1) {
-          wrapsWholeExpression = false
-          break
-        }
-      }
+    for (const char of inner.replace(quoted, " ")) {
+      if (char === "(") depth++
+      if (char === ")") depth--
+      if (depth < 0) return current
     }
-    if (!wrapsWholeExpression) {
-      break
-    }
-    current = current.slice(1, -1).trim()
+    if (depth !== 0) break
+    current = inner.trim()
   }
   return current
 }
 
-const canonicalizeDdlExpressionSql = (value: string): string =>
-  stripRedundantOuterParens(
-    value
-      .trim()
-      .replace(/\s+/g, " ")
-      .replace(/"[^"]+"\./g, "")
-      .replace(/"([A-Za-z_][A-Za-z0-9_]*)"/g, "$1")
-      .replace(/\bCOLLATE\b/g, "collate")
-      .replace(
-        /cast\(((?:'(?:[^']|'')*'|"[^"]+"|[a-zA-Z_][a-zA-Z0-9_]*|\([^()]+\))) as ([^)]+)\)/gi,
-        (_, expression: string, target: string) => `${expression}::${target.trim()}`
-      )
-  )
+// COLLATE is outside pgsql-ast-parser's grammar. Normalize simple casts
+// and whitespace without erasing quoted case, qualification or literal data.
+const normalizeUnparsed = (value: string): string =>
+  stripRedundantOuterParens(value
+    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|\s+|\bCOLLATE\b/g, token => {
+      if (token === "COLLATE") return "collate"
+      if (token.startsWith("'")) return token
+      if (token.startsWith('"')) return token.replace(/^"([a-z_][a-z0-9_]*)"$/, "$1")
+      return " "
+    })
+    .replace(
+      /('(?:[^']|'')*'|"(?:[^"]|"")*")|cast\(((?:'(?:[^']|'')*'|"[^"]+"|[a-zA-Z_][a-zA-Z0-9_]*|\([^()]+\))) as ([^)]+)\)/gi,
+      (_, literal: string | undefined, expression: string, target: string) =>
+        literal ?? `${expression}::${target.trim()}`
+    ))
 
 export const normalizeDdlExpressionSql = (
   expression: DdlExpressionLike,
   state?: Partial<RenderState>
 ): string => {
   const rendered = renderDdlExpressionSql(expression, state)
+  // Parsing through JS numbers can conflate distinct PostgreSQL predicates.
+  if (/\d(?:\.?\d){15}|\d[eE][+-]?\d/.test(rendered.replace(quoted, " "))) return normalizeUnparsed(rendered)
   try {
     const ast = parse(rendered, "expr")
-    if (ast.type === "call" && (
+    if (ast.type === "call" && ast.function.schema === "public" && (
       ast.function.name === "json_matches_schema" || ast.function.name === "jsonb_matches_schema"
     )) {
-      // The PostgreSQL deparser can omit a visible function's schema qualifier.
-      // Compare the arguments structurally so the JSON Schema literal stays intact.
+      // The default search path makes public functions visible unqualified.
       return stripRedundantOuterParens(toSql.expr({ ...ast, function: { name: ast.function.name } }))
     }
-    return canonicalizeDdlExpressionSql(toSql.expr(ast))
+    return stripRedundantOuterParens(toSql.expr(ast))
   } catch {
-    return canonicalizeDdlExpressionSql(rendered)
+    return normalizeUnparsed(rendered)
   }
 }

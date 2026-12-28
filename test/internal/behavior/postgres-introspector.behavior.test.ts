@@ -22,6 +22,11 @@ describe("postgres introspector", () => {
             }
           ] as unknown as ReadonlyArray<Row>)
         }
+        if (statement.includes("from pg_catalog.pg_type t") || statement.includes("from pg_class v") ||
+          statement.includes("from pg_catalog.pg_sequence s") || statement.includes("from pg_catalog.pg_extension e") ||
+          statement.includes("from pg_catalog.pg_namespace")) {
+          return Effect.succeed([] as ReadonlyArray<Row>)
+        }
         if (statement.includes("from pg_attribute a")) {
           return Effect.succeed([
             {
@@ -99,6 +104,36 @@ describe("postgres introspector", () => {
           })
         ]
       })
+    ])
+  })
+
+  test("groups domain checks by schema and name even without tables", async () => {
+    const row = {
+      schema_name: "billing", type_name: "Count", type_kind: "d", base_type: "integer",
+      enum_label: null, nullable: true, default_sql: "1"
+    }
+    const sql = {
+      unsafe(statement: string) {
+        if (statement.includes("from pg_catalog.pg_type t")) {
+          return Effect.succeed([
+            { ...row, check_name: "min", check_sql: "VALUE > 0", validated: true },
+            { ...row, check_name: "max", check_sql: "VALUE <= 100", validated: false },
+            { ...row, schema_name: "other", check_name: null, check_sql: null, validated: null }
+          ])
+        }
+        return Effect.succeed([])
+      }
+    } as unknown as SqlClient.SqlClient
+    const model = await Effect.runPromise(introspectPostgresSchema().pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+    expect(model.domains).toEqual([
+      {
+        kind: "domain", managed: false, schemaName: "billing", name: "Count", baseType: "integer", nullable: true, defaultSql: "1",
+        checks: [{ name: "min", sql: "VALUE > 0" }, { name: "max", sql: "VALUE <= 100", validated: false }]
+      },
+      {
+        kind: "domain", managed: false, schemaName: "other", name: "Count", baseType: "integer", nullable: true, defaultSql: "1",
+        checks: []
+      }
     ])
   })
 

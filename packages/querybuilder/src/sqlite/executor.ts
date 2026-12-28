@@ -1,10 +1,12 @@
-import * as Effect from "effect/Effect"
-import * as SqlClient from "effect/sql/SqlClient"
-import * as Stream from "effect/Stream"
+import type * as Effect from "effect/Effect"
+import type * as SqlClient from "effect/sql/SqlClient"
 
+import { sqlClientDriver } from "../internal/execution/sql-client.js"
 import * as CoreExecutor from "../internal/executor.js"
+import type { ErrorFor } from "../internal/execution/contract.js"
+import { driverExecutor, driverFor, type DialectDriver } from "../internal/execution/driver.js"
 import * as RowDecoder from "../internal/row-decoder.js"
-import * as CoreQuery from "../internal/query/plan.js"
+import type * as CoreQuery from "../internal/query/plan.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import type * as Expression from "../internal/scalar.js"
 import type { SqliteDatatypeFamily, SqliteDatatypeKind } from "./datatypes/spec.js"
@@ -32,13 +34,20 @@ export interface MakeOptions<Error = never, Context = never> {
   readonly driverMode?: RowDecoder.DriverMode
   /** Retain rejected values in schema issues for local debugging. */
   readonly reportInput?: boolean
+  /** Mappings for the default renderer. Explicit renderers and compiled statements carry their own. */
   readonly valueMappings?: ValueMappings
 }
 /** Standard composed error shape for SQLite executors. */
-export type SqliteExecutorError = SqliteDriverError | RowDecodeError
+export type SqliteExecutorError = SqliteDriverError | RowDecodeError | CoreExecutor.CompileError
 /** Read-query error surface emitted by built-in SQLite executors. */
 export type SqliteQueryError<PlanValue extends CoreQuery.Plan.Any> =
-  Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read"> extends never ? SqliteReadQueryError | RowDecodeError : SqliteExecutorError
+  ErrorFor<PlanValue, SqliteReadQueryError | RowDecodeError | CoreExecutor.CompileError, SqliteExecutorError>
+
+export {
+  readOnly, requireMutationFilter, withObserver, withPolicy, withTracing,
+  ParameterEncodingError, QueryRenderError, UnsupportedCapabilityError,
+  type ExecutionEvent, type ExecutionObserver, type ExecutionPolicy, type QueryPolicyError
+} from "../internal/executor.js"
 
 /** Pipeable execution cardinality helpers. */
 export const atMostOne = CoreExecutor.atMostOne
@@ -49,28 +58,10 @@ export const nonEmpty = CoreExecutor.nonEmpty
 export const withTransaction = CoreExecutor.withTransaction
 
 /** SQLite executor whose error channel narrows based on the query plan. */
-export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<"sqlite", SqliteQueryError<any>, Context> {
-  readonly dialect: "sqlite"
-  execute<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "sqlite">
-  ): Effect.Effect<CoreQuery.ResultRows<PlanValue>, SqliteQueryError<PlanValue>, Context>
-  executeResult<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "sqlite">
-  ): Effect.Effect<CoreExecutor.ExecutionResult<CoreQuery.ResultRow<PlanValue>>, SqliteQueryError<PlanValue>, Context>
-  prepare<PlanValue extends CoreQuery.Plan.Any>(
-    plan: CoreQuery.DialectCompatiblePlan<PlanValue, "sqlite">
-  ): CoreExecutor.PreparedQuery<CoreQuery.ResultRow<PlanValue>, SqliteQueryError<PlanValue>, Context>
-  stream<PlanValue extends CoreQuery.Plan.Any>(
-    plan: Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read" | "locking"> extends never
-      ? CoreQuery.DialectCompatiblePlan<PlanValue, "sqlite">
-      : never
-  ): Stream.Stream<CoreQuery.ResultRow<PlanValue>, SqliteQueryError<PlanValue>, Context>
-  explain<PlanValue extends CoreQuery.Plan.Any>(
-    plan: Exclude<CoreQuery.CapabilitiesOfPlan<PlanValue>, "read" | "locking"> extends never
-      ? CoreQuery.DialectCompatiblePlan<PlanValue, "sqlite">
-      : never
-  ): Effect.Effect<ReadonlyArray<FlatRow>, SqliteQueryError<PlanValue>, Context>
-}
+export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<
+  "sqlite", SqliteExecutorError, Context, SqliteReadQueryError | RowDecodeError | CoreExecutor.CompileError,
+  undefined
+> {}
 
 /**
  * Creates the standard SQLite executor pipeline.
@@ -79,31 +70,21 @@ export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<"s
  * `effect/sql` `SqlClient`. Advanced callers can override the renderer,
  * driver, or both.
  */
-export function make(): QueryExecutor<SqlClient.SqlClient>
-export function make(options: {
-  readonly renderer?: Renderer
-  readonly driverMode?: RowDecoder.DriverMode
-  readonly reportInput?: boolean
-  readonly valueMappings?: ValueMappings
-}): QueryExecutor<SqlClient.SqlClient>
 export function make<Error = never, Context = never>(
-  options: {
-    readonly renderer?: Renderer
-    readonly driver: Driver<Error, Context>
-    readonly driverMode?: RowDecoder.DriverMode
-    readonly reportInput?: boolean
-    readonly valueMappings?: ValueMappings
-  }
+  options: MakeOptions<Error, Context> & { readonly driver: Driver<Error, Context> }
 ): QueryExecutor<Context>
 export function make<Error = never, Context = never>(
+  options?: MakeOptions<Error, Context>
+): QueryExecutor<SqlClient.SqlClient | Context>
+export function make<Error = never, Context = never>(
   options: MakeOptions<Error, Context> = {}
-): QueryExecutor<any> {
+): QueryExecutor<SqlClient.SqlClient | Context> {
   const renderer = options.renderer ?? CoreRenderer.makeTrusted(
     "sqlite",
     (plan) => renderSqlitePlan(plan, { valueMappings: options.valueMappings })
   )
   if (options.driver) return fromDriver(renderer, options.driver, options)
-  return fromDriver(renderer, sqlClientDriver(), options)
+  return fromDriver(renderer, sqlClientDriver("sqlite"), options)
 }
 
 /** Creates a SQLite-specialized executor from a typed implementation callback. */
@@ -115,148 +96,20 @@ export const custom = <
     plan: CoreQuery.DialectCompatiblePlan<PlanValue, "sqlite">
   ) => Effect.Effect<CoreQuery.ResultRows<PlanValue>, Error, Context>
 ): Executor<Error, Context> =>
-  CoreExecutor.make("sqlite", execute as any) as Executor<Error, Context>
-
-type DriverExecute<Error, Context> = <Row>(
-  query: CoreRenderer.RenderedQuery<Row, "sqlite">
-) => Effect.Effect<ReadonlyArray<FlatRow>, Error, Context>
-
-type DriverHandlers<Error, Context> = {
-  readonly execute: DriverExecute<Error, Context>
-  readonly executeResult?: <Row>(
-    query: CoreRenderer.RenderedQuery<Row, "sqlite">
-  ) => Effect.Effect<CoreExecutor.DriverResult, Error, Context>
-  readonly stream: <Row>(
-    query: CoreRenderer.RenderedQuery<Row, "sqlite">
-  ) => Stream.Stream<FlatRow, Error, Context>
-}
+  CoreExecutor.make("sqlite", execute)
 
 /** Constructs a SQLite-specialized SQL driver. */
-export function driver<
-  Error = never,
-  Context = never
->(
-  execute: DriverExecute<Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  handlers: DriverHandlers<Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  dialect: "sqlite",
-  execute: DriverExecute<Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  dialect: "sqlite",
-  handlers: DriverHandlers<Error, Context>
-): Driver<Error, Context>
-export function driver<
-  Error = never,
-  Context = never
->(
-  dialectOrExecute: "sqlite" | DriverExecute<Error, Context> | DriverHandlers<Error, Context>,
-  maybeExecute?: DriverExecute<Error, Context> | DriverHandlers<Error, Context>
-): Driver<Error, Context> {
-  const executeOrHandlers = typeof dialectOrExecute === "string" ? maybeExecute : dialectOrExecute
-  return typeof executeOrHandlers === "function"
-    ? CoreExecutor.driver("sqlite", executeOrHandlers)
-    : CoreExecutor.driver("sqlite", executeOrHandlers as DriverHandlers<Error, Context>)
-}
+export const driver: DialectDriver<"sqlite"> = driverFor("sqlite")
 
-const fromDriver = <
-  Error = never,
-  Context = never
->(
+const fromDriver = <Error, Context>(
   renderer: Renderer,
-  sqlDriver: Driver<Error, Context>,
-  options: RowDecoder.DecodeOptions = {}
-): QueryExecutor<Context> => {
-  const renderedCache = new WeakMap<object, CoreRenderer.RenderedQuery<any, "sqlite">>()
-  const render = (plan: CoreQuery.Plan.Any) => {
-    const cached = renderedCache.get(plan)
-    if (cached !== undefined) {
-      return cached
-    }
-    const rendered = renderer.render(plan as any)
-    renderedCache.set(plan, rendered)
-    return rendered
-  }
-  const mapExecutionError = (
-    error: unknown,
-    rendered: CoreRenderer.RenderedQuery<any, "sqlite">,
-    plan: CoreQuery.Plan.Any
-  ) => {
-    if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "RowDecodeError") {
-      return error as RowDecodeError
-    }
+  driver: Driver<Error, Context>,
+  decode: RowDecoder.DecodeOptions
+): QueryExecutor<Context> => driverExecutor(renderer, driver, {
+  dialect: "sqlite",
+  decode,
+  normalize(error, rendered, write) {
     const normalized = normalizeSqliteDriverError(error, rendered)
-    return CoreExecutor.hasWriteCapability(plan)
-      ? normalized
-      : narrowSqliteDriverErrorForReadQuery(normalized)
+    return write ? normalized : narrowSqliteDriverErrorForReadQuery(normalized)
   }
-  return CoreExecutor.withResultContracts({
-    dialect: "sqlite",
-    execute(plan) {
-      const rendered = render(plan)
-      return sqlDriver.execute(rendered).pipe(
-        Effect.flatMap((rows) => Effect.try({
-          try: () => RowDecoder.decodeRows(rendered, plan, rows, options),
-          catch: (error) => error as RowDecodeError
-        })),
-        Effect.mapError((error) => mapExecutionError(error, rendered, plan))
-      ) as Effect.Effect<any, any, Context>
-    },
-    executeResult(plan) {
-      const rendered = render(plan)
-      const result = sqlDriver.executeResult
-        ? sqlDriver.executeResult(rendered)
-        : Effect.map(sqlDriver.execute(rendered), (rows) => ({ rows }))
-      return result.pipe(
-        Effect.flatMap(({ rows, ...metadata }) => Effect.try({
-          try: () => ({
-            ...metadata,
-            rows: RowDecoder.decodeRows(rendered, plan, rows, options)
-          }),
-          catch: (error) => error as RowDecodeError
-        })),
-        Effect.mapError((error) => mapExecutionError(error, rendered, plan))
-      ) as Effect.Effect<any, any, Context>
-    },
-    stream(plan) {
-      const rendered = render(plan)
-      return sqlDriver.stream(rendered).pipe(
-        Stream.mapArrayEffect((rows) => Effect.try({
-          try: () => RowDecoder.decodeRows(rendered, plan, rows, options) as never,
-          catch: (error) => error as RowDecodeError
-        })),
-        Stream.mapError((error) => mapExecutionError(error, rendered, plan))
-      ) as Stream.Stream<any, any, Context>
-    },
-    explain(plan, options) {
-      const rendered = CoreExecutor.explainQuery(render(plan), options)
-      return sqlDriver.execute(rendered).pipe(
-        Effect.mapError((error) => mapExecutionError(error, rendered, plan))
-      ) as Effect.Effect<any, any, Context>
-    }
-  }) as QueryExecutor<Context>
-}
-
-const executeSql = (query: CoreRenderer.RenderedQuery<any, "sqlite">) =>
-  SqlClient.SqlClient.pipe(
-    Effect.flatMap((sql) => sql.unsafe<FlatRow>(query.sql, [...query.params]))
-  )
-
-const sqlClientDriver = (): Driver<any, SqlClient.SqlClient> =>
-  driver({
-    execute: executeSql,
-    // SQLite reads are buffered; this does not acquire a streaming cursor.
-    stream: (query) => executeSql(query).pipe(Stream.fromIterableEffect)
-  })
+})

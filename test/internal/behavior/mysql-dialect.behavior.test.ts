@@ -571,7 +571,7 @@ describe("mysql dialect behavior", () => {
     )
 
     expect(() => Mysql.Renderer.make().render(plan)).toThrow(
-      "Unsupported mysql returning"
+      "Unsupported mysql data-modifying cte"
     )
   })
 
@@ -770,32 +770,20 @@ describe("mysql dialect behavior", () => {
     )
   })
 
-  test("renders mysql joined update modifiers order and limit", () => {
+  test("renders joined update modifiers but rejects ORDER BY and LIMIT", () => {
     const { users, posts } = makeMysqlSocialGraph()
-
-    const plan = StdRoot.Query.limit(2)(
-      StdRoot.Query.orderBy(posts.id)(
-        StdRoot.Query.lock("lowPriority")(
-          StdRoot.Query.where(StdRoot.Query.eq(posts.title, "hello"))(
-            StdRoot.Query.innerJoin(posts, StdRoot.Query.eq(posts.userId, users.id))(
-              StdRoot.Query.update(users, {
-                email: "author@example.com"
-              })
-            )
-          )
-        )
-      )
+    const plan = StdRoot.Query.update(users, { email: "author@example.com" }).pipe(
+      StdRoot.Query.innerJoin(posts, StdRoot.Query.eq(posts.userId, users.id)),
+      StdRoot.Query.where(StdRoot.Query.eq(posts.title, "hello")),
+      Mysql.Query.lowPriority
     )
-
-    const rendered = Mysql.Renderer.make().render(plan)
-
+    const rendered = render(plan)
     expect(rendered.sql).toBe(
-      "update low_priority `users` inner join `posts` on (`posts`.`userId` = `users`.`id`) set `email` = ? where (`posts`.`title` = ?) order by `posts`.`id` asc limit 2"
+      "update low_priority `users` inner join `posts` on (`posts`.`userId` = `users`.`id`) set `users`.`email` = ? where (`posts`.`title` = ?)"
     )
-    expect(rendered.params).toEqual([
-      "author@example.com",
-      "hello"
-    ])
+    expect(rendered.params).toEqual(["author@example.com", "hello"])
+    expect(() => render(plan.pipe(Mysql.Query.orderBy(posts.id)))).toThrow("Unsupported mysql mutation order")
+    expect(() => render(plan.pipe(Mysql.Query.limit(2)))).toThrow("Unsupported mysql mutation limit")
   })
 
   test("renders mysql multi-table update assignments", () => {
@@ -823,29 +811,20 @@ describe("mysql dialect behavior", () => {
     ])
   })
 
-  test("renders mysql joined delete modifiers order and limit", () => {
+  test("renders joined delete modifiers but rejects ORDER BY and LIMIT", () => {
     const { users, posts } = makeMysqlSocialGraph()
-
-    const plan = StdRoot.Query.limit(3)(
-      StdRoot.Query.orderBy(posts.id, "desc")(
-        StdRoot.Query.lock("quick")(
-          StdRoot.Query.where(StdRoot.Query.eq(posts.title, "hello"))(
-            StdRoot.Query.innerJoin(posts, StdRoot.Query.eq(posts.userId, users.id))(
-              StdRoot.Query.delete(users)
-            )
-          )
-        )
-      )
+    const plan = StdRoot.Query.delete(users).pipe(
+      StdRoot.Query.innerJoin(posts, StdRoot.Query.eq(posts.userId, users.id)),
+      StdRoot.Query.where(StdRoot.Query.eq(posts.title, "hello")),
+      Mysql.Query.quick
     )
-
-    const rendered = Mysql.Renderer.make().render(plan)
-
+    const rendered = render(plan)
     expect(rendered.sql).toBe(
-      "delete quick `users` from `users` inner join `posts` on (`posts`.`userId` = `users`.`id`) where (`posts`.`title` = ?) order by `posts`.`id` desc limit 3"
+      "delete quick `users` from `users` inner join `posts` on (`posts`.`userId` = `users`.`id`) where (`posts`.`title` = ?)"
     )
-    expect(rendered.params).toEqual([
-      "hello"
-    ])
+    expect(rendered.params).toEqual(["hello"])
+    expect(() => render(plan.pipe(Mysql.Query.orderBy(posts.id)))).toThrow("Unsupported mysql mutation order")
+    expect(() => render(plan.pipe(Mysql.Query.limit(3)))).toThrow("Unsupported mysql mutation limit")
   })
 
   test("renders mysql multi-table delete targets", () => {
@@ -1095,7 +1074,7 @@ describe("mysql dialect behavior", () => {
     expect(() => mysqlDialect.renderExpression(unsupportedExpression, {
       params: [],
       ctes: [],
-      cteNames: new Set<string>()
+      cteSources: new Map()
     }, mysqlDialect)).toThrow(
       "Unsupported expression for SQL rendering"
     )

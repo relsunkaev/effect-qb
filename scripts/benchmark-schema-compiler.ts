@@ -10,8 +10,9 @@ try {
   const entry = join(directory, "benchmark.mjs")
   await build({ entryPoints: ["scripts/fixtures/schema-compiler-benchmark.ts"], outfile: entry,
     bundle: true, platform: "node", format: "esm", packages: "external" })
+  const flags = process.argv.includes("--check") ? ["--check"] : []
   for (const mode of ["interpreted", "jit", "jit", "interpreted"]) {
-    const proc = Bun.spawn([node, entry, mode], { stdout: "inherit", stderr: "inherit" })
+    const proc = Bun.spawn([node, entry, mode, ...flags], { stdout: "inherit", stderr: "inherit" })
     if (await proc.exited !== 0) throw new Error(`Benchmark failed: ${mode}`)
   }
 } finally {

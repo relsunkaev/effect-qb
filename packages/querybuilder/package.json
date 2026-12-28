@@ -1,6 +1,6 @@
 {
   "name": "effect-qb",
-  "version": "0.26.1",
+  "version": "0.27.0",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
@@ -25,6 +25,18 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./query": {
+      "types": "./dist/standard/query.d.ts",
+      "import": "./dist/standard/query.js"
+    },
+    "./inspection": {
+      "types": "./dist/inspection.d.ts",
+      "import": "./dist/inspection.js"
+    },
+    "./statement": {
+      "types": "./dist/statement.d.ts",
+      "import": "./dist/statement.js"
+    },
     "./postgres": {
       "types": "./dist/postgres.d.ts",
       "import": "./dist/postgres.js"
@@ -32,6 +44,10 @@
     "./postgres/metadata": {
       "types": "./dist/postgres/metadata.d.ts",
       "import": "./dist/postgres/metadata.js"
+    },
+    "./postgres/trigram": {
+      "types": "./dist/postgres/trigram.d.ts",
+      "import": "./dist/postgres/trigram.js"
     },
     "./mysql": {
       "types": "./dist/mysql.d.ts",
@@ -55,7 +71,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
-    "prepack": "bun run build"
+    "prepack": "bun run build && bunx tsgo -p tsconfig.declarations.json"
   },
   "devDependencies": {
     "@types/bun": "latest",

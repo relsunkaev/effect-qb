@@ -20,6 +20,7 @@ you choose the joins, predicates, transaction boundaries, and database client.
 - [Query Lifecycle](#query-lifecycle)
   - [Writing Queries](#writing-queries)
   - [Rendering SQL](#rendering-sql)
+  - [Reusable Statements](#reusable-statements)
   - [Executing Queries](#executing-queries)
 - [Type Safety](#type-safety)
   - [Table Shape and Payloads](#table-shape-and-payloads)
@@ -1221,6 +1222,46 @@ nested result shape described by the query plan.
 
 </details>
 
+### Reusable Statements
+
+Use `Statement.make` when only the inputs change between executions. Each
+parameter gets its SQL type, nullability and Effect codec from a column. Build
+the query once, then supply a fresh object for each call.
+
+```ts
+import { Column, Query, Statement, Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const books = Table.make("books", {
+  id: Column.int().pipe(Column.primaryKey),
+  title: Column.text()
+})
+
+const byId = Statement.make({ id: books.id }, ({ id }) =>
+  Query.select({ title: books.title }).pipe(
+    Query.from(books),
+    Query.where(Query.eq(books.id, id))
+  )
+)
+
+const reader = Pg.Executor.make().pipe(Pg.Executor.readOnly)
+const lookup = reader.prepare(byId)
+const first = lookup.execute({ id: 10 })
+const second = lookup.execute({ id: 20 })
+
+const compiled = Pg.Compiler.compile(byId)
+const bound = compiled.bind({ id: 30 })
+const third = reader.execute(bound)
+```
+
+You can also compile a fixed query and call `bind()` without arguments.
+Use `compileEffect` and `bindEffect` to handle failures in Effect. The executor
+already handles these failures in its error channel. Execution still requires
+a driver or a SQL client.
+
+See [Query compilation](docs/query-compilation.md) for inspection, result
+schemas, deployment requirements, tracing, and policies.
+
 ### Executing Queries
 
 A concrete executor returns **Effects**, not rows that have already been read.
@@ -2031,9 +2072,9 @@ Dialect modules expose:
 
 | Module | Adds |
 | --- | --- |
-| `effect-qb/postgres` | Postgres aggregates, case conversion, clock functions, `divide`/`round`/`modulo`, function calls and explicit window frames including `groups`, column extensions, option modifiers, JSON/jsonb helpers, type witnesses, schemas, enums, sequences, renderer, executor |
-| `effect-qb/mysql` | MySQL aggregates, case conversion, clock functions, `divide`/`round`/`modulo`, function calls and explicit `rows`/`range` window frames, column extensions, JSON helpers, type witnesses, renderer, executor |
-| `effect-qb/sqlite` | SQLite aggregates, case conversion, clock functions, `divide`/`round`/`modulo`, function calls and explicit window frames including `groups`, column extensions, JSON helpers, type witnesses, renderer, executor |
+| `effect-qb/postgres` | Postgres aggregates, case conversion, clock functions, `divide`/`round`/`modulo`, function calls and explicit window frames including `groups`, column extensions, option modifiers, JSON/jsonb helpers, type witnesses, schemas, enums, sequences, renderer, compiler, executor |
+| `effect-qb/mysql` | MySQL aggregates, case conversion, clock functions, `divide`/`round`/`modulo`, function calls and explicit `rows`/`range` window frames, column extensions, JSON helpers, type witnesses, renderer, compiler, executor |
+| `effect-qb/sqlite` | SQLite aggregates, case conversion, clock functions, `divide`/`round`/`modulo`, function calls and explicit window frames including `groups`, column extensions, JSON helpers, type witnesses, renderer, compiler, executor |
 
 Portable columns and tables are created from `effect-qb`, not from dialect
 modules. For example, use `Column.uuid()`, not `Pg.Column.uuid()`.
@@ -2041,7 +2082,9 @@ modules. For example, use `Column.uuid()`, not `Pg.Column.uuid()`.
 ### Postgres
 
 Postgres adds `jsonb`, arrays, identity columns, richer index metadata, custom
-type witnesses, schemas, enums, and sequences.
+type witnesses, schemas, enums, domains, sequences, and typed views.
+See [PostgreSQL extensions](docs/postgres-extensions.md) for defining a
+function, operator or custom type and using the optional trigram module.
 
 #### jsonb and Table Extensions
 
@@ -2100,9 +2143,26 @@ const events = Table.make("events", {
 
 The modifier also works with `Column.json(...)`. It derives a Draft 2020-12
 JSON Schema from the column codec's encoded shape, so `quantity` in this
-example is checked as a JSON string. Effect's conversion is best-effort.
-Custom Effect filters can require additional application validation. To
-override the generated document, pass `{ schema: myJsonSchema }`.
+example is checked as a JSON string. PostgreSQL accepts `"abc"` with that
+check. Effect 4.2.2 decodes it to `NaN`. Use `Schema.FiniteFromString` to
+reject non-finite values when decoding. To enforce a specific spelling in
+PostgreSQL as well, supply a JSON Schema with a pattern. This example
+requires one or more decimal digits.
+
+```ts
+const quantity = Pg.Column.jsonb(payloadCodec).pipe(
+  Pg.Column.checkJsonSchema({
+    schema: {
+      type: "object",
+      required: ["quantity"],
+      properties: { quantity: { type: "string", pattern: "^[0-9]+$" } }
+    }
+  })
+)
+```
+
+An explicit document replaces the generated one. Some Effect filters and
+transforms still require application validation.
 
 The default constraint name is `<column>_json_schema_check`. Pass `{ name }`
 to set it explicitly. Use `Column.nullable` to allow SQL `NULL`. A JSON `null`
@@ -2115,7 +2175,23 @@ With the option omitted, PostgreSQL uses the migration connection's
 For table-level constraints, compose `Pg.Json.matchesSchema` or
 `Pg.Jsonb.matchesSchema` with `Check.make`.
 
-Use a PostgreSQL domain to share the rule across columns. Create the domain in
+To share this rule across several tables, declare a domain once. The
+[companion schema tool](packages/database/README.md) can plan its creation
+before its tables. Export the declarations from a file it scans.
+
+```ts
+import * as Schema from "effect/Schema"
+import * as Pg from "effect-qb/postgres"
+
+const app = Pg.Schema.make("app")
+const codec = Schema.Struct({ quantity: Schema.NumberFromString })
+export const payload = app.domain("event_payload",
+  Pg.Column.jsonb(codec).pipe(Pg.Column.checkJsonSchema())
+)
+export const deliveries = app.table("deliveries", { payload: payload.column() })
+```
+
+If you manage the domain with SQL yourself, create it in
 your migration before creating tables that use it.
 
 ```sql
@@ -2198,7 +2274,7 @@ const readDocs = Query.select({
 }).pipe(Query.from(docs))
 
 const rendered = My.Renderer.make().render(readDocs)
-// select `docs`.`id` as `id`, json_unquote(json_extract(`docs`.`payload`, ?)) as `title` from `docs`
+// MySQL preserves JSON null as SQL NULL and unquotes the title as text.
 ```
 
 Use root `Json` for portable JSON access and construction. Reach for `My.Json`
@@ -2237,7 +2313,7 @@ const readDocs = Query.select({
 }).pipe(Query.from(docs))
 
 const rendered = Sq.Renderer.make().render(readDocs)
-// select "docs"."id" as "id", json_extract("docs"."payload", ?) as "city" from "docs"
+// SQLite returns SQL text for Json.text, including numeric and boolean paths.
 ```
 
 Use root `Json` for portable JSON access and construction. Reach for `Sq.Json`
@@ -2695,11 +2771,12 @@ const rendered = Pg.Renderer.make().render(recent)
 
 ### Limitations
 
-- Standard plans are portable only while they stay on the root API surface.
+- Root plans can require features that only some engines implement. For
+  example, `Query.returning` excludes MySQL. Use `Query.DialectsOf<typeof plan>`
+  in types or `Query.analyze(plan).dialects` at runtime.
 - Dialect-specific helpers narrow plans to that dialect.
 - MySQL and SQLite do not have Postgres-style schema namespaces, enums, or
   sequences.
-- MySQL does not support every mutation `returning` shape.
 - SQLite has type-affinity and SQL feature limits that differ from server
   databases.
 - `effect-qb` is not a migration CLI. See `effect-db` for that companion
@@ -2726,7 +2803,10 @@ Root modules:
 | `Column` | portable column definitions and modifiers |
 | `Table` | portable table definitions, aliases, derived schemas |
 | `PrimaryKey`, `Unique`, `Index`, `ForeignKey`, `Check` | portable table-level options |
-| `Query` | portable query construction DSL |
+| `Query` | query construction, required SQL features and inferred results |
+| `Analysis` | dependencies, reads, writes and bind occurrences |
+| `Statement` | named parameters for reusable SQL |
+| `Projection` | result schemas, column metadata and driver row decoders |
 | `Type` | portable database-type witnesses for casts and typed references |
 | `Cast` | checked explicit database-type conversion |
 | `Function` | portable SQL function expressions |
@@ -2743,9 +2823,13 @@ Concrete modules:
 
 | Module | Purpose |
 | --- | --- |
-| `effect-qb/postgres` | Postgres-specific columns, option modifiers, query helpers, Postgres-only JSON/jsonb, Postgres-only type witnesses, schemas, renderer, executor |
-| `effect-qb/mysql` | MySQL-specific helpers, MySQL-only JSON helpers, MySQL-only type witnesses, renderer, executor |
-| `effect-qb/sqlite` | SQLite-specific helpers, SQLite-only JSON helpers, SQLite-only type witnesses, renderer, executor |
+| `effect-qb/query` | direct imports of query builders |
+| `effect-qb/statement` | direct imports of statement builders |
+| `effect-qb/inspection` | server version, extension and feature checks |
+| `effect-qb/postgres/trigram` | operators and functions for pg_trgm |
+| `effect-qb/postgres` | Postgres-specific columns, option modifiers, query helpers, Postgres-only JSON/jsonb, Postgres-only type witnesses, schemas, renderer, compiler, executor |
+| `effect-qb/mysql` | MySQL-specific helpers, MySQL-only JSON helpers, MySQL-only type witnesses, renderer, compiler, executor |
+| `effect-qb/sqlite` | SQLite-specific helpers, SQLite-only JSON helpers, SQLite-only type witnesses, renderer, compiler, executor |
 | `effect-qb/postgres/metadata` | Postgres metadata normalization helpers |
 
 ### Development
@@ -2755,12 +2839,18 @@ bun install
 bun run build
 bun test
 bun run test:types
+bun run test:budgets
 bun run test:integration
 bun run test:pack
 ```
 
 This repository uses Bun and `tsgo`. Do not add `tsc`-based scripts or docs
 unless there is a specific reason.
+
+The integration command uses Docker for PostgreSQL 16 and MySQL 8.4. Its
+PostgreSQL fixture includes a checksum-pinned build of
+[`pg_jsonschema`](https://github.com/supabase/pg_jsonschema/releases/tag/v0.3.4)
+for Linux amd64 and arm64. The extension is optional in applications.
 
 The main test areas are:
 
@@ -2796,6 +2886,12 @@ comparison used five runs per revision. The second used three alternating
 batches per revision, each with five runs. Times are medians within each batch
 and across batches. [First comparison](https://github.com/relsunkaev/effect-qb/compare/a2e3981c...e65a1439)
 · [Second comparison](https://github.com/relsunkaev/effect-qb/compare/e65a1439...199676a1)
+
+`bun run test:budgets` checks the original workloads and an additional
+query that combines a CTE, conditional filtering, JSON, a named statement
+and bound execution. It limits type instantiations and declaration size,
+then compares rendering and row decoding with a direct Effect codec.
+The packed tests check runtime bundle sizes and excluded imports.
 
 To reproduce from a checkout with dependencies installed, run:
 

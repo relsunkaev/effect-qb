@@ -42,10 +42,7 @@ type MysqlJsonWitness = Expression.DbType.Base<"mysql", "json"> & {
 mysqlDatatypeModule.json = () => ({
   ...baseDatatypes.json(),
   driverValueMapping: {
-    toDriver: (value: unknown) =>
-      value !== null && typeof value === "object"
-        ? JSON.stringify(value)
-        : value
+    toDriver: (value: unknown) => JSON.stringify(value)
   }
 }) as MysqlJsonWitness
 
