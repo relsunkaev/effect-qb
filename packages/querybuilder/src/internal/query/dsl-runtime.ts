@@ -11,7 +11,7 @@ import type {
   DialectAsStringExpression,
   QuantifiedComparisonOperator
 } from "./dsl-expression-types.js"
-import type { JsonDbOfExpression,JsonExpressionLike } from "./dsl-json-types.js"
+import type { JsonDbOfExpression, JsonExpressionLike, JsonConversion, JsonValueExpression, JsonValueInput } from "./dsl-json-types.js"
 import { makeDialectColumn,makeDialectLiteral,type DialectLiteralExpression,type QueryDialectProfile } from "./literal.js"
 import * as CoreQuery from "./plan.js"
 
@@ -100,6 +100,39 @@ export const isJsonExpressionValue = (value: unknown): value is JsonExpressionLi
     const dbType = value[Expression.TypeId].dbType as { readonly variant?: string; readonly kind?: string }
     return dbType.variant === "json" || dbType.variant === "jsonb" || dbType.kind === "json" || dbType.kind === "jsonb"
   })()
+
+/** Constructors preserve JSON operands. Explicit conversions change the stored variant. */
+export function jsonInput<D extends string, Value extends JsonValueInput>(
+  value: Value, dbType: Expression.DbType.Json<D, "json">
+): JsonValueExpression<D, Value>
+export function jsonInput<
+  Value extends JsonValueInput,
+  Db extends Expression.DbType.Json<any, any>,
+  Kind extends "jsonToJson" | "jsonToJsonb"
+>(value: Value, dbType: Db, conversion: Kind): JsonConversion<Db["dialect"], Value, Db, Kind>
+export function jsonInput(
+  value: JsonValueInput,
+  dbType: Expression.DbType.Json<any, any>,
+  conversion?: "jsonToJson" | "jsonToJsonb"
+): Expression.Any {
+  if (isJsonExpressionValue(value) && (!conversion || jsonDbTypeOf(value).variant === dbType.variant)) {
+    return value
+  }
+  if (!isExpressionValue(value)) {
+    return withJsonPathAccess(CoreQuery.makeExpression({
+      runtime: value,
+      dbType,
+      nullability: value === null ? "always" : "never",
+      dialect: dbType.dialect,
+      kind: "scalar",
+      dependencies: {}
+    }, { kind: "literal", value }))
+  }
+  const { nullability, dialect, kind, dependencies } = value[Expression.TypeId]
+  return withJsonPathAccess(CoreQuery.makeExpression({
+    runtime: undefined, dbType, nullability, dialect, kind, dependencies
+  }, { kind: conversion ?? "jsonToJson", value }))
+}
 
 export const isJsonPathValue = (value: unknown): value is JsonPath.Path<any> =>
   value !== null && typeof value === "object" && JsonPath.TypeId in value

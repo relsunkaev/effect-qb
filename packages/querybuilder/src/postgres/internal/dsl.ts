@@ -4,9 +4,7 @@ import type {
   VariadicPredicateExpression as DialectVariadicPredicateExpression
 } from "../../internal/query/dsl-expression-types.js"
 import type {
-  JsonConversion as DialectJsonConversion,
-  JsonMutationResult,
-  JsonValueExpression as DialectJsonValueExpression
+  JsonMutationResult
 } from "../../internal/query/dsl-json-types.js"
 import type {
   BinaryJoinApi as DialectBinaryJoinApi,
@@ -104,7 +102,6 @@ import type {
   JsonPathOutputOf,
   JsonQueryInput,
   JsonQueryValue,
-  JsonRuntime,
   JsonSetGuard,
   JsonSetOutputOf,
   JsonValueInput
@@ -118,8 +115,7 @@ import {
   getMutationColumn,
   isExactJsonPathValue,
   isExactJsonSegmentValue,
-  isExpressionValue,
-  isJsonExpressionValue,
+  jsonInput,
   isJsonPathValue,
   jsonDbTypeOf,
   makeAliasedValuesSource,
@@ -187,7 +183,6 @@ import * as JsonPath from "../../internal/json/path.js"
 import type {
   JsonKeysResult,
   JsonLengthResult,
-  JsonLiteralInput,
   JsonStripNullsResult,JsonTextResult,
   JsonTypeName
 } from "../../internal/json/types.js"
@@ -1020,58 +1015,8 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     Ast
   >
 
-  const makeJsonLiteralExpression = <Value extends JsonLiteralInput>(
-    value: Value,
-    dbType: Expression.DbType.Json<any, any> = jsonDb
-  ) => withJsonPathAccess(CoreQuery.makeExpression({
-    runtime: value as JsonRuntime<Value>,
-    dbType,
-    nullability: (value === null ? "always" : "never") as JsonNullabilityOf<Value>,
-    dialect: profile.dialect as Dialect,
-    kind: "scalar",
-
-    dependencies: {}
-  }, {
-    kind: "literal",
-    value
-  }))
-
-  const wrapJsonExpression = (
-    value: Expression.Any,
-    kind: "jsonToJson" | "jsonToJsonb",
-    dbType: Expression.DbType.Json<any, any>
-  ) => buildJsonNodeExpression(
-    [value],
-    {
-      runtime: undefined as unknown as JsonRuntime<StoredOf<typeof value>>,
-      dbType,
-      nullability: value[Expression.TypeId].nullability as JsonNullabilityOf<JsonRuntime<StoredOf<typeof value>>>,
-    },
-    {
-      kind,
-      value
-    }
-  )
-
-type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpression<Dialect, Value>
-
-  function toJsonValueExpression<Value extends JsonValueInput>(value: Value): JsonValueExpression<Value>
-  function toJsonValueExpression<
-    Value extends JsonValueInput,
-    Kind extends "jsonToJson" | "jsonToJsonb",
-    Db extends Expression.DbType.Json<any, any>
-  >(value: Value, kind: Kind, dbType: Db): JsonConversion<Value, Db, Kind>
-  function toJsonValueExpression(
-    value: JsonValueInput,
-    kind: "jsonToJson" | "jsonToJsonb" = "jsonToJson",
-    dbType: Expression.DbType.Json<any, any> = jsonDb
-  ): Expression.Any {
-    return isJsonExpressionValue(value)
-      ? value
-      : isExpressionValue(value)
-        ? wrapJsonExpression(value, kind, dbType)
-        : makeJsonLiteralExpression(value, dbType)
-  }
+  const toJsonValueExpression = <Value extends JsonValueInput>(value: Value) =>
+    jsonInput(value, jsonDb)
 
   const jsonQueryExpression = <Input extends CoreQuery.StringExpressionInput>(query: Input) =>
     toDialectStringExpression(query)
@@ -1475,7 +1420,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
     ) as unknown as JsonMutationResult<"jsonInsert", JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">, Base, Next>
   }
 
-  const jsonBinary = makeJsonMerge(profile.dialect, jsonbDb, makeJsonLiteralExpression)
+  const jsonBinary = makeJsonMerge(profile.dialect, jsonbDb, toJsonValueExpression)
   const jsonConcat: JsonMergeOperator<Dialect, typeof jsonbDb> = jsonBinary("jsonConcat")
   const jsonMerge: JsonMergeOperator<Dialect, typeof jsonbDb> = jsonBinary("jsonMerge")
 
@@ -1555,15 +1500,13 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
   const jsonbBuildObject = jsonBuildObjectAs(jsonbDb)
   const jsonbBuildArray = jsonBuildArrayAs(jsonbDb)
 
-type JsonConversion<Value extends JsonValueInput, Db extends Expression.DbType.Json<any, any>, Kind extends "jsonToJson" | "jsonToJsonb"> = DialectJsonConversion<Dialect, Value, Db, Kind>
-
   const jsonToJson = <const Value extends JsonValueInput>(
     value: Value
-  ) => toJsonValueExpression(value, "jsonToJson", jsonDb)
+  ) => jsonInput(value, jsonDb, "jsonToJson")
 
   const jsonToJsonb = <const Value extends JsonValueInput>(
     value: Value
-  ) => toJsonValueExpression(value, "jsonToJsonb", jsonbDb)
+  ) => jsonInput(value, jsonbDb, "jsonToJsonb")
 
   const jsonTypeOf = <Base extends JsonExpressionLike<any>>(
     base: Base

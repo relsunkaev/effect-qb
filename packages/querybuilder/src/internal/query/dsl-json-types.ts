@@ -200,7 +200,8 @@ export type JsonConversion<
     Value extends JsonValueInput,
     Db extends Expression.DbType.Json<any, any>,
     Kind extends "jsonToJson" | "jsonToJsonb"
-  > = Value extends JsonExpressionLike<any> ? Value
+  > = Value extends { readonly [Expression.TypeId]: { readonly dbType: { readonly variant: Db["variant"] } } }
+    ? Value
     : WithJsonPathAccess<JsonExpression<
       JsonOutputOfInput<Value>,
       Db,

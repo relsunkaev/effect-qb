@@ -20,6 +20,24 @@ const optional = Table.make("optional_merge_doc", { id: Column.int() })
 const encodedRow = Query.insert(docs, { id: 1, sqlCount: 42, doc: { count: 42 } })
 const nullRow = Query.insert(docs, { id: 2, doc: null })
 
+test("explicit Postgres JSON conversions change the SQL type and return the stored shape", async () => {
+  const codec = Schema.Struct({ count: Schema.NumberFromString })
+  const source = Table.make("conversion_docs", { a: Column.json(codec), b: Pg.Column.jsonb(codec) })
+  const executor = Pg.Executor.make()
+  const binary = Pg.Jsonb.toJsonb(source.a)
+  const json = Json.toJson(source.b)
+  const result = await runPostgres(Effect.gen(function*() {
+    yield* executor.execute(Query.createTable(source))
+    yield* executor.execute(Query.insert(source, { a: { count: 1 }, b: { count: 2 } }))
+    const converted = Query.select({ binary, json }).pipe(Query.from(source))
+    const sql = Pg.Renderer.make().render(converted).sql
+    expect(sql).toContain('to_jsonb("conversion_docs"."a")')
+    expect(sql).toContain('to_json("conversion_docs"."b")')
+    return yield* executor.execute(converted)
+  }).pipe(Effect.ensuring(executor.execute(Query.dropTable(source, { ifExists: true })).pipe(Effect.orDie))))
+  expect(result).toEqual([{ binary: { count: "1" }, json: { count: "2" } }])
+})
+
 test("postgres JSON merge uses shallow key replacement and concatenates arrays", async () => {
   const executor = Pg.Executor.make()
   const result = await runPostgres(Effect.gen(function*() {
