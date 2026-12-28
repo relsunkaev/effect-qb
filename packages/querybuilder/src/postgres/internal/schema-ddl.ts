@@ -42,7 +42,6 @@ const makeExpressionState = (state: Partial<RenderState> = {}): RenderState => (
   ...state,
   params: [],
   ctes: [],
-  cteNames: new Set(),
   cteSources: new Map()
 })
 
@@ -95,15 +94,19 @@ const stripRedundantOuterParens = (value: string): string => {
 
 const canonicalizeDdlExpressionSql = (value: string): string =>
   stripRedundantOuterParens(
-    value
-      .trim()
-      .replace(/\s+/g, " ")
-      .replace(/"[^"]+"\./g, "")
-      .replace(/"([A-Za-z_][A-Za-z0-9_]*)"/g, "$1")
-      .replace(/\bCOLLATE\b/g, "collate")
+    // Quoted identifiers inside regclass literals must survive normalization.
+    value.trim()
+      .split(/('(?:[^']|'')*')/g)
+      .map((part, index) => index % 2 ? part : part
+        .replace(/\s+/g, " ")
+        .replace(/"[^"]+"\./g, "")
+        .replace(/"([A-Za-z_][A-Za-z0-9_]*)"/g, "$1")
+        .replace(/\bCOLLATE\b/g, "collate"))
+      .join("")
       .replace(
-        /cast\(((?:'(?:[^']|'')*'|"[^"]+"|[a-zA-Z_][a-zA-Z0-9_]*|\([^()]+\))) as ([^)]+)\)/gi,
-        (_, expression: string, target: string) => `${expression}::${target.trim()}`
+        /('(?:[^']|'')*')|cast\(((?:'(?:[^']|'')*'|"[^"]+"|[a-zA-Z_][a-zA-Z0-9_]*|\([^()]+\))) as ([^)]+)\)/gi,
+        (_, literal: string | undefined, expression: string, target: string) =>
+          literal ?? `${expression}::${target.trim()}`
       )
   )
 

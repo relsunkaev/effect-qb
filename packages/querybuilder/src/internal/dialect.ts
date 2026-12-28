@@ -8,19 +8,22 @@ import type * as Casing from "./casing.js"
 /**
  * Mutable rendering state shared while serializing SQL for a concrete dialect.
  *
- * Dialect implementations append bound parameter values into `params` and
- * refer to them positionally in the emitted SQL text.
+ * Slots in `params` are allocated during traversal. Final SQL order determines
+ * driver bindings. A nested statement can share slots without sharing scope.
  */
 export interface RenderState {
   readonly params: unknown[]
   readonly valueMappings?: Expression.DriverValueMappings
   readonly casing?: Casing.Options
+  readonly projection?: "client" | "server"
+  readonly root?: RenderState
+  readonly groupedSql?: Map<string, string | undefined>
+  readonly unqualifiedTables?: Set<string>
   readonly ctes: {
     readonly name: string
     readonly sql: string
     readonly recursive?: boolean
   }[]
-  readonly cteNames: Set<string>
   readonly cteSources: Map<string, unknown>
   readonly sourceNames?: Map<string, {
     readonly tableName: string
@@ -36,16 +39,20 @@ export interface RenderValueContext {
   readonly driverValueMapping?: Expression.DriverValueMapping
 }
 
+export const sqlText = (value: string): string => {
+  if (typeof value === "string" && value.includes("\0")) throw new Error("SQL text cannot contain NUL")
+  return value
+}
+
 export const quoteDoubleQuotedIdentifier = (value: string): string => {
-  return `"${value.replaceAll("\"", "\"\"")}"`
+  return `"${sqlText(value).replaceAll("\"", "\"\"")}"`
 }
 
 export const quoteBacktickIdentifier = (value: string): string => {
-  return `\`${value.replaceAll("`", "``")}\``
+  return `\`${sqlText(value).replaceAll("`", "``")}\``
 }
 
-export const renderDbTypeName = (value: string): string =>
-  value
+export const renderDbTypeName = sqlText
 
 export interface RenderedAst {
   readonly sql: string

@@ -48,7 +48,7 @@ describe("postgres dialect behavior", () => {
     const rendered = Postgres.Renderer.make().render(plan)
 
     expect(rendered.sql).toBe(
-      'select true as "truthy", false as "falsy", null as "missing", $1 as "createdAt", $2 as "visits", $3 as "label"'
+      'select true as "truthy", false as "falsy", null as "missing", cast($1 as timestamp) as "createdAt", cast($2 as float8) as "visits", $3 as "label"'
     )
     expect(rendered.params).toEqual([timestamp, 7, "user"])
   })
@@ -125,9 +125,9 @@ describe("postgres dialect behavior", () => {
     const rendered = Postgres.Renderer.make().render(plan)
 
     expect(rendered.sql).toBe(
-      'select ("users"."email" ~ $1) as "matchesExample", count("users"."id") as "userCount" from "users" group by ("users"."email" ~ $2)'
+      'select ("users"."email" ~ $1) as "matchesExample", count("users"."id") as "userCount" from "users" group by ("users"."email" ~ $1)'
     )
-    expect(rendered.params).toEqual(["@example\\.com$", "@example\\.com$"])
+    expect(rendered.params).toEqual(["@example\\.com$"])
   })
 
   test("renders literal-only scalar operators with stable postgres parameter ordering", () => {
@@ -1398,7 +1398,7 @@ describe("postgres dialect behavior", () => {
     expect(() => postgresDialect.renderExpression(unsupportedExpression, {
       params: [],
       ctes: [],
-      cteNames: new Set<string>()
+      cteSources: new Map()
     }, postgresDialect)).toThrow(
       "Unsupported expression for SQL rendering"
     )

@@ -1,7 +1,8 @@
-import * as Query from "../../internal/query/plan.js"
+import type * as Query from "../../internal/query/plan.js"
 import type * as Expression from "../../internal/scalar.js"
 import type * as Casing from "../../internal/casing.js"
-import { type RenderState } from "../../internal/dialect.js"
+import { renderPostgresDdlLiteral } from "../../internal/dialect-renderers/postgres.js"
+import { renderPlan } from "../../internal/sql-fragment.js"
 import { postgresDialect } from "./dialect.js"
 import { type Projection } from "../../internal/projections.js"
 
@@ -29,25 +30,15 @@ export interface PostgresRenderOptions {
 export const renderPostgresPlan = <PlanValue extends Query.Plan.Any>(
   plan: Query.DialectCompatiblePlan<PlanValue, "postgres">,
   options: PostgresRenderOptions = {}
+): PostgresRenderResult =>
+  renderPlan(plan as Query.Plan.Any, postgresDialect, options)
+
+/** CREATE VIEW does not accept driver placeholders. Inline values at the literal boundary. */
+export const renderPostgresView = (
+  plan: Query.Plan.Any,
+  options: PostgresRenderOptions = {}
 ): PostgresRenderResult => {
-  const state: RenderState = {
-    params: [],
-    valueMappings: options.valueMappings,
-    casing: options.casing,
-    ctes: [],
-    cteNames: new Set<string>(),
-    cteSources: new Map<string, unknown>(),
-    sourceNames: new Map()
-  }
-  const rendered = postgresDialect.renderQueryAst(
-    Query.getAst(plan as Query.Plan.Any) as any,
-    state,
-    postgresDialect
-  )
-  return {
-    sql: rendered.sql,
-    params: state.params,
-    projections: rendered.projections,
-    valueMappings: state.valueMappings
-  }
+  const result = renderPlan(plan, { ...postgresDialect, renderLiteral: renderPostgresDdlLiteral }, { ...options, projection: "server" })
+  if (result.params.length > 0) throw new Error("Cannot use bound parameters in a view")
+  return result
 }

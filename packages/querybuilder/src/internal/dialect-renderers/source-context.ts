@@ -136,3 +136,25 @@ export const registerQuerySources = (
     registerSourceReference(ast.using.source, ast.using.tableName, state)
   }
 }
+
+/** Names used here are physical, after casing and before table aliases. */
+export const renderPhysicalTable = (
+  source: unknown,
+  tableName: string,
+  baseTableName: string,
+  state: RenderState,
+  dialect: SqlDialect
+): string => {
+  const table = typeof source === "object" && source !== null && Table.TypeId in source
+    ? source as Table.AnyTable
+    : undefined
+  const metadata = table?.[Table.TypeId]
+  const casing = table ? casingForTable(table, state) : state.casing
+  const base = Casing.applyCategory(casing, "tables", metadata?.baseName ?? baseTableName)
+  const alias = metadata?.kind === "alias" ? tableName
+    : metadata ? base : Casing.applyCategory(casing, "tables", tableName)
+  const schema = metadata?.schemaName === undefined ? undefined
+    : Casing.applyCategory(casing, "schemas", metadata.schemaName)
+  if (!schema || schema === "public") state.unqualifiedTables?.add(base)
+  return dialect.renderTableReference(alias, base, schema)
+}

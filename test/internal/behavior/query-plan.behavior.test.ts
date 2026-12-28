@@ -7,6 +7,8 @@ import * as PgDsl from "../../../packages/querybuilder/src/postgres/internal/dsl
 import * as MyDsl from "../../../packages/querybuilder/src/mysql/internal/dsl.ts"
 import * as SqDsl from "../../../packages/querybuilder/src/sqlite/internal/dsl.ts"
 import { Renderer } from "#postgres"
+import * as Mysql from "#mysql"
+import * as Sqlite from "#sqlite"
 
 for (const [dialect, where] of [
   ["standard", Query.where],
@@ -24,18 +26,22 @@ for (const [dialect, where] of [
       where(true),
       where(Query.eq(users.email, "bob@example.com"))
     )
-    const render = Renderer.make().render
+    const render = dialect === "mysql" ? Mysql.Renderer.make().render
+      : dialect === "sqlite" ? Sqlite.Renderer.make().render : Renderer.make().render
+    const expected = (sql: string) => dialect === "mysql"
+      ? sql.replaceAll('"', "`").replace(/\$\d+/g, "?")
+      : dialect === "sqlite" ? sql.replace(/\$\d+/g, "?").replace("and true and", "and ? and") : sql
 
     expect(render(base)).toMatchObject({
-      sql: 'select $1 as "label", "users"."email" as "email" from "users" where ("users"."email" = $2)',
+      sql: expected('select $1 as "label", "users"."email" as "email" from "users" where ("users"."email" = $2)'),
       params: ["member", "alice@example.com"]
     })
     expect(render(extended)).toMatchObject({
-      sql: [
+      sql: expected([
         'select $1 as "label", "users"."email" as "email" from "users"',
         'where ("users"."email" = $2) and true and ("users"."email" = $3)'
-      ].join(" "),
-      params: ["member", "alice@example.com", "bob@example.com"]
+      ].join(" ")),
+      params: ["member", "alice@example.com", ...dialect === "sqlite" ? [1] : [], "bob@example.com"]
     })
 
     const booleanPredicate = getAst(extended).where[1]!.predicate
@@ -58,10 +64,10 @@ for (const [dialect, groupBy] of [
     const render = Renderer.make().render
 
     expect(render(base)).toMatchObject({
-      sql: 'select $1 as "answer" group by $2', params: [42, 1]
+      sql: 'select cast($1 as float8) as "answer" group by $2', params: [42, 1]
     })
     expect(render(extended)).toMatchObject({
-      sql: 'select $1 as "answer" group by $2, $3', params: [42, 1, 2]
+      sql: 'select cast($1 as float8) as "answer" group by $2, $3', params: [42, 1, 2]
     })
   })
 }

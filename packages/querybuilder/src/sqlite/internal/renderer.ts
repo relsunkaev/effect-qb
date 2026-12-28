@@ -1,7 +1,7 @@
-import * as Query from "../../internal/query/plan.js"
+import type * as Query from "../../internal/query/plan.js"
 import type * as Expression from "../../internal/scalar.js"
 import type * as Casing from "../../internal/casing.js"
-import { type RenderState } from "../../internal/dialect.js"
+import { renderPlan } from "../../internal/sql-fragment.js"
 import { sqliteDialect } from "./dialect.js"
 import { type Projection } from "../../internal/projections.js"
 
@@ -26,25 +26,5 @@ export interface SqliteRenderOptions {
 export const renderSqlitePlan = <PlanValue extends Query.Plan.Any>(
   plan: Query.DialectCompatiblePlan<PlanValue, "sqlite">,
   options: SqliteRenderOptions = {}
-): SqliteRenderResult => {
-  const state: RenderState = {
-    params: [],
-    valueMappings: options.valueMappings,
-    casing: options.casing,
-    ctes: [],
-    cteNames: new Set<string>(),
-    cteSources: new Map<string, unknown>(),
-    sourceNames: new Map()
-  }
-  const rendered = sqliteDialect.renderQueryAst(
-    Query.getAst(plan as Query.Plan.Any) as any,
-    state,
-    sqliteDialect
-  )
-  return {
-    sql: rendered.sql,
-    params: state.params,
-    projections: rendered.projections,
-    valueMappings: state.valueMappings
-  }
-}
+): SqliteRenderResult =>
+  renderPlan(plan as Query.Plan.Any, sqliteDialect, options)

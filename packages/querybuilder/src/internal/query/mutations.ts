@@ -30,6 +30,18 @@ export const expectConflictClause = <
   conflict: Conflict
 ): Conflict => conflict
 
+// The array transport can carry only values. Expressions need ordinary SQL
+// lowering, including the target column codec and any source dependencies.
+const expressionRows = (columns: Record<string, readonly unknown[]>) => {
+  const entries = Object.entries(columns)
+  if (!entries.some(([, values]) => values.some((value) =>
+    typeof value === "object" && value !== null && Expression.TypeId in value
+  ))) return undefined
+  return entries[0]![1].map((_, index) =>
+    Object.fromEntries(entries.map(([name, values]) => [name, values[index]]))
+  )
+}
+
 export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
   const insert = (target: any, values?: Record<string, unknown>) => {
     const { sourceName, sourceBaseName } = ctx.targetSourceDetails(target)
@@ -75,8 +87,10 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     const target = currentQuery.target
     const sourceName = currentAst.into!.tableName
 
-    if (typeof source === "object" && source !== null && "kind" in source && source.kind === "values") {
-      const normalized = ctx.buildInsertValuesRows(target, source.rows)
+    const rows = source?.kind === "values" ? source.rows
+      : source?.kind === "unnest" ? expressionRows(source.values) : undefined
+    if (rows !== undefined) {
+      const normalized = ctx.buildInsertValuesRows(target, rows)
       return makeRuntimePlan({
         selection: current.selection,
         required: normalized.required.filter((name: string) => name !== sourceName),

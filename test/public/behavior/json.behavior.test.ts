@@ -270,16 +270,9 @@ describe("json behavior", () => {
     const rendered = Postgres.Renderer.make().render(plan)
 
     expect(rendered.sql).toBe(
-      'select ("docs"."payload" #>> array[$1, $2, $3]) as "city", count("docs"."id") as "count" from "docs" group by ("docs"."payload" #>> array[$4, $5, $6])'
+      'select ("docs"."payload" #>> array[$1, $2, $3]) as "city", count("docs"."id") as "count" from "docs" group by ("docs"."payload" #>> array[$1, $2, $3])'
     )
-    expect(rendered.params).toEqual([
-      "profile",
-      "address",
-      "city",
-      "profile",
-      "address",
-      "city"
-    ])
+    expect(rendered.params).toEqual(["profile", "address", "city"])
   })
 
   test("postgres binds direct json array indexes as numbers", () => {

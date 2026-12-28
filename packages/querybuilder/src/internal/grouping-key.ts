@@ -192,6 +192,8 @@ export const groupingKeyOfExpression = (expression: Expression.Any): string => {
       return `column:${columnPredicateKey(ast.tableName, ast.columnName)}`
     case "literal":
       return `literal:${literalGroupingKey(ast.value)}`
+    case "parameter":
+      return `parameter:${escapeGroupingText(ast.value.name)}`
     case "cast":
       return `cast(${requiredExpressionGroupingKey("cast", ast.value)} as ${castTargetGroupingKey(ast.target)})`
     case "collate":

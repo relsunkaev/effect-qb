@@ -1,3 +1,5 @@
+import * as Expression from "../scalar.js"
+import { expressionNode } from "../query/visitor.js"
 import type * as QueryAst from "../query/ast.js"
 import type { RenderState, SqlDialect, RenderedAst } from "../dialect.js"
 import { flattenSelection, type Projection } from "../projections.js"
@@ -10,6 +12,25 @@ export const selectionProjections = (selection: Record<string, unknown>): readon
     alias
   }))
 
+// An untyped PostgreSQL SELECT parameter becomes text before an outer query
+// can infer its type. Preserve numeric comparisons and dates across that
+// boundary, including VALUES sources lowered to UNION ALL. JS numbers use
+// float8 to avoid the precision loss of float4 or integral truncation.
+export const renderProjectedExpression = (
+  expression: Expression.Any,
+  state: RenderState,
+  dialect: SqlDialect
+): string => {
+  const sql = dialect.renderExpression(expression, state, dialect)
+  if (dialect.name !== "postgres") return sql
+  const ast = expressionNode(expression)
+  if (ast.kind !== "literal") return sql
+  const { kind } = expression[Expression.TypeId].dbType
+  if (typeof ast.value === "number" && (kind === "real" || kind === "float8")) return `cast(${sql} as float8)`
+  if (ast.value instanceof Date && kind === "timestamp") return `cast(${sql} as timestamp)`
+  return sql
+}
+
 export const renderSelectionList = (
   selection: Record<string, unknown>,
   state: RenderState,
@@ -17,23 +38,19 @@ export const renderSelectionList = (
 ): RenderedAst => {
   const flattened = flattenSelection(selection)
   const projections = selectionProjections(selection)
-  const sql = flattened.map(({ expression, alias }) =>
-    `${renderSelectSql(dialect.renderExpression(expression, state, dialect), expressionDriverContext(expression, state, dialect))} as ${dialect.quoteIdentifier(alias)}`).join(", ")
+  const sql = flattened.map(({ expression, alias }) => {
+    const value = renderProjectedExpression(expression, state, dialect)
+    // Driver transport belongs only at the result boundary. Derived columns,
+    // views and insert-select rows must retain database-native values.
+    const selected = state.projection === "server" ? value
+      : renderSelectSql(value, expressionDriverContext(expression, state, dialect))
+    return `${selected} as ${dialect.quoteIdentifier(alias)}`
+  }).join(", ")
   return {
     sql,
     projections
   }
 }
-
-export const nestedRenderState = (state: RenderState): RenderState => ({
-  params: state.params,
-  valueMappings: state.valueMappings,
-  casing: state.casing,
-  ctes: [],
-  cteNames: new Set(state.cteNames),
-  cteSources: new Map(state.cteSources),
-  sourceNames: new Map(state.sourceNames)
-})
 
 export const renderSelectClauses = (
   ast: QueryAst.Ast<Record<string, unknown>, any, QueryAst.QueryStatement>,

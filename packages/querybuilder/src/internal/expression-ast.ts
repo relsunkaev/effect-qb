@@ -2,6 +2,7 @@ import type * as Expression from "./scalar.js"
 import type * as Query from "./query/plan.js"
 import type * as JsonPath from "./json/path.js"
 import type { JsonNode } from "./json/ast.js"
+import type { ParameterMarker } from "./parameter.js"
 
 /** Symbol used to attach internal expression-AST metadata to runtime values. */
 export const TypeId: unique symbol = Symbol.for("effect-qb/ExpressionAst")
@@ -22,6 +23,12 @@ export interface ColumnNode<
 export interface LiteralNode<Value = unknown> {
   readonly kind: "literal"
   readonly value: Value
+}
+
+/** A bind slot with a value supplied at execution time. */
+export interface ParameterNode<Name extends string = string> {
+  readonly kind: "parameter"
+  readonly value: ParameterMarker<Name>
 }
 
 /** Explicit type cast captured by the internal expression AST. */
@@ -52,6 +59,7 @@ export interface FunctionCallNode<
   readonly kind: "function"
   readonly name: Name
   readonly args: Args
+  readonly readOnly?: boolean
 }
 
 /** Safely quoted identifier interpolation inside a custom SQL expression. */
@@ -69,6 +77,8 @@ export interface CustomSqlNode<
 > {
   readonly kind: "customSql"
   readonly dialect?: string
+  readonly extension?: string
+  readonly readOnly?: boolean
   readonly strings: readonly string[]
   readonly values: Values
 }
@@ -409,6 +419,7 @@ export interface JsonUnaryNode<
 export type Any =
   | ColumnNode
   | LiteralNode
+  | ParameterNode
   | CastNode
   | CollateNode
   | FunctionCallNode

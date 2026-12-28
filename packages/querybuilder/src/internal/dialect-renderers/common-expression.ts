@@ -1,11 +1,16 @@
 import * as Query from "../query/plan.js"
-import type * as QueryAst from "../query/ast.js"
+import { renderNestedQuery } from "./query-scope.js"
 import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
 import type { RenderState, SqlDialect } from "../dialect.js"
 import { renderCustomSql } from "../custom-sql-renderer.js"
 import { quoteColumn, casedTableReferenceName } from "./source-context.js"
+import { isDomain } from "../datatypes/guards.js"
 import { isJsonDbType } from "../runtime/driver-value-mapping.js"
+
+export const isJsonb = (dbType: Expression.DbType.Any): boolean =>
+  isDomain(dbType) ? isJsonb(dbType.base)
+    : dbType.kind === "jsonb" || ("variant" in dbType && dbType.variant === "jsonb")
 
 export const expectValueExpression = (
   _functionName: string,
@@ -39,11 +44,7 @@ export const renderSubqueryExpressionPlan = (
   if (statement !== "select" && statement !== "set") {
     throw new Error("subquery expressions only accept select-like query plans")
   }
-  return dialect.renderQueryAst(
-    Query.getAst(plan) as QueryAst.Ast<Record<string, unknown>, any, QueryAst.QueryStatement>,
-    state,
-    dialect
-  ).sql
+  return renderNestedQuery(plan, state, dialect).sql
 }
 
 /** Shared AST traversal; nested expressions retain the selected dialect owner. */
@@ -60,6 +61,7 @@ export const renderCommonExpression = (
       return state.rowLocalColumns || ast.tableName.length === 0
         ? quoteColumn(ast.columnName, state, dialect, ast.tableName)
         : `${dialect.quoteIdentifier(casedTableReferenceName(ast.tableName, state))}.${quoteColumn(ast.columnName, state, dialect, ast.tableName)}`
+    case "parameter":
     case "literal":
       if (typeof ast.value === "number" && !Number.isFinite(ast.value)) {
         throw new Error("Expected a finite numeric value")
@@ -67,7 +69,7 @@ export const renderCommonExpression = (
       if (ast.value !== null && isJsonDbType(expression[Expression.TypeId].dbType)) {
         const parameter = dialect.renderLiteral(ast.value, state, expressionDriverContext(expression, state, dialect))
         return dialect.name === "sqlite" ? `json(${parameter})`
-          : `cast(${parameter} as ${dialect.name === "postgres" && expression[Expression.TypeId].dbType.kind === "jsonb" ? "jsonb" : "json"})`
+          : `cast(${parameter} as ${dialect.name === "postgres" && isJsonb(expression[Expression.TypeId].dbType) ? "jsonb" : "json"})`
       }
       return dialect.renderLiteral(ast.value, state, expressionDriverContext(expression, state, dialect))
     case "customSql":
