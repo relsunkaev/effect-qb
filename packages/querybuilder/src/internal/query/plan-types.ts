@@ -30,6 +30,7 @@ import type { ColumnKey, ColumnKeyOfAst, ColumnKeyOfExpression, PredicateKeyOfAs
 import type { PredicateFormula, TrueFormula } from "../predicate/formula.js"
 import type { QueryTypeId } from "./plan.js"
 import type { Unbound } from "../parameter.js"
+import type { Presence, PresenceGroup, Witness } from "../presence.js"
 
 // Only the current SELECT's clauses participate in row-lock compatibility.
 // At a scope boundary, carry the SQL requirements and discard local markers.
@@ -519,7 +520,7 @@ type SourceWithColumns<Columns, Metadata> =
   Omit<Columns, keyof Metadata | "columns"> & Metadata & { readonly columns: Columns }
 
 type SourceProjection<PlanValue extends Plan.Any, Alias extends string> =
-  DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ResultRow<PlanValue>>
+  DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ProjectionRow<PlanValue>>
 
 /**
  * Wrapper returned by `as(subquery, alias)` for derived-table composition.
@@ -543,7 +544,7 @@ export type DerivedSource<
 export type CteSource<
   PlanValue extends Plan.Any,
   Alias extends string,
-  Output = ResultRow<PlanValue>
+  Output = ProjectionRow<PlanValue>
 > = SourceWithColumns<DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], Output>, {
   readonly kind: "cte"
   readonly name: Alias
@@ -1257,17 +1258,19 @@ export type DerivedSelectionOf<
   Dialect extends string = never
 > = Selection extends Expression.Any
   ? WithJsonPathAccess<DerivedLeafExpression<Selection, Alias, JoinPath<Path>, Output, Dialect>>
-  : Selection extends Record<string, any>
-    ? {
-        readonly [K in keyof Selection]: DerivedSelectionOf<
-          Selection[K],
-          Alias,
-          [...Path, Extract<K, string>],
-          K extends keyof Output ? Output[K] : never,
-          Dialect
-        >
-      }
-    : never
+  : Selection extends PresenceGroup
+    ? DerivedSelectionOf<Omit<Selection, "$present">, Alias, Path, Output, Dialect>
+    : Selection extends Record<string, any>
+      ? {
+          readonly [K in keyof Selection]: DerivedSelectionOf<
+            Selection[K],
+            Alias,
+            [...Path, Extract<K, string>],
+            K extends keyof Output ? Output[K] : never,
+            Dialect
+          >
+        }
+      : never
 
 /** Extracts the static SQL table name from a table-like value. */
 export type TableNameOf<T extends TableLike> = T[typeof Table.TypeId]["name"]
@@ -1694,7 +1697,8 @@ type IsGroupedSelectionValid<
       ? IsGroupedWindowValid<AstOf<Selection>, Grouped>
       : RequiredFromDependencies<DependenciesOf<Selection>> extends never
         ? true
-        : [GroupingKeyOfExpression<Selection>] extends [Grouped] ? true : false
+        : [GroupingKeyOfExpression<Selection>] extends [Grouped] ? true
+        : Selection extends Presence<infer W> ? IsGroupedSelectionValid<W, Grouped> : false
   : Selection extends Record<string, any>
     ? Extract<{
         [K in keyof Selection]: IsGroupedSelectionValid<Exclude<Selection[K], undefined>, Grouped> extends true ? never : true
@@ -2324,18 +2328,45 @@ export type ExpressionOutput<
           >
     : never
 
+// Within a present group we have the same evidence as WHERE witness IS NOT NULL.
+// Do not propagate this evidence to siblings or into an enclosing SQL query.
+type PresentGroupOutput<
+  Selection extends PresenceGroup,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext,
+  Present extends PredicateFormula = CaseBranchAssumeTrue<Assumptions, Selection["$present"]>,
+  PresentFacts extends PredicateContext = AssumeFactsTrue<Facts, FormulaOfPredicate<Selection["$present"]>>
+> = OutputOfSelection<
+  Omit<Selection, "$present">, EffectiveAvailable<Available, Present, PresentFacts>, Present, PresentFacts
+>
+
+type GroupOutput<
+  Selection extends PresenceGroup,
+  W extends Witness,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext
+> = EffectiveNullability<W, Available, Assumptions, Facts> extends infer Mode
+  ? Mode extends "always" ? null
+    : PresentGroupOutput<Selection, Available, Assumptions, Facts> | (Mode extends "never" ? never : null)
+  : never
+
 /** Result runtime type of a nested selection after source-scope nullability is resolved. */
 export type OutputOfSelection<
   Selection,
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula = TrueAssumptions,
-  Facts extends PredicateContext = EmptyFacts
+  Facts extends PredicateContext = EmptyFacts,
+  Server extends boolean = false
 > = Selection extends Expression.Any
   ? ExpressionOutput<Selection, Available, Assumptions, Facts>
   : Selection extends Record<string, any>
-    ? {
-        readonly [K in keyof Selection]: OutputOfSelection<Selection[K], Available, Assumptions, Facts>
-      }
+    ? Selection extends PresenceGroup<infer W>
+      ? Server extends false
+        ? GroupOutput<Selection, W, Available, Assumptions, Facts>
+        : OutputOfSelection<Omit<Selection, "$present">, Available, Assumptions, Facts, true>
+      : { readonly [K in keyof Selection]: OutputOfSelection<Selection[K], Available, Assumptions, Facts, Server> }
     : never
 
 type ResolvedSelectionOutput<
@@ -2360,6 +2391,19 @@ export type ResultRow<PlanValue extends Plan.Any> =
         : never
       : never
     : never
+
+/**
+ * Derived tables and CTEs read individual SQL columns before application
+ * grouping. Keep this branch off the hot path for executing a bound statement.
+ */
+export type ProjectionRow<P extends Plan.Any> = P extends unknown
+  ? FactsOfPlan<P> extends { readonly setProjectionRow: infer Row } ? Row
+    : OutputOfSelection<
+        SelectionOfPlan<P>,
+        EffectiveAvailable<AvailableOfPlan<P>, AssumptionsOfPlan<P>, FactsOfPlan<P>>,
+        AssumptionsOfPlan<P>, FactsOfPlan<P>, true
+      >
+  : never
 
 /** Resolved row collection type produced by a concrete query plan. */
 export type ResultRows<PlanValue extends Plan.Any> = ReadonlyArray<ResultRow<PlanValue>>

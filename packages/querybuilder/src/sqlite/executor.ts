@@ -1,6 +1,7 @@
 import type * as Effect from "effect/Effect"
 import type * as SqlClient from "effect/sql/SqlClient"
 
+import { normalizedTransaction } from "../internal/execution/transaction.js"
 import { sqlClientDriver } from "../internal/execution/sql-client.js"
 import * as CoreExecutor from "../internal/executor.js"
 import type { ErrorFor } from "../internal/execution/contract.js"
@@ -56,6 +57,9 @@ export const nonEmpty = CoreExecutor.nonEmpty
 
 /** Runs an effect within the ambient SQLite SQL transaction service. */
 export const withTransaction = CoreExecutor.withTransaction
+
+/** Normalize SqlError failures across the body and transaction controls. */
+export const withNormalizedTransaction = /*#__PURE__*/ normalizedTransaction(normalizeSqliteDriverError)
 
 /** SQLite executor whose error channel narrows based on the query plan. */
 export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<

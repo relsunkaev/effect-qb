@@ -8,6 +8,12 @@ topics; they are not required reading before your first query.
 
 - [Query compilation](query-compilation.md) covers reusable statements, plan
   analysis, typed rows and execution policies.
+- [Optional joined rows](../README.md#column-selection-and-optional-groups) combines
+  Effect’s `Struct` functions with a non-nullable presence column.
+- [Database errors](database-errors.md) covers cross-engine predicates and
+  opt-in normalization of transaction failures.
+- [PostgreSQL JSON Schema checks](postgres-json-schema.md) explains how to review
+  generated constraints and handle lossy conversions.
 - [PostgreSQL extensions](postgres-extensions.md) shows how to use and define
   SQL types, operators, scalar functions and aggregates.
 - [PostgreSQL schema management](../packages/database/README.md) covers

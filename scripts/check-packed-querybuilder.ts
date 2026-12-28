@@ -1,3 +1,4 @@
+import { writeDialectFixtures } from "./packed-dialect-functions.js"
 import { verifyDatabaseBundles, verifyRuntimeBundles } from "./check-runtime-bundles.js"
 import { build } from "esbuild"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
@@ -74,11 +75,13 @@ const verifyDeclarations = async (consumerDir: string, includeDatabase = false) 
 }
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
-  const producers = ["schema", "writes", "statement", "query"]
-  const consumers = ["schema", "statement", "query"]
+  const producers = ["schema", "writes", "statement", "query", "optins", "optins-standalone"]
+  const consumers = ["schema", "statement", "query", "optins", "dialect-calls"]
   for (const name of producers) {
     await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
   }
+  const dialects = await writeDialectFixtures(consumerDir)
+  producers.push(...dialects)
   const compilerOptions = {
     target: "ESNext",
     module: "NodeNext",
@@ -103,6 +106,7 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   for (const name of consumers) {
     await Bun.write(join(consumerDir, `use-${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}-consumer.ts`)))
   }
+  consumers.push(...dialects)
   const conformanceTypes = [
     "types/conformance-types.ts", "types/ddl-conformance-types.ts", "types/write-conformance-types.ts",
     "types/recursive-cte-types.ts", "types/projection-metadata-types.ts", "types/compiled-execution-types.ts",
@@ -110,6 +114,8 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
     "types/conditional-query-types.ts", "types/sql-features-types.ts", "types/executor-policy-types.ts",
     "types/primary-key-nullability-types.ts", "types/read-scope-types.ts", "types/row-lock-types.ts",
     "types/group-clauses-types.ts",
+    "types/optional-selection-types.ts", "types/optional-selection-spread-types.ts", "types/json-schema-fidelity-types.ts",
+    "types/semantic-errors-types.ts", "types/normalized-transactions-types.ts",
     "types/postgres-errors-types.ts", "types/mysql-error-catalog-types.ts", "types/driver-value-mapping-types.ts"
   ]
   for (const fixture of ["conformance/scenarios.ts", "conformance/ddl.ts", "conformance/writes.ts", ...conformanceTypes]) {
@@ -273,7 +279,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
         noEmit: true,
         skipLibCheck: true
       },
-      include: ["index.ts", "node-sqlite.ts", "conformance/node.ts"]
+      include: ["index.ts", "node-sqlite.ts", "optins-runtime.ts", "conformance/node.ts"]
     }, null, 2)}\n`)
 
     await Bun.write(join(consumerDir, "index.ts"), [
@@ -424,6 +430,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
     // Bun warns on incompatible peers without failing the install.
     await run(["bunx", "npm", "ls", "effect", "--all"], consumerDir)
     await Bun.write(join(consumerDir, "node-sqlite.ts"), await Bun.file(join(cwd, "scripts", "fixtures", "node-sqlite.ts")).text())
+    await Bun.write(join(consumerDir, "optins-runtime.ts"), Bun.file(join(cwd, "scripts", "fixtures", "packed-optins-runtime.ts")))
     console.log(`Checking packed consumers on Effect ${effectVersion}`)
     const installedQuerybuilder = join(consumerDir, "node_modules", "effect-qb")
     await verifyDeclarations(consumerDir, true)
@@ -497,7 +504,7 @@ await applyPullPlan({ updates: [{ filePath: pulledPath, before: "", after: "expo
 if (await readFile(pulledPath, "utf8") !== "export {}\\n") throw new Error("failed to apply pull plan under Node.js")
 `)
     await run([nodePath, "node-smoke.mjs"], consumerDir)
-    for (const fixture of ["node-sqlite", "conformance/node"]) {
+    for (const fixture of ["node-sqlite", "optins-runtime", "conformance/node"]) {
       await build({
         entryPoints: [join(consumerDir, `${fixture}.ts`)],
         outfile: join(consumerDir, `${fixture}.mjs`),

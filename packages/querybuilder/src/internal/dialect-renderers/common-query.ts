@@ -15,7 +15,7 @@ import { quoteColumn, stateWithTableCasing } from "./source-context.js"
 import { postgresParameterType } from "../datatypes/postgres-type.js"
 
 const selectionProjections = (fields: readonly FlattenedProjection[]): readonly Projection[] =>
-  fields.map(({ path, alias }) => ({ path, alias }))
+  fields.map(({ expression: _, ...projection }) => projection)
 
 export const renderSetQuery: SqlDialect["renderQueryAst"] = (ast, state, dialect) => {
   const operand = (plan: Query.Plan.Any) => dialect.name === "sqlite"

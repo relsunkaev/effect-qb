@@ -7,6 +7,7 @@ import * as QueryAst from "./ast.js"
 import type { PredicateContext } from "../predicate/context.js"
 import type { PredicateFormula } from "../predicate/formula.js"
 import { trueFormula } from "../predicate/runtime.js"
+import { hasPresence } from "../presence.js"
 import type {
   PlanRequirement,
   TupleDependencies,
@@ -288,6 +289,7 @@ export const concreteDialect = (...dialects: readonly (string | undefined)[]): s
 
 /** Collect the inputs and engine of a projection in one walk. */
 export const selectionMetadata = (selection: SelectionShape, dialect = "standard") => {
+  if (hasPresence(selection)) throw new Error("Selection.optional must be nested under a result key")
   const required = new Set<string>()
   const visit = (value: SelectionShape): SelectionShape => {
     if (Expression.TypeId in value) {

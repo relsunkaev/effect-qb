@@ -43,8 +43,9 @@ export type {
   WithPlanRequirements
 } from "./internal/query/dsl-selection-types.js"
 export type {
-  AstBackedExpression, CaseBranch, CaseExpression, CastResult, ProjectionAliasedExpression, SubqueryPredicateExpression
+  AstBackedExpression, BinaryPredicateExpression, CaseBranch, CaseExpression, CastResult, ProjectionAliasedExpression, SubqueryPredicateExpression
 } from "./internal/query/dsl-expression-types.js"
+export type { Comparison, StandardQueryProfile, TextPredicate } from "./standard/query.js"
 export type { DialectLiteralExpression } from "./internal/query/literal.js"
 export type {
   BinaryNode, ExistsNode, InSubqueryNode, JsonAccessNode, JsonKeyPredicateKind, JsonKeyPredicateNode, LiteralNode, QuantifiedComparisonNode, ScalarSubqueryNode,
@@ -55,7 +56,7 @@ export type { KeySegment, IndexSegment } from "./internal/json/path.js"
 export type { RenderedQuery } from "./internal/renderer.js"
 export type {
   AddAvailable, AvailableAfterJoin, DerivedLeafExpression, DerivedProjectionCompatiblePlan, DerivedTableCompatiblePlan,
-  Plan, PlanRequirements, TableFunctionSource, UnnestSource, ValuesInput, ValuesSource
+  Plan, PlanRequirements, ProjectionRow, SelectionShape, TableFunctionSource, UnnestSource, ValuesInput, ValuesSource
 } from "./internal/query/plan-types.js"
 export type { EmptyContext, Context as PredicateContext } from "./internal/predicate/context.js"
 export type { AllFormula, AnyFormula, AtomFormula, FalseFormula, NotFormula, TrueFormula } from "./internal/predicate/formula.js"
@@ -66,6 +67,9 @@ export type {
 export * as Analysis from "./internal/query/analysis.js"
 /** Reusable projection metadata, result schemas and row decoding. */
 export * as Projection from "./standard/projection.js"
+/** Opt into nullable groups in decoded rows. */
+export * as Selection from "./selection.js"
+export type { OptionalSelection, Presence } from "./selection.js"
 export type { CompiledProjection, ProjectionColumn, ProjectionOrigin } from "./internal/row-decoder.js"
 /** Reusable plans with typed, named inputs. */
 export * as Statement from "./statement.js"
@@ -73,7 +77,7 @@ export type { ExecutablePlan, Parameter, UnboundPlan } from "./statement.js"
 export type { BoundQuery, CompiledStatement, CompileError, ParameterEncodingError, QueryRenderError } from "./internal/compiler.js"
 /** Standard SQL table-definition DSL. */
 export * as Table from "./standard/table.js"
-export type { AnyTable, ConflictArbiter, TableDefinition } from "./internal/table.js"
+export type { AnyTable, BoundColumns, ConflictArbiter, TableDefinition } from "./internal/table.js"
 /** Standard SQL table-level primary-key options. */
 export * as PrimaryKey from "./standard/primary-key.js"
 /** Standard SQL table-level unique-constraint options. */

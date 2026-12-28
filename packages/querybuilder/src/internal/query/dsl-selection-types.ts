@@ -24,6 +24,7 @@ import type {
   SourceRequirementConstraint
 } from "./dsl-source-types.js"
 import type * as CoreQuery from "./plan.js"
+import type { Presence, PresenceGroup } from "../presence.js"
 
 export type SelectionRootObjectError<Selection> = Selection & {
   readonly __effect_qb_error__: "effect-qb: selections must be projection objects"
@@ -31,7 +32,7 @@ export type SelectionRootObjectError<Selection> = Selection & {
 }
 
 export type SelectionRootObjectConstraint<Selection> =
-  Selection extends Expression.Any ? SelectionRootObjectError<Selection> : unknown
+  [Extract<Selection, Expression.Any | PresenceGroup>] extends [never] ? unknown : SelectionRootObjectError<Selection>
 
 export type SelectionNestedEmptyError<Selection> = Selection & {
   readonly __effect_qb_error__: "effect-qb: projection objects cannot contain empty nested selections"
@@ -42,23 +43,33 @@ type MayBeEmpty<Selection> = Selection extends unknown
   ? {} extends Pick<Selection, Extract<keyof Selection, string | number>> ? true : false
   : never
 
-export type SelectionHasEmptyNestedObject<Selection, IsRoot extends boolean> =
+// Spreading includeIf(flag, optional(...)) directly into an object makes its
+// presence bit optional. A required sibling could then disappear with the group.
+type PresenceIssue<Selection> = "$present" extends keyof Selection
+  ? Selection extends PresenceGroup ? never
+    : [Extract<Selection["$present"], Presence>] extends [never] ? never : "partial"
+  : never
+
+type SelectionIssue<Selection, IsRoot extends boolean> =
   Selection extends Expression.Any
-    ? false
+    ? never
     : Selection extends Record<string, any>
-      ? true extends {
-          [K in Extract<keyof Selection, string | number>]: SelectionHasEmptyNestedObject<Selection[K], false>
+      ? PresenceIssue<Selection>
+        | (IsRoot extends true ? never : MayBeEmpty<Selection> extends true ? "empty" : never)
+        | {
+          [K in Extract<keyof Selection, string | number>]: SelectionIssue<Selection[K], false>
         }[Extract<keyof Selection, string | number>]
-        ? true
-        : IsRoot extends true ? false : MayBeEmpty<Selection>
-      : false
+      : never
 
 export type SelectionNestedNonEmptyConstraint<Selection> =
-  true extends SelectionHasEmptyNestedObject<Selection, true> ? SelectionNestedEmptyError<Selection> : unknown
+  "partial" extends SelectionIssue<Selection, true>
+    ? { readonly __effect_qb_error__: "effect-qb: conditionally include the whole optional group under a key" }
+    : "empty" extends SelectionIssue<Selection, true> ? SelectionNestedEmptyError<Selection> : unknown
 
 /** Resolve each branch before leaving its join scope, keeping correlated fields together. */
 type SetProjectionFacts<Operands extends CoreQuery.Plan.Any> = {
   readonly setResultRow: CoreQuery.ResultRow<Operands>
+  readonly setProjectionRow: CoreQuery.ProjectionRow<Operands>
   readonly setRuntimeRow: CoreQuery.RuntimeResultRow<Operands>
 }
 

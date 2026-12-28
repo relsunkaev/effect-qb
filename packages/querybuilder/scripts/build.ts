@@ -1,3 +1,4 @@
+import { emitDialectDeclarations } from "./dialect-declarations.ts"
 import { mkdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
 
@@ -30,6 +31,7 @@ const main = async () => {
   if (!distStat.isDirectory()) {
     throw new Error("build did not produce a dist directory")
   }
+  await emitDialectDeclarations(distDir)
 }
 
 await main()

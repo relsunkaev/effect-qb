@@ -1,3 +1,4 @@
+import { markDriverError } from "../../internal/execution/driver-error.js"
 import type * as groups from "./catalog-data.js"
 import type { MysqlErrorNumber, MysqlErrorSymbol } from "./catalog.js"
 import type { MysqlErrorFields, MysqlQueryContext } from "./fields.js"
@@ -65,6 +66,7 @@ export abstract class MysqlKnownErrorClass extends Error implements MysqlKnownEr
 
   constructor(args: MysqlKnownErrorArgs) {
     super(args.message)
+    markDriverError(this)
     this.name = new.target.name
     if (args.errno !== undefined) this.errno = args.errno
     if (args.sqlState !== undefined) this.sqlState = args.sqlState

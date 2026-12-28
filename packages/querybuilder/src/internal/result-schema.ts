@@ -3,13 +3,7 @@ import * as Schema from "effect/Schema"
 import { valueKeyOfLiteral, type RuntimeContext } from "./predicate/runtime.js"
 import { isJsonDbType } from "./runtime/driver-value-mapping.js"
 import { hasTransformedJsonField } from "./runtime/schema.js"
-import { setProjectionPath } from "./projections.js"
-import type { ExpressionMetadata, ProjectionColumn } from "./projection-model.js"
-
-const nestedStruct = (fields: Record<string, unknown>): Schema.Top =>
-  Schema.Struct(Object.fromEntries(Object.entries(fields).map(([name, value]) =>
-    [name, Schema.isSchema(value) ? value : nestedStruct(value as Record<string, unknown>)]
-  )))
+import type { ExpressionMetadata } from "./projection-model.js"
 
 /** Predicate paths escape dots and backslashes in literal JSON object keys. */
 const jsonPath = (key: string): string[] => {
@@ -78,10 +72,4 @@ export const columnResultSchema = (
     }
   }
   return schema
-}
-
-export const buildResultSchema = <Row>(columns: readonly ProjectionColumn[]): Schema.Codec<Row> => {
-  const fields: Record<string, unknown> = {}
-  for (const column of columns) setProjectionPath(fields, column.path, column.resultSchema)
-  return nestedStruct(fields) as Schema.Codec<Row>
 }

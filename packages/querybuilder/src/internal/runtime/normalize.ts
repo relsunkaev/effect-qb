@@ -40,11 +40,8 @@ const formatLocalTime = (value: Date): string => {
   return milliseconds === 0 ? base : `${base}.${pad(milliseconds, 3)}`
 }
 
-const formatLocalDateTime = (value: Date): string => {
-  const milliseconds = value.getUTCMilliseconds()
-  const base = `${formatLocalDate(value)}T${pad(value.getUTCHours())}:${pad(value.getUTCMinutes())}:${pad(value.getUTCSeconds())}`
-  return milliseconds === 0 ? base : `${base}.${pad(milliseconds, 3)}`
-}
+const formatLocalDateTime = (value: Date): string =>
+  `${formatLocalDate(value)}T${formatLocalTime(value)}`
 
 const runtimeTagOfBaseDbType = (
   dbType: Expression.DbType.Base<string, string>
@@ -131,22 +128,26 @@ const normalizeDecimalString = (value: unknown): string => {
   throw new Error("Expected a decimal-like value")
 }
 
-const normalizeLocalDate = (value: unknown): string => {
-  if (value instanceof Date) {
-    return formatLocalDate(validDate(value))
+const parseInstant = (raw: string, expected: string): Date => {
+  const canonical = raw.replace(" ", "T").replace(/z$/, "Z")
+  if (isValidInstantString(canonical)) {
+    const parsed = new Date(canonical)
+    if (!Number.isNaN(parsed.getTime())) return parsed
   }
-  const raw = expectString(value, "local date").trim()
-  if (isValidLocalDateString(raw)) {
-    return raw
+  throw new Error(`Expected ${expected} value`)
+}
+
+const normalizeLocalDate = (value: unknown, kind: "date" | "datetime"): string => {
+  const format = kind === "date" ? formatLocalDate : formatLocalDateTime
+  if (value instanceof Date) return format(validDate(value))
+  const raw = expectString(value, `local ${kind}`).trim()
+  if (kind === "date") {
+    if (isValidLocalDateString(raw)) return raw
+  } else {
+    const local = raw.replace(" ", "T")
+    if (isValidLocalDateTimeString(local)) return local
   }
-  const canonicalInstant = raw.replace(" ", "T").replace(/z$/, "Z")
-  if (isValidInstantString(canonicalInstant)) {
-    const parsed = new Date(canonicalInstant)
-    if (!Number.isNaN(parsed.getTime())) {
-      return formatLocalDate(parsed)
-    }
-  }
-  throw new Error("Expected a local-date value")
+  return format(parseInstant(raw, `a local-${kind}`))
 }
 
 const normalizeLocalTime = (value: unknown): string => {
@@ -174,25 +175,6 @@ const normalizeOffsetTime = (value: unknown): string => {
   throw new Error("Expected an offset-time value")
 }
 
-const normalizeLocalDateTime = (value: unknown): string => {
-  if (value instanceof Date) {
-    return formatLocalDateTime(validDate(value))
-  }
-  const raw = expectString(value, "local datetime").trim()
-  const canonicalLocalDateTime = raw.replace(" ", "T")
-  if (isValidLocalDateTimeString(canonicalLocalDateTime)) {
-    return canonicalLocalDateTime
-  }
-  const canonicalInstant = raw.replace(" ", "T").replace(/z$/, "Z")
-  if (isValidInstantString(canonicalInstant)) {
-    const parsed = new Date(canonicalInstant)
-    if (!Number.isNaN(parsed.getTime())) {
-      return formatLocalDateTime(parsed)
-    }
-  }
-  throw new Error("Expected a local-datetime value")
-}
-
 const normalizeInstant = (value: unknown): string => {
   if (value instanceof Date) {
     return validDate(value).toISOString()
@@ -201,15 +183,7 @@ const normalizeInstant = (value: unknown): string => {
   if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(raw)) {
     throw new Error("Instant values require a timezone offset")
   }
-  const canonicalInstant = raw.replace(" ", "T").replace(/z$/, "Z")
-  if (!isValidInstantString(canonicalInstant)) {
-    throw new Error("Expected an ISO instant value")
-  }
-  const parsed = new Date(canonicalInstant)
-  if (Number.isNaN(parsed.getTime())) {
-    throw new Error("Expected an ISO instant value")
-  }
-  return parsed.toISOString()
+  return parseInstant(raw, "an ISO instant").toISOString()
 }
 
 const normalizeYear = (value: unknown): string => {
@@ -325,13 +299,13 @@ export const normalizeDbValue = (
     case "json":
       return normalizeJson(value)
     case "localDate":
-      return normalizeLocalDate(value)
+      return normalizeLocalDate(value, "date")
     case "localTime":
       return normalizeLocalTime(value)
     case "offsetTime":
       return normalizeOffsetTime(value)
     case "localDateTime":
-      return normalizeLocalDateTime(value)
+      return normalizeLocalDate(value, "datetime")
     case "instant":
       return normalizeInstant(value)
     case "year":

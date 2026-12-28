@@ -1,8 +1,8 @@
+import { markDriverError, unwrapDriverCause } from "../../internal/execution/driver-error.js"
 import type * as Renderer from "../../internal/renderer.js"
 import {
   findSqliteErrorDescriptorsByNumberLoose,
   getSqliteErrorDescriptor,
-  isSqliteErrorNumber,
   isSqliteErrorSymbol,
   type SqliteErrorDescriptor,
   type SqliteErrorNumber,
@@ -19,18 +19,6 @@ import type {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
-
-const unwrapSqliteDriverCause = (cause: unknown): unknown => {
-  let current = cause
-  while (
-    isRecord(current) &&
-    "_tag" in current &&
-    "cause" in current
-  ) {
-    current = current.cause
-  }
-  return current
-}
 
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined
@@ -121,30 +109,23 @@ const numberOf = (error: SqliteErrorLike): string | undefined => {
   return undefined
 }
 
+const descriptorForNumber = (number: string | undefined) => {
+  if (number === undefined) return undefined
+  const matches = findSqliteErrorDescriptorsByNumberLoose(number)
+  return matches?.length === 1 ? matches[0] : undefined
+}
+
 const findDescriptor = (error: SqliteErrorLike): SqliteErrorDescriptor | undefined => {
-  if (typeof error.code === "string" && isSqliteErrorSymbol(error.code)) {
-    return getSqliteErrorDescriptor(error.code)
-  }
-  if (typeof error.code === "string" && isSqliteErrorNumber(error.code)) {
-    const matches = findSqliteErrorDescriptorsByNumberLoose(error.code)
-    if (matches?.length === 1) {
-      return matches[0]
-    }
-  }
-  const number = numberOf(error)
-  if (number !== undefined) {
-    const matches = findSqliteErrorDescriptorsByNumberLoose(number)
-    if (!matches || matches.length === 0) {
-      return undefined
-    }
-    if (matches.length === 1) {
-      return matches[0]
-    }
-    if (typeof error.code === "string") {
-      return matches.find((descriptor) => descriptor.symbol === error.code)
-    }
-  }
-  return undefined
+  const code = typeof error.code === "string" && isSqliteErrorSymbol(error.code)
+    ? getSqliteErrorDescriptor(error.code)
+    : descriptorForNumber(error.code)
+  const errno = descriptorForNumber(numberOf(error))
+  if (!code) return errno
+
+  // The low byte of an extended result is its primary code. An unrelated
+  // errno must not override an explicit catalog entry.
+  if (errno && Number(code.number) === (Number(errno.number) & 0xff)) return errno
+  return code
 }
 
 const makeKnownSqliteError = (
@@ -153,7 +134,7 @@ const makeKnownSqliteError = (
   query?: SqliteQueryContext
 ): SqliteKnownErrorBase => {
   const fields = normalizeFields(raw as Record<string, unknown>)
-  return {
+  return markDriverError({
     _tag: descriptor.tag,
     category: descriptor.category,
     number: descriptor.number,
@@ -163,7 +144,7 @@ const makeKnownSqliteError = (
     query,
     raw,
     ...fields
-  } as SqliteKnownErrorBase
+  } as SqliteKnownErrorBase)
 }
 
 /** Normalizes an unknown failure into a structured SQLite driver error. */
@@ -171,7 +152,7 @@ export const normalizeSqliteDriverError = (
   cause: unknown,
   query?: SqliteQueryContext | Renderer.RenderedQuery<any, "sqlite">
 ): SqliteDriverError => {
-  const normalizedCause = unwrapSqliteDriverCause(cause)
+  const normalizedCause = unwrapDriverCause(cause)
   const context = query === undefined
     ? undefined
     : "sql" in query
@@ -179,12 +160,12 @@ export const normalizeSqliteDriverError = (
       : query
 
   if (!isSqliteErrorLike(normalizedCause)) {
-    return {
+    return markDriverError({
       _tag: "@sqlite/unknown/driver",
       message: normalizedCause instanceof Error ? normalizedCause.message : "Unknown SQLite driver failure",
       query: context,
       cause
-    } as UnknownSqliteDriverError
+    } as UnknownSqliteDriverError)
   }
 
   const descriptor = findDescriptor(normalizedCause)
@@ -193,7 +174,7 @@ export const normalizeSqliteDriverError = (
   }
 
   if (typeof normalizedCause.code === "string" || numberOf(normalizedCause) !== undefined) {
-    return {
+    return markDriverError({
       _tag: "@sqlite/unknown/code",
       code: asString(normalizedCause.code),
       errno: normalizedCause.errno,
@@ -201,15 +182,15 @@ export const normalizeSqliteDriverError = (
       query: context,
       raw: normalizedCause,
       ...normalizeFields(normalizedCause as Record<string, unknown>)
-    } as UnknownSqliteCodeError
+    } as UnknownSqliteCodeError)
   }
 
-  return {
+  return markDriverError({
     _tag: "@sqlite/unknown/driver",
     message: errorMessageOf(normalizedCause),
     query: context,
     cause
-  } as UnknownSqliteDriverError
+  } as UnknownSqliteDriverError)
 }
 
 /** Type guard for a SQLite catalog symbol. Raw errors narrow to their symbol. */

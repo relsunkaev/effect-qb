@@ -8,6 +8,9 @@ import { isJsonDbType } from "../runtime/driver-value-mapping.js"
 import * as Expression from "../scalar.js"
 import type {
   AstBackedExpression,
+  BinaryPredicateExpression,
+  ComparableArgs,
+  TextArgs,
   DialectAsExpression,
   DialectAsNumericExpression,
   DialectAsStringExpression,
@@ -370,8 +373,29 @@ export const bindDialectInputs = <
   return { literal, column, toDialectExpression, toDialectStringExpression, toDialectNumericExpression }
 }
 
-export const bindPredicateBuilders = (
-  profile: { readonly dialect: string; readonly boolDb: Expression.DbType.Any },
+type Profile = QueryDialectProfile<
+  string, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any
+>
+
+type OrdinaryComparison = QuantifiedComparisonOperator | "isDistinctFrom" | "isNotDistinctFrom"
+type TextComparison = "like" | "ilike" | "regexMatch" | "regexIMatch" | "regexNotMatch" | "regexNotIMatch"
+
+// Keep the dialect witnesses named in emitted declarations. Expanding them
+// at each comparison repeats the whole coercion matrix for every operator.
+export interface Comparison<D extends Profile, K extends OrdinaryComparison, Mode extends "maybe" | "never" = "maybe"> {
+  <L extends CoreQuery.ExpressionInput, R extends CoreQuery.ExpressionInput>(
+    ...args: ComparableArgs<L, R, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
+  ): BinaryPredicateExpression<D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], L, R, K, Mode>
+}
+
+export interface TextPredicate<D extends Profile, K extends TextComparison> {
+  <L extends CoreQuery.StringExpressionInput, R extends CoreQuery.StringExpressionInput>(
+    ...args: TextArgs<L, R, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
+  ): BinaryPredicateExpression<D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], L, R, K>
+}
+
+export const bindPredicateBuilders = <D extends Profile>(
+  profile: D,
   toExpression: (value: CoreQuery.ExpressionInput) => Expression.Any
 ) => {
   const buildBinaryPredicate = (
@@ -417,5 +441,22 @@ export const bindPredicateBuilders = (
     }, { kind, values: alignedExpressions })
   }
 
-  return { buildBinaryPredicate, buildVariadicPredicate }
+  const comparison = <Kind extends OrdinaryComparison, Mode extends "maybe" | "never" = "maybe">(
+    kind: Kind, mode?: Mode
+  ): Comparison<D, Kind, Mode> => (left, right) => buildBinaryPredicate(left, right, kind, mode)
+
+  const text = <Kind extends TextComparison>(kind: Kind): TextPredicate<D, Kind> =>
+    (left, right) => buildBinaryPredicate(left, right, kind)
+
+  return {
+    buildBinaryPredicate, buildVariadicPredicate,
+    eq: comparison("eq"), neq: comparison("neq"),
+    lt: comparison("lt"), lte: comparison("lte"),
+    gt: comparison("gt"), gte: comparison("gte"),
+    isDistinctFrom: comparison("isDistinctFrom", "never"),
+    isNotDistinctFrom: comparison("isNotDistinctFrom", "never"),
+    like: text("like"), ilike: text("ilike"),
+    regexMatch: text("regexMatch"), regexIMatch: text("regexIMatch"),
+    regexNotMatch: text("regexNotMatch"), regexNotIMatch: text("regexNotIMatch")
+  }
 }

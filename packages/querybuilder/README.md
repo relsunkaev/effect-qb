@@ -34,6 +34,9 @@ driver. Node.js SQLite uses `@effect/sql-sqlite-node` and requires Node 22.16+.
 
 - `effect-qb`
 - `effect-qb/query`
+- `effect-qb/selection`
+- `effect-qb/errors`
+- `effect-qb/postgres/json-schema`
 - `effect-qb/statement`
 - `effect-qb/inspection`
 - `effect-qb/postgres`
@@ -41,6 +44,12 @@ driver. Node.js SQLite uses `@effect/sql-sqlite-node` and requires Node 22.16+.
 - `effect-qb/sqlite`
 - `effect-qb/postgres/metadata`
 - `effect-qb/postgres/trigram`
+
+Use Effect’s `Struct.pick`, `Struct.omit` and `Struct.renameKeys` on
+`table.columns`. [Optional groups](https://github.com/relsunkaev/effect-qb#column-selection-and-optional-groups)
+distinguish a missing joined row from a present row with nullable fields.
+[JSON Schema diagnostics](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-json-schema.md)
+show where an encoded PostgreSQL check needs application validation.
 
 `effect-qb/postgres/metadata` exposes normalized tables, enums, domains,
 sequences and views for `effectdb`. The optional trigram module shows how to
@@ -76,19 +85,21 @@ by their normalized error contract. No runtime-only entrypoint is needed.
 
 ## Transaction errors and retries
 
-Apply retries outside the transaction. With an isolation level configured,
-PostgreSQL reports serialization failures during statements and `COMMIT` as
-`Pg.Errors.SerializationFailureError`.
+Opt into `withNormalizedTransaction` on the dialect executor to handle setup,
+statement, commit and rollback failures with the same
+[typed predicates](https://github.com/relsunkaev/effect-qb/blob/main/docs/database-errors.md).
+Retry a complete transaction only when the work is safe to repeat.
 
 ```ts
 import * as Effect from "effect/Effect"
+import * as Errors from "effect-qb/errors"
 import * as Pg from "effect-qb/postgres"
 
 work.pipe(
-  Pg.Executor.withTransaction({ isolationLevel: "serializable" }),
+  Pg.Executor.withNormalizedTransaction({ isolationLevel: "serializable" }),
   Effect.retry({
     times: 3,
-    while: (error) => error instanceof Pg.Errors.SerializationFailureError
+    while: Errors.isSerializationFailure
   })
 )
 ```
@@ -96,8 +107,8 @@ work.pipe(
 MySQL executor queries report InnoDB deadlocks as `@mysql/server/lock-deadlock`.
 SQLite executor queries report `@sqlite/sqlite_busy` for lock contention and
 `@sqlite/sqlite_busy_snapshot` for stale WAL snapshots when the driver supplies
-the result code. With MySQL and SQLite, errors from `BEGIN` and `COMMIT` come
-from the underlying Effect SQL client.
+the result code. With the default `withTransaction`, MySQL and SQLite report
+`BEGIN` and `COMMIT` failures through the underlying Effect SQL client.
 
 ## PostgreSQL bulk inserts
 

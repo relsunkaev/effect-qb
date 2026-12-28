@@ -1,0 +1,25 @@
+// Generated from README.md.
+// Do not edit directly; update README.md and rerun `bun run generate:readme-types`.
+// Code fences: 2330-2349
+
+// README.md:2330-2349
+import * as Schema from "effect/Schema"
+import { Column, Json, Query, Table } from "effect-qb"
+import * as My from "effect-qb/mysql"
+
+const docs = Table.make("docs", {
+  id: Column.uuid().pipe(Column.primaryKey),
+  payload: Column.json(Schema.Struct({
+    title: Schema.String
+  }))
+})
+
+const readDocs = Query.select({
+  id: docs.id,
+  title: docs.payload.title.pipe(Json.text)
+}).pipe(Query.from(docs))
+
+const rendered = My.Renderer.make().render(readDocs)
+// MySQL preserves JSON null as SQL NULL and unquotes the title as text.
+
+export {};

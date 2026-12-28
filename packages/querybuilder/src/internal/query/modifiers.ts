@@ -76,8 +76,8 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
     // SQL pairs columns by position. Object types alone cannot distinguish reversed key order.
     const expected = flattenSelection(leftState.selection)
     const actual = flattenSelection(right[Plan.TypeId].selection)
-    if (actual.length !== expected.length || actual.some(({ path }, index) =>
-      JSON.stringify(path) !== JSON.stringify(expected[index]!.path))) {
+    if (actual.length !== expected.length || actual.some(({ path, presence }, index) =>
+      presence !== expected[index]!.presence || JSON.stringify(path) !== JSON.stringify(expected[index]!.path))) {
       throw new Error("Set operation operands must select matching paths in the same order")
     }
     // SQL INTERSECT binds tighter than UNION and EXCEPT on PostgreSQL and

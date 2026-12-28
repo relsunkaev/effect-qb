@@ -29,6 +29,14 @@
       "types": "./dist/standard/query.d.ts",
       "import": "./dist/standard/query.js"
     },
+    "./selection": {
+      "types": "./dist/selection.d.ts",
+      "import": "./dist/selection.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
     "./inspection": {
       "types": "./dist/inspection.d.ts",
       "import": "./dist/inspection.js"
@@ -38,23 +46,27 @@
       "import": "./dist/statement.js"
     },
     "./postgres": {
-      "types": "./dist/postgres.d.ts",
+      "types": "./dist/public/postgres.d.ts",
       "import": "./dist/postgres.js"
     },
     "./postgres/metadata": {
-      "types": "./dist/postgres/metadata.d.ts",
+      "types": "./dist/public/postgres/metadata.d.ts",
       "import": "./dist/postgres/metadata.js"
     },
+    "./postgres/json-schema": {
+      "types": "./dist/postgres/json-schema.d.ts",
+      "import": "./dist/postgres/json-schema.js"
+    },
     "./postgres/trigram": {
-      "types": "./dist/postgres/trigram.d.ts",
+      "types": "./dist/public/postgres/trigram.d.ts",
       "import": "./dist/postgres/trigram.js"
     },
     "./mysql": {
-      "types": "./dist/mysql.d.ts",
+      "types": "./dist/public/mysql.d.ts",
       "import": "./dist/mysql.js"
     },
     "./sqlite": {
-      "types": "./dist/sqlite.d.ts",
+      "types": "./dist/public/sqlite.d.ts",
       "import": "./dist/sqlite.js"
     },
     "./package.json": "./package.json"

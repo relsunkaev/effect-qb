@@ -14,7 +14,17 @@ interface BundleFixture {
 }
 
 const constructionOnly = ["/dialect-renderers/", "/errors/", "pgsql-ast-parser"]
+const optionalModules = ["/dist/selection.js", "/dist/errors.js", "/json-schema-diagnostics.js"]
 const fixtures: readonly BundleFixture[] = [
+  { name: "optional selection", maxBytes: 8000, entry: "./selection", member: "optional",
+    args: "globalThis.id, globalThis.fields", forbidden: [...constructionOnly, "/row-decoder.js", "/projection-model.js"] },
+  { name: "error guards", maxBytes: 5000, entry: "./errors", member: "isTransactionConflict",
+    args: "globalThis.failure", forbidden: [...constructionOnly, "/query/", "/execution/transaction.js"] },
+  { name: "schema diagnostics", maxBytes: 9000, entry: "./postgres/json-schema", member: "deriveStrict",
+    args: "globalThis.codec", forbidden: [...constructionOnly, "/query/", "/row-decoder.js"],
+    required: ["/json-schema-diagnostics.js"] },
+  { name: "automatic check", maxBytes: 25000, entry: "./postgres", member: "Column", call: "checkJsonSchema",
+    forbidden: [...constructionOnly, "/postgres/internal/dsl.js"] },
   { name: "column", maxBytes: 25000, entry: ".", member: "Column", call: "text", forbidden: constructionOnly },
   { name: "query", maxBytes: 115000, entry: ".", member: "Query", call: "select", args: "{}", forbidden: constructionOnly },
   { name: "standalone select", maxBytes: 55000, entry: "./query", member: "select", args: "{}",
@@ -60,7 +70,10 @@ export const verifyRuntimeBundles = async (packageDir: string) => {
     const contributing = Object.values(result.metafile.outputs).flatMap((output) =>
       Object.entries(output.inputs).filter(([, input]) => input.bytesInOutput > 0).map(([path]) => path.replaceAll("\\", "/"))
     )
-    const unexpected = contributing.filter((path) => fixture.forbidden.some((part) => path.includes(part)))
+    const forbidden = fixture.entry === "./selection" || fixture.entry === "./errors" || fixture.entry === "./postgres/json-schema"
+      ? fixture.forbidden
+      : [...fixture.forbidden, ...optionalModules]
+    const unexpected = contributing.filter((path) => forbidden.some((part) => path.includes(part)))
     if (unexpected.length > 0) {
       throw new Error(`${fixture.name} includes unused runtime dependencies:\n${unexpected.join("\n")}`)
     }
