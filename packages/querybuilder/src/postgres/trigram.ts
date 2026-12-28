@@ -5,23 +5,23 @@ import { binary } from "./operator.js"
 import { type as PgType } from "./type.js"
 
 type Text = ReturnType<typeof Type.text>
-type Score = Routine<readonly [Text, Text], ReturnType<typeof PgType.float4>, "propagate", false, true>
-type Match = Routine<readonly [Text, Text], ReturnType<typeof PgType.bool>, "propagate", false, true>
+type Score<Name extends string, SqlSchema extends string> = Routine<readonly [Text, Text], ReturnType<typeof PgType.float4>, "propagate", false, true, Name, SqlSchema>
+type Match<Name extends string, SqlSchema extends string> = Routine<readonly [Text, Text], ReturnType<typeof PgType.bool>, "propagate", false, true, Name, SqlSchema>
 
-export interface Trigram {
-  readonly similarity: Score
-  readonly wordSimilarity: Score
-  readonly strictWordSimilarity: Score
-  readonly matches: Match
-  readonly wordMatches: Match
-  readonly strictWordMatches: Match
-  readonly distance: Score
-  readonly wordDistance: Score
-  readonly strictWordDistance: Score
+export interface Trigram<SqlSchema extends string = string> {
+  readonly similarity: Score<"similarity", SqlSchema>
+  readonly wordSimilarity: Score<"word_similarity", SqlSchema>
+  readonly strictWordSimilarity: Score<"strict_word_similarity", SqlSchema>
+  readonly matches: Match<"%", SqlSchema>
+  readonly wordMatches: Match<"<%", SqlSchema>
+  readonly strictWordMatches: Match<"<<%", SqlSchema>
+  readonly distance: Score<"<->", SqlSchema>
+  readonly wordDistance: Score<"<<->", SqlSchema>
+  readonly strictWordDistance: Score<"<<<->", SqlSchema>
 }
 
 /** pg_trgm expressions for a specific installation schema, or the current search path. */
-export const make = (schema?: string): Trigram => {
+export const make = <SqlSchema extends string = "">(schema?: SqlSchema): Trigram<SqlSchema> => {
   const common = {
     extension: "pg_trgm",
     readOnly: true,
@@ -29,21 +29,20 @@ export const make = (schema?: string): Trigram => {
     nullability: "propagate"
   } as const
   const text = Type.text()
-  const similarity = (name: string) => define({
-    ...common, name, parameters: [text, text], returns: PgType.float4()
-  })
-  const operator = <Result extends ReturnType<typeof PgType.float4 | typeof PgType.bool>>(op: string, result: Result) =>
-    binary({ ...common, operator: op, left: text, right: text, result })
+  const score = { ...common, parameters: [text, text], returns: PgType.float4() } as const
+  const operands = { ...common, left: text, right: text }
+  const match = { ...operands, result: PgType.bool() }
+  const distance = { ...operands, result: PgType.float4() }
   return {
-    similarity: similarity("similarity"),
-    wordSimilarity: similarity("word_similarity"),
-    strictWordSimilarity: similarity("strict_word_similarity"),
-    matches: operator("%", PgType.bool()),
-    wordMatches: operator("<%", PgType.bool()),
-    strictWordMatches: operator("<<%", PgType.bool()),
-    distance: operator("<->", PgType.float4()),
-    wordDistance: operator("<<->", PgType.float4()),
-    strictWordDistance: operator("<<<->", PgType.float4())
+    similarity: define({ ...score, name: "similarity" }),
+    wordSimilarity: define({ ...score, name: "word_similarity" }),
+    strictWordSimilarity: define({ ...score, name: "strict_word_similarity" }),
+    matches: binary({ ...match, operator: "%" }),
+    wordMatches: binary({ ...match, operator: "<%" }),
+    strictWordMatches: binary({ ...match, operator: "<<%" }),
+    distance: binary({ ...distance, operator: "<->" }),
+    wordDistance: binary({ ...distance, operator: "<<->" }),
+    strictWordDistance: binary({ ...distance, operator: "<<<->" })
   }
 }
 

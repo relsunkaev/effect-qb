@@ -1,6 +1,5 @@
 export {
   fromDiscoveredValues,
-  isEnumDefinition,
   isTableDefinition,
   tableKey,
   enumKey,
@@ -16,9 +15,10 @@ export {
 
 export {
   EnumTypeId,
+  isEnumDefinition,
   type AnyDefinition,
   type EnumDefinition
-} from "../postgres/schema-management.js"
+} from "./schema-management.js"
 
 export type {
   DdlExpressionLike,

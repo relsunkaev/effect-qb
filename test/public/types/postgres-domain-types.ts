@@ -19,6 +19,19 @@ const decoded: Table.SelectOf<typeof records> = { amount: 1, other: null, info: 
 const stored: Scalar.RuntimeOf<typeof records.info.quantity> = "12"
 const cast = Cast.to(1, positive.type())
 const num: Scalar.RuntimeOf<typeof cast> = 1
+const nested = app.domain("nested", payload.column())
+const nestedCast = Cast.to(records.info, nested.type())
+declare const decodedCast: Scalar.RuntimeOf<typeof nestedCast>
+const quantity: number = decodedCast.quantity
+// @ts-expect-error domain casts decode whole-column JSON through the original codec
+const storedQuantity: Scalar.RuntimeOf<typeof nestedCast> = { quantity: "4" }
+const flag = app.domain("flag", Column.boolean())
+app.domain("enabled", flag.column(), value => value)
+declare const discovered: unknown
+if (Pg.Metadata.isEnumDefinition(discovered)) {
+  // @ts-expect-error discovered enums can have a schema name
+  const publicOnly: undefined = discovered.schemaName
+}
 void [decoded, stored, num]
 // @ts-expect-error domain retains the base column codec
 const invalid: Table.InsertOf<typeof records> = { info: { quantity: "4" } }
@@ -53,6 +66,10 @@ const eventPayload = app.domain("event_payload", Pg.Column.jsonb(payloadCodec).p
 const events = app.table("events", { info: eventPayload.column() })
 Query.insert(events, { info: { quantity: 4 } })
 Pg.Jsonb.matchesSchema(events.info, true)
+// @ts-expect-error supply a nonempty extension schema or omit the option
+Pg.Jsonb.matchesSchema(events.info, true, { extensionSchema: "" })
+// @ts-expect-error column checks cannot qualify a function with an empty schema
+Pg.Column.checkJsonSchema({ extensionSchema: "" })
 // @ts-expect-error the underlying type is jsonb
 Pg.Json.matchesSchema(events.info, true)
 const parents = app.table("parents", { id: Column.int().pipe(Column.primaryKey) })

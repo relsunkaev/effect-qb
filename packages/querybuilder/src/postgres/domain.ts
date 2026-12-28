@@ -11,6 +11,7 @@ import {
   makeColumnDefinition
 } from "../internal/column-state.js"
 import { quoteDoubleQuotedIdentifier } from "../internal/dialect.js"
+import { isDomain } from "../internal/datatypes/guards.js"
 import { expression } from "../internal/fragment.js"
 import { withJsonPathAccess, type WithJsonPathAccess } from "../internal/json/path-access.js"
 import type { StoredJson } from "../internal/json/storage.js"
@@ -19,6 +20,7 @@ import { isSchemaExpression, type SchemaExpression } from "../internal/schema-ex
 import { containsCheckSubquery, type CheckSubqueryGuard } from "../internal/table.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { type as postgresType } from "./type.js"
+import { validateIdentifier } from "./internal/schema-identifier.js"
 
 export const DomainTypeId: unique symbol = Symbol.for("effect-qb/SchemaManagement/Domain")
 const Definition: unique symbol = Symbol.for("effect-qb/SchemaManagement/DomainDefinition")
@@ -38,7 +40,10 @@ type DbOf<C extends AnyColumnDefinition> = ColumnStateOf<C>["dbType"]
 type Escape<T extends string> = T extends `${infer Start}"${infer Rest}` ? `${Start}""${Escape<Rest>}` : T
 type DomainType<Name extends string, C extends AnyColumnDefinition, S extends string, NotNull extends boolean> =
   Expression.DbType.Domain<"postgres", DbOf<C>, `"${Escape<S>}"."${Escape<Name>}"`> &
-  { readonly domainNotNull: DbOf<C> extends { readonly domainNotNull: true } ? true : NotNull } &
+  {
+    readonly codec: C["schema"]
+    readonly domainNotNull: DbOf<C> extends { readonly domainNotNull: true } ? true : NotNull
+  } &
   (DbOf<C> extends { readonly variant: infer Variant extends "json" | "jsonb" }
     ? { readonly variant: Variant } : {}) &
   (DbOf<C> extends StoredJson<infer Encoded> ? StoredJson<Encoded> : {})
@@ -111,6 +116,8 @@ const DomainProto = {
     const base = this.base.metadata.dbType
     return {
       ...postgresType.domain(kind, base),
+      codec: this.schema,
+      driverValueMapping: this.base.metadata.driverValueMapping ?? base.driverValueMapping,
       domainNotNull: this.notNull || ("domainNotNull" in base && base.domainNotNull === true),
       ...("variant" in base && (base.variant === "json" || base.variant === "jsonb") ? { variant: base.variant } : {}),
       [Definition]: this
@@ -130,7 +137,9 @@ const validatePredicate = (predicate: DdlExpression, booleanRequired: boolean): 
     Object.keys(state.dependencies).length > 0 || containsCheckSubquery(predicate)) {
     throw new Error("PostgreSQL domain expressions cannot reference tables, subqueries, aggregates or windows")
   }
-  if (booleanRequired && state.dbType.family !== "boolean" && state.dbType.family !== "null") {
+  let type = state.dbType
+  while (isDomain(type)) type = type.base
+  if (booleanRequired && type.family !== "boolean" && type.family !== "null") {
     throw new Error("A domain check must return a SQL Boolean")
   }
 }
@@ -139,9 +148,8 @@ export const domainForSchema = <S extends string>(schemaName: S, casing?: Casing
   (logicalName, base, check, options = {}) => {
     const name = Casing.applyCategory(casing, "types", logicalName)
     const metadata = base.metadata
-    if (!name || !schemaName || name.includes("\0") || schemaName.includes("\0")) {
-      throw new Error("Expected a PostgreSQL schema and domain name")
-    }
+    validateIdentifier(name)
+    validateIdentifier(schemaName)
     if (BoundColumnTypeId in base || metadata.generated || metadata.primaryKey || metadata.identity ||
       metadata.unique || metadata.references || metadata.index ||
       (metadata.dbType.dialect !== "standard" && metadata.dbType.dialect !== "postgres")) {
@@ -156,9 +164,8 @@ export const domainForSchema = <S extends string>(schemaName: S, casing?: Casing
     })`VALUE`, { schema: base.schema }))
     const checks = new Map<string, DdlExpression>()
     const add = (constraintName: string, predicate: DdlExpression) => {
-      if (!constraintName || constraintName.includes("\0") || checks.has(constraintName)) {
-        throw new Error(`Invalid or duplicate domain check name '${constraintName}'`)
-      }
+      validateIdentifier(constraintName)
+      if (checks.has(constraintName)) throw new Error(`Duplicate domain check name '${constraintName}'`)
       validatePredicate(predicate, true)
       checks.set(constraintName, predicate)
     }

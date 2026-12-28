@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import * as Schema from "effect/Schema"
-import { Casing, Cast, Column, Json, Query } from "effect-qb"
+import { Casing, Cast, Check, Column, Json, Projection, Query, Statement } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import { diffDomains, renderDomain } from "../../../packages/database/src/internal/postgres-domain.js"
 import { planPostgresSchemaDiff } from "../../../packages/database/src/internal/postgres-schema-diff.js"
@@ -72,6 +72,42 @@ test("casing and quoted schema, type and constraint names survive casts and DDL"
   )
   expect(render(Query.select({ amount: Cast.to(2, quoted.type()) })).sql)
     .toBe('select cast($1 as "tenant.a"."positive""amount") as "amount"')
+})
+
+test("nested domains keep the base Boolean family and decode casts with the column codec exactly once", () => {
+  const flag = app.domain("flag", Column.boolean())
+  const enabled = app.domain("enabled", flag.column(), value => value)
+  expect(Pg.Metadata.toDomainModel(enabled).checks).toEqual([{ name: "enabled_check", sql: "VALUE" }])
+  const payload = app.domain("payload", Pg.Column.jsonb(Schema.Struct({ quantity: Schema.NumberFromString })))
+  const nested = app.domain("nested", payload.column())
+  const events = app.table("events", { payload: payload.column() })
+  const read = Query.select({
+    direct: events.payload, cast: Cast.to(events.payload, nested.type())
+  }).pipe(Query.from(events))
+  const projection = Projection.compile(read)
+  const stored = { quantity: "0042" }
+  const row = projection.decode(render(read), { direct: stored, cast: stored })
+  expect(row).toEqual({ direct: { quantity: 42 }, cast: { quantity: 42 } })
+  expect(Schema.is(projection.schema)(row)).toBe(true)
+})
+
+test("a statement parameter cannot become a literal DDL default", () => {
+  const value = Column.text()
+  expect(() => Statement.make({ input: value }, ({ input }) => {
+    model([app.domain("tag", value.pipe(Column.default(input)))])
+    return Query.select({ input })
+  })).toThrow(/unbound statement parameters/)
+})
+
+test("domain and constraint identifiers cannot silently truncate in PostgreSQL", () => {
+  const long = "é".repeat(32)
+  expect(() => app.domain(long, Column.int())).toThrow(/1–63 bytes/)
+  expect(() => app.domain("positive", Column.int(), value => Query.gt(value, 0), { name: long })).toThrow(/1–63 bytes/)
+  expect(() => Pg.Schema.make(long).domain("tag", Column.text())).toThrow(/1–63 bytes/)
+  const json = Column.json(Schema.String)
+  expect(() => Pg.Json.matchesSchema(json, true, { extensionSchema: long })).toThrow(/1–63 bytes/)
+  expect(() => Pg.Column.checkJsonSchema({ name: long })).toThrow(/1–63 bytes/)
+  expect(app.domain("a".repeat(63), Column.int()).name).toHaveLength(63)
 })
 
 test("constraints, table references, subqueries and nullability conflicts are rejected at runtime too", () => {
@@ -187,4 +223,37 @@ test("transitive domain discovery distinguishes arrays of domains from domains o
   ])
   expect(source.enums.map(item => item.name)).toEqual(["tag"])
   expect(source.tables[0]?.columns.map(item => item.ddlType)).toEqual(['"app"."amount"[]', '"app"."tag_list"'])
+})
+
+test("portable arrays have the same PostgreSQL type in domains, metadata and rendered DDL", () => {
+  const files = Column.blob().pipe(Pg.Column.array())
+  const dates = Column.datetime().pipe(Pg.Column.array())
+  const sized = Column.varchar(20).pipe(Pg.Column.array())
+  const table = app.table("portable", { files, dates, sized })
+  const source = model([table, app.domain("files", files), app.domain("dates", dates), app.domain("sized", sized)])
+  const types = ["bytea[]", "timestamp[]", "varchar(20)[]"]
+  expect(source.tables[0]?.columns.map(column => column.ddlType)).toEqual(types)
+  expect(source.domains?.map(domain => domain.baseType)).toEqual(types)
+  const sql = render(Query.createTable(table)).sql
+  for (const type of types) expect(sql).toContain(type)
+})
+
+test("DDL comparisons preserve exact numbers, quoted function names and extension schemas", () => {
+  const amount = app.domain("amount", Pg.Column.int8())
+  const checks = (sql: string) => model([
+    app.table("totals", { value: amount.column() }).pipe(Check.make("valid", Pg.SchemaExpression.fromSql(sql)))
+  ])
+  for (const [before, after] of [
+    ["value > 9007199254740992", "value > 9007199254740993"],
+    ['"X"."isGood"(value)', '"Y"."isGood"(value)'],
+    ['"X"."is  good"(value)', '"X"."is good"(value)']
+  ] as const) {
+    expect(planPostgresSchemaDiff(checks(after), checks(before)).changes.map(change => change.kind))
+      .toEqual(["dropConstraint", "addConstraint"])
+  }
+  const docs = (extensionSchema: string) => model([
+    app.table("docs", { data: Pg.Column.jsonb(Schema.String).pipe(Pg.Column.checkJsonSchema({ extensionSchema })) })
+  ])
+  expect(planPostgresSchemaDiff(docs("extension2"), docs("extension1")).changes.map(change => change.kind))
+    .toEqual(["dropConstraint", "addConstraint"])
 })

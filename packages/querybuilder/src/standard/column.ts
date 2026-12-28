@@ -151,7 +151,8 @@ type UniqueModifier = {
   <Column extends AnyColumnDefinition>(column: Column): UniqueColumn<Column>
   readonly options: <const Options extends StandardUniqueOptions>(
     options: Options & NonEmptyOptionNameInput<Options>
-  ) => <Column extends AnyColumnDefinition>(column: Column) => UniqueColumn<Column>
+  ) => <Column extends AnyColumnDefinition>(column: Column) =>
+    UniqueColumn<Column> & { readonly metadata: { readonly uniqueConstraint: Options } }
 }
 
 export const unique = BaseColumn.unique as UniqueModifier

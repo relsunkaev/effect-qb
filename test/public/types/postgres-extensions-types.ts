@@ -17,6 +17,11 @@ const near = Pg.Operator.binary({ operator: "<->", left: token, right: token, re
 const best = Pg.Function.defineAggregate({ name: "max", parameters: [Pg.Type.float4()], returns: Pg.Type.float4() })
 const score = Trigram.similarity(docs.title, "test")
 const maxScore = best(score)
+const stored = Pg.Jsonb.buildObject({ key: docs.key, parsed: parse("1"), cast: Cast.to("1", token) })
+const encoded: { key: string; parsed: string; cast: string } = null! as Scalar.RuntimeOf<typeof stored>
+// @ts-expect-error PostgreSQL constructs JSON with the stored representation.
+const decoded: Scalar.RuntimeOf<typeof stored> = { key: 1, parsed: 1, cast: 1 }
+void [encoded, decoded]
 const aggregate: "aggregate" = null! as Scalar.KindOf<typeof maxScore>
 const source: "docs" = null! as Scalar.DependenciesOf<typeof score>
 
@@ -44,6 +49,18 @@ Pg.Renderer.make().render(Query.select({ maxScore }))
 // @ts-expect-error Aggregate expressions require grouping ordinary column selections.
 Pg.Renderer.make().render(Query.select({ title: docs.title, maxScore }).pipe(Query.from(docs)))
 Pg.Renderer.make().render(Query.select({ maxScore }).pipe(Query.from(docs)))
+Pg.Renderer.make().render(Query.select({ score, maxScore }).pipe(Query.from(docs), Query.groupBy(score)))
+// @ts-expect-error grouping by a routine does not group unrelated columns
+Pg.Renderer.make().render(Query.select({ id: docs.id, maxScore }).pipe(Query.from(docs), Query.groupBy(score)))
+const differentScore = Trigram.wordSimilarity(docs.title, "test")
+// @ts-expect-error the other function has the same arguments but a different result
+Pg.Renderer.make().render(Query.select({ differentScore, maxScore }).pipe(Query.from(docs), Query.groupBy(score)))
+const installed = Trigram.make("extensions").similarity(docs.title, "test")
+// @ts-expect-error a qualified function can resolve to a different routine
+Pg.Renderer.make().render(Query.select({ installed, maxScore }).pipe(Query.from(docs), Query.groupBy(score)))
+const otherTerm = Trigram.similarity(docs.title, "other")
+// @ts-expect-error changing a literal changes the grouping expression
+Pg.Renderer.make().render(Query.select({ otherTerm, maxScore }).pipe(Query.from(docs), Query.groupBy(score)))
 // @ts-expect-error PostgreSQL calls are not portable even with all literal operands.
 My.Renderer.make().render(Query.select({ title: Trigram.distance("a", "b") }))
 // @ts-expect-error Mixing SQL dialects is invalid.
@@ -86,3 +103,11 @@ const conditional = Trigram.matches(titleOrFallback, "test")
 // @ts-expect-error An expression or literal still depends on every possible source.
 Pg.Renderer.make().render(Query.select({ conditional }))
 void [unassigned, alwaysPresent, present]
+
+declare const titleOrNull: typeof docs.title | null
+const optionalTitle = Query.select({ score: Trigram.similarity(titleOrNull, "test") }).pipe(Query.from(docs))
+const scored: Query.ResultRow<typeof optionalTitle> = { score: 1 }
+const empty: Query.ResultRow<typeof optionalTitle> = { score: null }
+// @ts-expect-error the column branch still needs its source
+Pg.Renderer.make().render(Query.select({ score: Trigram.similarity(titleOrNull, "test") }))
+void [scored, empty]

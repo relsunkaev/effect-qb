@@ -80,6 +80,44 @@ test("schema and function identifiers are quoted separately, operands remain bou
   expect(params).toEqual(["a", "b", "c", "d"])
 })
 
+test("routine arity and SQL use the same parameter list even if callers reuse the array", () => {
+  const parameters = [Type.text()]
+  const fn = Pg.Function.define({ name: "trim", parameters, returns: Type.text() })
+  parameters.push(Type.text())
+  expect(renderer.render(Query.select({ value: fn("x") })).sql).toContain('"trim"(cast($1 as text))')
+  expect(() => fn("x", "y")).toThrow("Expected 1 arguments")
+})
+
+test("routine literals retain the declared SQL type for overload resolution", () => {
+  const abs = Pg.Function.define({ name: "abs", parameters: [Type.real()], returns: Type.real() })
+  const length = Pg.Function.define({ name: "length", parameters: [Type.text()], returns: Type.int() })
+  const read = Query.select({ a: abs(Query.literal(2)), b: abs(Query.literal(null)), c: length(Query.literal("ab")) })
+  const { sql, params } = renderer.render(read)
+  expect(sql).toContain('"abs"(cast($1 as real))')
+  expect(sql).toContain('"abs"(cast(null as real))')
+  expect(sql).toContain('"length"(cast($2 as text))')
+  expect(params).toEqual([2, "ab"])
+})
+
+test("routine casts translate array element types to PostgreSQL", () => {
+  const cardinality = Pg.Function.define({
+    name: "cardinality", parameters: [Pg.Type.array(Type.blob())], returns: Type.int()
+  })
+  expect(renderer.render(Query.select({ size: cardinality([]) })).sql).toContain('cast($1 as bytea[])')
+})
+
+test("routine signatures accept quoted domain witnesses and preserve literal length", () => {
+  const ref = Pg.Schema.make("MixedCase").domain("Order ID", Column.int()).type()
+  const typed = Pg.Function.define({
+    name: "typed", parameters: [ref, Type.char(), Pg.Type.bit()], returns: ref
+  })
+  const { sql, params } = renderer.render(Query.select({ value: typed(1, "book", "101") }))
+  expect(sql).toContain('cast($1 as "MixedCase"."Order ID")')
+  expect(sql).toContain("cast($2 as pg_catalog.bpchar)")
+  expect(sql).toContain("cast($3 as pg_catalog.bit)")
+  expect(params).toEqual([1, "book", "101"])
+})
+
 test("defined PostgreSQL types encode literals and decode columns, casts, and function results", async () => {
   const key = Pg.Type.define({ name: "app.key", schema: Schema.NumberFromString, extension: "tokens" })
   const rows = Table.make("keys", { id: key.column() })

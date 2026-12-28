@@ -49,6 +49,11 @@ describe("PostgreSQL views", () => {
     })).toEqual({ label: "it's $1", id: 1, data: { count: 42 }, count: "42" })
   })
 
+  test("source metadata rejects conflicting tables and views after applying casing", () => {
+    expect(() => catalog(active, app.view("active_users", select))).toThrow(/Duplicate discovered view/)
+    expect(() => catalog(users, app.view("UserAccount", select))).toThrow(/app_data.user_account/)
+  })
+
   test("driver-specific SQL and decoding apply once, when reading the view", () => {
     const mapped = Table.make("mapped", {
       name: Column.text().pipe(Column.driverValueMapping({

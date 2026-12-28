@@ -1,17 +1,12 @@
 import type * as Expression from "../scalar.js"
 import type {
   CanCastDbType as LookupCanCastDbType,
-  CanCompareDbTypes as LookupCanCompareDbTypes,
   CanContainDbTypes as LookupCanContainDbTypes,
   CanImplicitlyConvertDbType as LookupCanImplicitlyConvertDbType,
   CanTextuallyCoerceDbType as LookupCanTextuallyCoerceDbType
 } from "../datatypes/lookup.js"
 
-export type CanCompareDbTypes<
-  Left extends Expression.DbType.Any,
-  Right extends Expression.DbType.Any,
-  Dialect extends string
-> = LookupCanCompareDbTypes<Left, Right, Dialect>
+export type { CanCompareDbTypes } from "../datatypes/lookup.js"
 
 export type CanContainDbTypes<
   Left extends Expression.DbType.Any,

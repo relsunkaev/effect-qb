@@ -9,7 +9,8 @@ import type * as Scalar from "../internal/scalar.js"
 import * as Table from "../internal/table.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { renderPostgresView } from "./internal/renderer.js"
-import { ViewTypeId, validateIdentifier, type ViewDefinition, type ViewModel } from "./internal/view-model.js"
+import { validateIdentifier } from "./internal/schema-identifier.js"
+import { ViewTypeId, type ViewDefinition, type ViewModel } from "./internal/view-model.js"
 
 export { ViewTypeId, fromSql, isViewDefinition, toViewModel, type ViewDefinition, type ViewModel } from "./internal/view-model.js"
 

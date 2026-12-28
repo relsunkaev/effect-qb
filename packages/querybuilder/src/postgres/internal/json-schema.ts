@@ -16,6 +16,7 @@ import * as Expression from "../../internal/scalar.js"
 import type { NonEmptyStringInput } from "../../internal/table-options.js"
 import { postgresDatatypes } from "../datatypes/index.js"
 import { literal } from "./dsl.js"
+import { validateIdentifier } from "./schema-identifier.js"
 
 type JsonKind = "json" | "jsonb"
 
@@ -63,9 +64,9 @@ export type PostgresCheckedColumn<Column extends JsonColumn> =
   PostgresCheckedColumnBase<Column, ColumnStateOf<Column>> &
   WithJsonPathAccess<PostgresCheckedColumnBase<Column, ColumnStateOf<Column>>>
 
-interface Options {
+interface Options<Extension extends string> {
   /** Schema containing pg_jsonschema. Omit to use the PostgreSQL search path. */
-  readonly extensionSchema?: string
+  readonly extensionSchema?: NonEmptyStringInput<Extension>
 }
 
 type SchemaMatchNode<Value extends Expression.Any> = {
@@ -99,7 +100,7 @@ const matchesSchema = <Value extends Expression.Any>(
   const functionName = `${kind}_matches_schema`
   const functionRef = extensionSchema === undefined
     ? identifier(functionName)
-    : identifier(extensionSchema, functionName)
+    : identifier(validateIdentifier(extensionSchema), functionName)
   const schemaLiteral = literal(schemaJson)
   const call: SchemaMatchNode<Value> = {
     kind: "customSql",
@@ -130,18 +131,18 @@ const matchesSchema = <Value extends Expression.Any>(
 }
 
 /** Validates a json expression against a JSON Schema using pg_jsonschema. */
-export const jsonMatchesSchema = <Value extends JsonInput<"json">>(
+export const jsonMatchesSchema = <Value extends JsonInput<"json">, const Extension extends string = string>(
   value: Value,
   schema: JsonSchema,
-  options?: Options
+  options?: Options<Extension>
 ): ReturnType<typeof matchesSchema<Value>> =>
   matchesSchema("json", value, JSON.stringify(schema), options?.extensionSchema)
 
 /** Validates a jsonb expression against a JSON Schema using pg_jsonschema. */
-export const jsonbMatchesSchema = <Value extends JsonInput<"jsonb">>(
+export const jsonbMatchesSchema = <Value extends JsonInput<"jsonb">, const Extension extends string = string>(
   value: Value,
   schema: JsonSchema,
-  options?: Options
+  options?: Options<Extension>
 ): ReturnType<typeof matchesSchema<Value>> =>
   matchesSchema("jsonb", value, JSON.stringify(schema), options?.extensionSchema)
 
@@ -155,15 +156,17 @@ const deriveJsonSchema = (codec: Schema.Top): JsonSchema => {
 }
 
 /** Checks a json or jsonb column against its encoded codec or an explicit JSON Schema. */
-export const checkJsonSchema = <const Name extends string>(
-  options: Options & {
+export const checkJsonSchema = <const Name extends string, const Extension extends string = string>(
+  options: Options<Extension> & {
     readonly name?: NonEmptyStringInput<Name>
     readonly schema?: JsonSchema
   } = {}
 ) => {
   const { schema, extensionSchema } = options
   const explicitSchema = schema === undefined ? undefined : JSON.stringify(schema)
-  const name = options.name ?? ((columnName: string) => `${columnName}_json_schema_check`)
+  const name = options.name !== undefined
+    ? validateIdentifier(options.name)
+    : (columnName: string) => validateIdentifier(`${columnName}_json_schema_check`)
   return <Column extends JsonColumn>(column: Column): PostgresCheckedColumn<Column> => {
     const dbType = column[Expression.TypeId].dbType
     const kind = jsonKind(dbType)

@@ -232,7 +232,7 @@ type OptionValidationArgs<
   Spec extends TableOptionSpec
 > = OptionInputConstraint<Table, Spec> extends never ? [never] : []
 
-type CheckOptionRequirements<Spec> =
+type OptionRequirements<Spec> =
   Spec extends { readonly kind: "check" }
     ? (Spec extends { readonly noInherit: true } ? "postgres" : never) |
       (Spec extends { readonly predicate: infer Predicate extends AnyExpression }
@@ -240,7 +240,12 @@ type CheckOptionRequirements<Spec> =
           : Exclude<Predicate[Expression.TypeId]["dialect"], "standard">)
           | Extract<ExpressionRequirements<Predicate>, SqlFeature>
         : never)
-    : never
+    : Spec extends { readonly kind: "unique" }
+      ? (Spec extends { readonly nullsNotDistinct: true } ? "uniqueNullsNotDistinct" : never)
+        | (Spec extends { readonly deferrable: true } ? "deferrableUnique" : never)
+      : Spec extends { readonly kind: "primaryKey"; readonly deferrable: true } ? "deferrablePrimaryKey"
+        : Spec extends { readonly kind: "foreignKey"; readonly deferrable: true } ? "deferrableForeignKey"
+          : never
 
 type TableCheckDialects<Table extends AnyTable> =
   string extends Table[typeof TypeId][typeof CheckDialectsTypeId]
@@ -258,7 +263,7 @@ type ApplyOption<
     "schema",
     TableSchemaNameOf<Table>,
     TableConflictArbitersOf<Table> | ConflictArbiterFromOption<Spec>,
-    TableCheckDialects<Table> | CheckOptionRequirements<Spec>
+    TableCheckDialects<Table> | OptionRequirements<Spec>
   >
   : TableDefinition<
     TableNameOf<Table>,
@@ -267,7 +272,7 @@ type ApplyOption<
     "schema",
     TableSchemaNameOf<Table>,
     TableConflictArbitersOf<Table> | ConflictArbiterFromOption<Spec>,
-    TableCheckDialects<Table> | CheckOptionRequirements<Spec>
+    TableCheckDialects<Table> | OptionRequirements<Spec>
   >
 
 type ApplyTableOption<
@@ -404,7 +409,7 @@ type ApplyTableOptions<
   "schema",
   SchemaName,
   ConflictArbiters | ConflictArbitersFromOptions<Specs>,
-  CheckDialects | CheckOptionRequirements<Specs[number]>
+  CheckDialects | OptionRequirements<Specs[number]>
 >
 
 /** The primary key after `Specs`: the last primary-key option's columns, or the table's own. */
@@ -569,7 +574,7 @@ export type TableClassStatic<
 
 type CheckRequirementsOf<Table extends AnyTable> =
   Table extends { readonly [options]: infer Options extends DeclaredTableOptions }
-    ? CheckOptionRequirements<Options[number]["option"]>
+    ? OptionRequirements<Options[number]["option"]>
     : TableCheckDialects<Table>
 
 /** Checks constrain CREATE TABLE without restricting reads of the table. */
@@ -595,10 +600,11 @@ export const createTableDialect = (table: AnyTable): string => {
 }
 
 /** Minimal structural table-like contract used across helper APIs. */
-export type AnyTable<Dialect extends string = string> = {
+export interface AnyTable<Dialect extends string = string>
+  extends Plan.RowSet<any, any, Record<string, Plan.AnySource>, Dialect> {
   readonly [TypeId]: TableState<string, TableFieldMap, string, TableKind, string | undefined, ConflictArbiter>
   readonly [OptionsSymbol]: readonly TableOptionSpec[]
-} & Plan.RowSet<any, any, Record<string, Plan.AnySource>, Dialect>
+}
 
 type CheckExpression = Exclude<DdlExpressionLike, AnyExpression> |
   Expression.BooleanExpression<"scalar">

@@ -1,5 +1,6 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
+import { validateIdentifier } from "./internal/schema-identifier.js"
 
 export const SequenceTypeId: unique symbol = Symbol.for("effect-qb/SchemaManagement/Sequence")
 
@@ -119,9 +120,8 @@ export function sequence(
   options?: SequenceOptions
 ): AnySequenceDefinition {
   const schemaName = typeof schemaOrOptions === "string" ? schemaOrOptions : undefined
-  if (name.length === 0 || name.includes("\0") || schemaName === "" || schemaName?.includes("\0")) {
-    throw new TypeError("Invalid PostgreSQL sequence name")
-  }
+  validateIdentifier(name)
+  if (schemaName !== undefined) validateIdentifier(schemaName)
   const model: AnySequenceDefinition[typeof SequenceTypeId] = {
     kind: "sequence", name, schemaName,
     ...normalizeSequenceOptions(typeof schemaOrOptions === "object" ? schemaOrOptions : options)

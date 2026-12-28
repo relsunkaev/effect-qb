@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema"
 import type * as Expression from "../internal/scalar.js"
 import type { ColumnDefinition } from "../internal/column-state.js"
+import type { StoredJson } from "../internal/json/storage.js"
 import { custom as customColumn } from "./column.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import {
@@ -102,7 +103,7 @@ const custom = <Kind extends string>(
 
 /** A PostgreSQL type witness with its own scalar codec and column constructor. */
 export interface DefinedType<Name extends string, Codec extends Schema.Codec<unknown, unknown>>
-  extends Expression.DbType.Base<"postgres", Name> {
+  extends Expression.DbType.Base<"postgres", Name>, StoredJson<Codec["Encoded"]> {
   readonly codec: Codec
   readonly extension?: string
   readonly column: () => ColumnDefinition<
@@ -125,15 +126,16 @@ const define = <const Name extends string, Codec extends Schema.Codec<unknown, u
     throw new TypeError("Expected a PostgreSQL extension name")
   }
   if (!Schema.isSchema(options.schema)) throw new TypeError("Expected a type codec")
-  const definition: DefinedType<Name, Codec> = {
+  // The stored shape is a phantom on the witness so columns, casts and
+  // routine results agree when PostgreSQL embeds a value in JSON.
+  return {
     dialect: "postgres",
     kind: options.name as Name,
     codec: options.schema,
     ...(options.extension === undefined ? {} : { extension: options.extension }),
     ...(options.driverValueMapping === undefined ? {} : { driverValueMapping: options.driverValueMapping }),
     column() { return customColumn(this.codec, this) }
-  }
-  return definition
+  } as DefinedType<Name, Codec>
 }
 
 const driverValueMapping = <Db extends Expression.DbType.Any>(

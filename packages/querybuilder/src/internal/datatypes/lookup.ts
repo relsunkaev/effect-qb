@@ -190,13 +190,22 @@ type NativeComparisonDecision<Left extends Expression.DbType.Any, Right extends 
         : PostgresComparisonDecision<PostgresKindOf<Left>, PostgresKindOf<Right>>
     : "unmodeled"
 
+// Only the null-safe operators can accept a SQL NULL without a comparable type.
+// Keep the dialect checks outside this exception.
+type NullSafeTest<Operator extends string, Left extends string, Right extends string> =
+  Operator extends "isDistinctFrom" | "isNotDistinctFrom"
+    ? [Left, Right] extends ["null", string] | [string, "null"] ? true : false
+    : false
+
 export type CanCompareDbTypes<
   Left extends Expression.DbType.Any,
   Right extends Expression.DbType.Any,
-  Dialect extends string
+  Dialect extends string,
+  Operator extends string = "eq"
 > = DbTypeCompatibleWithDialect<Left, Dialect> extends true
   ? DbTypeCompatibleWithDialect<Right, Dialect> extends true
-    ? NativeComparisonDecision<Left, Right, Dialect> extends false ? false
+    ? NullSafeTest<Operator, Left["kind"], Right["kind"]> extends true ? true
+      : NativeComparisonDecision<Left, Right, Dialect> extends false ? false
       : HaveSameComparableGroup<Left, Right> extends true
       ? true
       : CanImplicitlyConvertDbType<Left, Right, Dialect> extends true

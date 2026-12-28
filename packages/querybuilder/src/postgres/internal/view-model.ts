@@ -1,3 +1,5 @@
+import { validateIdentifier } from "./schema-identifier.js"
+
 /** A view in the normalized catalog. SQL contains only its defining query. */
 export interface ViewModel {
   readonly kind: "view"
@@ -18,12 +20,6 @@ export const isViewDefinition = (value: unknown): value is ViewDefinition =>
   typeof value === "object" && value !== null && ViewTypeId in value
 
 export const toViewModel = (view: ViewDefinition): ViewModel => view[ViewTypeId]
-
-export const validateIdentifier = (name: string): void => {
-  if (name.length === 0 || name.includes("\0") || new TextEncoder().encode(name).length > 63) {
-    throw new Error("PostgreSQL view identifiers must contain 1–63 bytes and no NUL")
-  }
-}
 
 /** Represents a trusted SQL view definition without asserting its result types. */
 export const fromSql = (model: Omit<ViewModel, "kind">): ViewDefinition => {

@@ -64,6 +64,26 @@ test("PostgreSQL decodes defined types from a column, cast and scalar function",
     const executor = Pg.Executor.make()
     yield* sql.unsafe("create temporary table qb_codec_keys (id text not null) on commit drop")
     yield* executor.execute(Query.insert(keys, { id: 42 }))
-    const read = Query.select({ id: keys.id, fn: trim(" 123 "), cast: Cast.to("900", encoded) }).pipe(Query.from(keys))
-    expect(yield* executor.execute(read)).toEqual([{ id: 42, fn: 123, cast: 900 }])
+    const fields = { id: keys.id, fn: trim(" 123 "), cast: Cast.to("900", encoded) }
+    const read = Query.select({ ...fields, stored: Pg.Jsonb.buildObject(fields) }).pipe(Query.from(keys))
+    expect(yield* executor.execute(read)).toEqual([{
+      id: 42, fn: 123, cast: 900, stored: { id: "42", fn: "123", cast: "900" }
+    }])
   }))))
+
+test("PostgreSQL resolves declared overloads and preserves the full literal input", () =>
+  runPostgres(Effect.gen(function*() {
+    const chars = Pg.Function.define({
+      name: "length", parameters: [Type.char()], returns: Type.int(), nullability: "propagate"
+    })
+    const bits = Pg.Function.define({
+      name: "length", parameters: [Pg.Type.bit()], returns: Type.int(), nullability: "propagate"
+    })
+    const abs = Pg.Function.define({
+      name: "abs", parameters: [Type.real()], returns: Type.real(), nullability: "propagate"
+    })
+    const query = Query.select({
+      chars: chars("book"), bits: bits("101"), magnitude: abs(Query.literal(-2)), missing: abs(Query.literal(null))
+    })
+    expect(yield* Pg.Executor.make().execute(query)).toEqual([{ chars: 4, bits: 3, magnitude: 2, missing: null }])
+  })))

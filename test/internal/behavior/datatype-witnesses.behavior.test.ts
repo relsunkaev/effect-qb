@@ -24,16 +24,12 @@ test("custom and UUID witnesses retain their existing metadata boundaries", () =
 })
 
 test("JSON serialization remains dialect-owned for primitive and structured values", () => {
-  for (const module of [standardDatatypes, sqliteDatatypes]) {
+  for (const module of [standardDatatypes, sqliteDatatypes, mysqlDatatypes]) {
     const encode = module.json().driverValueMapping.toDriver
     expect(encode("text")).toBe('"text"')
     expect(encode(null)).toBe("null")
     expect(encode({ key: true })).toBe('{"key":true}')
   }
-  const mysqlEncode = mysqlDatatypes.json().driverValueMapping.toDriver
-  expect(mysqlEncode("text")).toBe("text")
-  expect(mysqlEncode(null)).toBeNull()
-  expect(mysqlEncode({ key: true })).toBe('{"key":true}')
   expect(postgresDatatypes.json()).toMatchObject({ dialect: "postgres", kind: "json", variant: "json" })
   expect(postgresDatatypes.jsonb()).toMatchObject({ dialect: "postgres", kind: "jsonb", variant: "jsonb" })
 })

@@ -31,6 +31,8 @@ test("name casing, direction and full-precision bounds survive metadata extracti
 })
 
 test("sequence definitions validate values before rendering any SQL", () => {
+  expect(() => Pg.sequence("é".repeat(32))).toThrow(/1–63 bytes/)
+  expect(() => Pg.sequence("counter", "a".repeat(64))).toThrow(/1–63 bytes/)
   expect(() => Pg.sequence("counter", { increment: 0 })).toThrow(/increment/)
   expect(() => Pg.sequence("counter", { cache: -2 })).toThrow(/cache/)
   expect(() => Pg.sequence("counter", { start: 10, min: 15 })).toThrow(/start/)
@@ -40,6 +42,15 @@ test("sequence definitions validate values before rendering any SQL", () => {
   expect(() => Pg.sequence("counter", { max: 9007199254740992 })).toThrow(/safe integer/)
   expect(() => Pg.sequence("counter", { increment: "1; select 2" as never })).toThrow(/integer/)
   expect(() => Pg.sequence("counter", { dataType: "invalid" as never })).toThrow(/options/)
+})
+
+test("source metadata rejects duplicate physical sequence identities before planning", () => {
+  const schema = Pg.Schema.make("billing", { casing: { sequences: "snake_case" } })
+  const ids = schema.sequence("OrderIds")
+  expect(() => model([ids, schema.sequence("order_ids", { start: 12 })])).toThrow(/Duplicate discovered sequence/)
+  expect(() => model([ids, schema.table("order_ids", { n: Column.int() })])).toThrow(/billing.order_ids/)
+  const other = Pg.sequence("order_ids", "other")
+  expect(model([ids, other]).sequences).toHaveLength(2)
 })
 
 test("pull round-trips managed sequence settings and leaves external references alone", async () => {
