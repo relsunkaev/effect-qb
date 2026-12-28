@@ -133,6 +133,30 @@ test("a case branch can rule out null, and JSON filters compare the stored discr
   expect(check({ label: "title", payload: { category: "closed" } })).toBe(false)
 })
 
+test("a decoded result cannot recover the spelling of a transformed SQL discriminator", () => {
+  const docs = Table.make("amounts", {
+    data: Column.json(Schema.Struct({ amount: Schema.NumberFromString, kind: Schema.String }))
+  })
+  const filtered = Q.select({ data: docs.data }).pipe(
+    Q.from(docs),
+    Q.where(Q.eq(docs.data.amount.pipe(Json.text), "0042")),
+    Q.where(Q.eq(docs.data.kind.pipe(Json.text), "paid"))
+  )
+  const projection = Projection.compile(filtered)
+  const decoded = projection.decode(Pg.Renderer.make().render(filtered), { data: { amount: "0042", kind: "paid" } })
+  expect(decoded).toEqual({ data: { amount: 42, kind: "paid" } })
+  expect(Schema.is(projection.schema)(decoded)).toBe(true)
+  expect(Schema.is(projection.schema)({ data: { amount: 42, kind: "unpaid" } })).toBe(false)
+
+  const renamed = Q.select({ data: posts.payload }).pipe(
+    Q.from(posts), Q.where(Q.eq(posts.payload.stored_count.pipe(Json.text), "0042"))
+  )
+  const result = Projection.compile(renamed)
+  const row = result.decode(Pg.Renderer.make().render(renamed), { data: { stored_count: "0042" } })
+  expect(row).toEqual({ data: { count: 42 } })
+  expect(Schema.is(result.schema)(row)).toBe(true)
+})
+
 test("overlapping stored and decoded shapes run a raw transform exactly once", () => {
   let calls = 0
   const trimmed = Schema.String.pipe(Schema.decode({

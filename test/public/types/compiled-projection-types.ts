@@ -79,6 +79,20 @@ const events = Table.make("events", {
   ]))
 })
 const kind = events.payload.kind.pipe(Json.text)
+const byStoredAmount = Query.select({ data: children.payload }).pipe(
+  Query.from(children), Query.where(Query.eq(children.payload.stored_amount.pipe(Json.text), "0042"))
+)
+type DecodedAmount = Expect<Equal<Query.ResultRow<typeof byStoredAmount>["data"], { readonly amount: number }>>
+const twoShapes = Table.make("two_shapes", {
+  data: Column.json(Schema.Struct({ amount: Schema.NumberFromString, kind: Schema.String }))
+})
+const byAmount = Query.select({ data: twoShapes.data }).pipe(
+  Query.from(twoShapes),
+  Query.where(Query.eq(twoShapes.data.amount.pipe(Json.text), "0042")),
+  Query.where(Query.eq(twoShapes.data.kind.pipe(Json.text), "paid"))
+)
+type Amount = Expect<Equal<Query.ResultRow<typeof byAmount>["data"]["amount"], number>>
+type Kind = Expect<Equal<Query.ResultRow<typeof byAmount>["data"]["kind"], "paid">>
 const created = Query.select({ event: events.payload, kind }).pipe(Query.from(events), Query.where(Query.eq(kind, "created")))
 const createdSchema = Query.resultSchema(created)
 type Created = typeof createdSchema.Type

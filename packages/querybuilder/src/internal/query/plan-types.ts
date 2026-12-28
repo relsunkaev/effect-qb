@@ -2166,27 +2166,47 @@ type RefineJsonRuntimeWithConstraints<
       }[keyof Constraints & string]>
     : never
 
+// Equality on SQL text can narrow a string discriminator. A renamed key
+// or an encoded number does not identify a literal in the decoded value.
+type JsonLeaf<Shape, Path extends string> = Shape extends object
+  ? JsonPathHead<Path> extends readonly [infer Head extends keyof Shape, infer Tail extends string]
+    ? Tail extends "" ? NonNullable<Shape[Head]> : JsonLeaf<Shape[Head], Tail>
+    : never
+  : never
+
+type DecodedJsonConstraints<Runtime, Stored, Constraints> = {
+  readonly [Path in keyof Constraints & string as
+    [JsonLeaf<Runtime, Path>] extends [never] ? never
+      : [JsonLeaf<Runtime, Path>] extends [string]
+        ? [JsonLeaf<Stored, Path>] extends [JsonLeaf<Runtime, Path>]
+          ? [JsonLeaf<Runtime, Path>] extends [JsonLeaf<Stored, Path>] ? Path : never
+          : never
+        : never]: Constraints[Path]
+}
+
 type RefineJsonRuntimeForColumn<
   Runtime,
   ColumnKey extends string,
-  Facts extends PredicateContext
+  Facts extends PredicateContext,
+  Value extends Expression.Any,
+  Constraints = JsonLiteralSetsForColumn<Facts, ColumnKey>,
+  Decoded = DecodedJsonConstraints<Runtime, StoredOf<Value>, Constraints>
 > = Runtime extends object
-  ? Runtime extends unknown
-    ? RefineJsonRuntimeWithConstraints<Runtime, JsonLiteralSetsForColumn<Facts, ColumnKey>>
-    : never
+  ? RefineJsonRuntimeWithConstraints<Runtime, Decoded>
   : Runtime
 
 type AssumptionRefinedRuntime<
   Ast extends ExpressionAst.Any,
-  Runtime,
-  Facts extends PredicateContext
+  Value extends Expression.Any,
+  Facts extends PredicateContext,
+  Runtime = Expression.RuntimeOf<Value>
 > = [PredicateKeyOfAst<Ast>] extends [never]
   ? Runtime
   : PredicateKeyOfAst<Ast> extends infer PredicateKey extends string
     ? [ColumnKeyOfAst<Ast>] extends [never]
       ? RefineRuntimeForPredicateKey<Runtime, Facts, PredicateKey>
       : ColumnKeyOfAst<Ast> extends infer ColumnKey extends string
-        ? RefineRuntimeForPredicateKey<RefineJsonRuntimeForColumn<Runtime, ColumnKey, Facts>, Facts, PredicateKey>
+        ? RefineRuntimeForPredicateKey<RefineJsonRuntimeForColumn<Runtime, ColumnKey, Facts, Value>, Facts, PredicateKey>
         : Runtime
     : Runtime
 
@@ -2263,7 +2283,7 @@ export type ExpressionOutput<
         : ExpressionOutputWithNullability<
             Value,
             EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts>,
-            AssumptionRefinedRuntime<Ast, Expression.RuntimeOf<Value>, Facts>
+            AssumptionRefinedRuntime<Ast, Value, Facts>
           >
     : never
 

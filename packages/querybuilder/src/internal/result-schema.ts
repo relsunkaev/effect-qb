@@ -2,6 +2,7 @@ import * as Exit from "effect/Exit"
 import * as Schema from "effect/Schema"
 import { valueKeyOfLiteral, type RuntimeContext } from "./predicate/runtime.js"
 import { isJsonDbType } from "./runtime/driver-value-mapping.js"
+import { hasTransformedJsonField } from "./runtime/schema.js"
 import { setProjectionPath } from "./projections.js"
 import type { ProjectionColumn } from "./projection-model.js"
 
@@ -65,6 +66,8 @@ export const columnResultSchema = (
     for (const [fact, values] of facts.literalSets) {
       if (!fact.startsWith(prefix)) continue
       const path = jsonPath(fact.slice(prefix.length))
+      // Re-encoding 42 cannot recover an original string such as "0042".
+      if (hasTransformedJsonField(column.codec.ast, path)) continue
       // SQL compares encoded keys. A codec may rename or transform a discriminator.
       const encode = Schema.encodeUnknownExit(column.codec as Schema.Encoder<unknown>)
       schema = schema.check(Schema.makeFilter((input) => {
