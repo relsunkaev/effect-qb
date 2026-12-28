@@ -1521,9 +1521,7 @@ export { status, orgs, users }
     expect(pulledSchema).toContain(`emailLower`)
     expect(pulledSchema).toContain(`Column.generated(`)
 
-    const secondPullDryRun = await runCli("pull", "--config", config, "--dry-run")
-    expect(secondPullDryRun).toMatchObject({ exitCode: 0 })
-    expect(secondPullDryRun.stderr).toContain("schema definitions are already up to date")
+    await assertIdempotentPullPush(config)
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })

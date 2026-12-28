@@ -39,7 +39,6 @@ const POSTGRES_FOREIGN_KEY_ALIAS = `${PG_ALIAS}.ForeignKey`
 const POSTGRES_CHECK_ALIAS = `${PG_ALIAS}.Check`
 const POSTGRES_COLUMN_ALIAS = `${PG_ALIAS}.Column`
 const SCHEMA_ALIAS = "Schema"
-const TABLE_COLUMNS_ALIAS = "t"
 
 export interface PullFileUpdate {
   readonly filePath: string
@@ -68,7 +67,6 @@ type ExpressionRenderContext = {
   readonly enumKeys: ReadonlySet<string>
   readonly enumExpressionByKey?: ReadonlyMap<string, string>
   readonly sequenceExpressionByKey?: ReadonlyMap<string, string>
-  readonly tableColumnsAlias?: string
 }
 
 const isIdentifier = (value: string): boolean =>
@@ -392,9 +390,6 @@ const renderQueryColumnReference = (
   const column = context.columnByName.get(name)
   if (column === undefined) {
     throw new Error(`Unsupported PostgreSQL expression: unknown column reference '${name}'`)
-  }
-  if (context.tableColumnsAlias !== undefined) {
-    return renderColumnAccess(context.tableColumnsAlias, name)
   }
   return `${STD_ROOT_ALIAS}.Query.column(${renderStringLiteral(name)}, ${renderQueryTypeExpression(column, context)}${column.nullable ? ", true" : ""})`
 }
@@ -1015,13 +1010,6 @@ const tryRenderDdlExpressionCode = (sql: string, context: ExpressionRenderContex
 const renderDdlExpressionCode = (sql: string, context: ExpressionRenderContext): string =>
   tryRenderDdlExpressionCode(sql, context) ?? `${PG_ALIAS}.SchemaExpression.fromSql(${renderStringLiteral(sql)})`
 
-const renderTableScopedDdlExpressionCode = (
-  table: TableModel,
-  sql: string,
-  context: RenderContext
-): string =>
-  `(${TABLE_COLUMNS_ALIAS}) => ${renderDdlExpressionCode(sql, renderExpressionContext(table, context, TABLE_COLUMNS_ALIAS))}`
-
 const columnShapeSignature = (column: ColumnModel): string =>
   JSON.stringify({
     ddlType: canonicalDdlType(column.ddlType),
@@ -1491,14 +1479,12 @@ const renderColumnBase = (
 
 const renderExpressionContext = (
   table: TableModel,
-  context: RenderContext,
-  tableColumnsAlias?: string
+  context: RenderContext
 ): ExpressionRenderContext => ({
   columnByName: new Map(table.columns.map((column) => [column.name, column])),
   enumKeys: context.enumKeys,
   enumExpressionByKey: context.enumExpressionByKey,
-  sequenceExpressionByKey: context.sequenceExpressionByKey,
-  tableColumnsAlias
+  sequenceExpressionByKey: context.sequenceExpressionByKey
 })
 
 const renderColumnDefinition = (
@@ -1619,7 +1605,7 @@ const renderIndexOption = (
   }
   const normalizedPredicate = normalizedPredicateSql(option.predicate)
   if (normalizedPredicate !== null) {
-    pipes.push(`${POSTGRES_INDEX_ALIAS}.where(${renderTableScopedDdlExpressionCode(table, normalizedPredicate, context)})`)
+    pipes.push(`${POSTGRES_INDEX_ALIAS}.where(${renderDdlExpressionCode(normalizedPredicate, renderExpressionContext(table, context))})`)
   }
   return renderPipeChain(base, pipes)
 }
