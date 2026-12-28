@@ -150,7 +150,7 @@ test("whole scalar values decode while JSON constructors retain their stored val
     count, wrapped: Json.toJson(count), object: Json.buildObject({ count }), list: Json.buildArray(count)
   }))
   const compiled = Sq.Compiler.compile(statement)
-  const expected = { count: 7, wrapped: "7", object: { count: "7" }, list: ["7"] }
+  const expected = { count: 7, wrapped: "7", object: { count: "7" }, list: ["7"] } as const
   expect(Schema.is(compiled.projection.schema)(expected)).toBeTrue()
   expect(Schema.is(compiled.projection.schema)({ ...expected, wrapped: 7 })).toBeFalse()
   const rows = await Effect.runPromise(Sq.Executor.make().prepare(compiled).execute({ count: 7 }).pipe(

@@ -43,7 +43,7 @@ export * as Projection from "./standard/projection.js"
 export type { CompiledProjection, ProjectionColumn, ProjectionOrigin } from "./internal/row-decoder.js"
 /** Reusable plans with typed, named inputs. */
 export * as Statement from "./statement.js"
-export type { Parameter } from "./statement.js"
+export type { ExecutablePlan, Parameter, UnboundPlan } from "./statement.js"
 export type { BoundQuery, CompiledStatement, CompileError, ParameterEncodingError, QueryRenderError } from "./internal/compiler.js"
 /** Standard SQL table-definition DSL. */
 export * as Table from "./standard/table.js"

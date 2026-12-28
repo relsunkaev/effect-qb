@@ -296,7 +296,7 @@ type ColumnWithSchema<
   ColumnSchemaOutput<Column, SchemaType>,
   ColumnSchemaOutput<Column, SchemaType>,
   ColumnSchemaOutput<Column, SchemaType>,
-  WithStoredJson<Column[typeof ColumnTypeId]["dbType"], Schema.Codec.Encoded<SchemaType>>,
+  WithStoredJson<Column[typeof ColumnTypeId]["dbType"], Schema.Codec.Encoded<SchemaType>, Schema.Schema.Type<SchemaType>>,
   IsNullable<Column>,
   HasDefault<Column>,
   IsGenerated<Column>,

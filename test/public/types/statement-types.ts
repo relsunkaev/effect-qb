@@ -28,6 +28,9 @@ const schemaRow: Schema.Schema.Type<typeof schema> = row
 void schemaRow
 // @ts-expect-error inspect the plan but compile its owning statement
 Pg.Compiler.compile(find.plan)
+const inspected: Statement.PlanOf<typeof find> = find.plan
+// @ts-expect-error annotating a plan cannot erase the binding requirement
+Pg.Compiler.compile(inspected)
 // @ts-expect-error the plan still contains unbound parameters
 Pg.Renderer.make().render(find.plan)
 // @ts-expect-error raw execution cannot bypass statement binding

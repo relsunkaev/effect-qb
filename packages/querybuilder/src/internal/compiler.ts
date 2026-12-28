@@ -69,11 +69,12 @@ export const isCompiledStatement = (value: unknown): value is CompiledStatement<
   typeof value === "object" && value !== null && CompiledId in value
 
 type Source = Query.Plan.Any | Statement.Statement<unknown, Query.Plan.Any>
-type PlanOf<S extends Source> = S extends Query.Plan.Any ? Statement.Resolved<S> : Statement.PlanOf<S>
+type PlanOf<S extends Source> = S extends Query.Plan.Any ? Statement.Resolved<S> :
+  S extends Statement.Statement<unknown, infer P> ? P : never
 type InputOf<S extends Source> = S extends Query.Plan.Any ? void : Statement.InputOf<S>
 type Compatible<S extends Source, D extends string> =
   S extends Query.Plan.Any ? Query.DialectCompatiblePlan<S, D>
-    : { readonly plan: Query.DialectCompatiblePlan<Statement.PlanOf<S>, D> }
+    : { readonly plan: Query.DialectCompatiblePlan<PlanOf<S>, D> }
 
 type Parameters = Statement.Statement<unknown, Query.Plan.Any>[typeof Statement.TypeId]["parameters"]
 

@@ -130,3 +130,21 @@ const difference = Query.except(first, second)
 type SetIds = Expect<Equal<Query.ResultRow<typeof union>["id"], 1 | 2>>
 type LimitedSetIds = Expect<Equal<Query.ResultRow<typeof limited>["id"], 1 | 2>>
 type DifferenceIds = Expect<Equal<Query.ResultRow<typeof difference>["id"], 1>>
+
+const constructed = Query.select({
+  data: Json.buildObject({
+    parent: parents.id,
+    child: children.id,
+    stored: children.payload,
+    pair: Json.buildArray(parents.id, children.id)
+  })
+}).pipe(Query.from(parents), Query.leftJoin(children, Query.eq(parents.id, children.id)))
+type Constructed = Query.ResultRow<typeof constructed>["data"]
+type ConstructedParent = Expect<Equal<Constructed["parent"], number>>
+type ConstructedChild = Expect<Equal<Constructed["child"], number | null>>
+type ConstructedPair = Expect<Equal<Constructed["pair"], readonly [number, number | null]>>
+type ConstructedStored = Expect<Equal<Constructed["stored"], { readonly stored_amount: string } | null>>
+// @ts-expect-error the JSON object itself survives an unmatched outer join
+const missingContainer: Constructed = null
+const narrowed = constructed.pipe(Query.where(Query.isNotNull(children.id)))
+type NarrowedChild = Expect<Equal<Query.ResultRow<typeof narrowed>["data"]["child"], number>>

@@ -27,6 +27,7 @@ export type RuntimeSchema = Schema.Top
 
 type SchemaContext = {
   readonly assumptions: PredicateFormula
+  readonly nullabilityOf?: (expression: Expression.Any) => Expression.Nullability
 }
 
 const schemaCache = new WeakMap<Expression.Any, RuntimeSchema | undefined>()
@@ -317,7 +318,9 @@ const jsonInputRuntimeSchema = (
   const stored = schema !== undefined && (isJsonDbType(dbType) || runtimeSchema !== undefined)
     ? Schema.toEncoded(schema)
     : schema
-  return stored !== undefined && expression[Expression.TypeId].nullability !== "never"
+  const mode = context?.nullabilityOf?.(expression) ?? expression[Expression.TypeId].nullability
+  if (mode === "always") return Schema.Null
+  return stored !== undefined && mode === "maybe"
     ? Schema.NullOr(stored)
     : stored
 }
@@ -347,7 +350,7 @@ const deriveCaseSchema = (
   }
 
   return unionSchemas(caseResults(ast, context.assumptions).map(({ expression, assumptions }) =>
-    expressionRuntimeSchema(expression, { assumptions })
+    expressionRuntimeSchema(expression, { ...context, assumptions })
   ))
 }
 

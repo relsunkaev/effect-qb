@@ -265,3 +265,32 @@ test("set operands preserve null-extension and whole-row predicate correlations"
   const swapped = Q.select({ id: posts.id, status: posts.status }).pipe(Q.from(posts))
   expect(() => Q.unionAll(base, swapped)).toThrow("same order")
 })
+
+test("JSON constructors preserve the container and null-extend only fields from missing joins", () => {
+  const read = Q.select({
+    data: Json.buildObject({ parent: users.id, child: posts.id, pair: Json.buildArray(users.id, posts.id) })
+  }).pipe(Q.from(users), Q.leftJoin(posts, Q.eq(users.id, posts.id)))
+  const projection = Projection.compile(read)
+  expect(projection.columns[0]?.nullability).toBe("never")
+  const sqlite = new Database(":memory:")
+  try {
+    sqlite.exec(`
+      create table authors (id integer);
+      create table posts (id integer);
+      insert into authors values (1), (2);
+      insert into posts values (1);
+    `)
+    const statement = Sq.Renderer.make().render(read)
+    const rows = sqlite.query<Projection.FlatRow, string[]>(statement.sql).all(...statement.params.map(String))
+    const decoded = projection.decodeRows(statement, rows)
+    expect(decoded).toEqual([
+      { data: { parent: 1, child: 1, pair: [1, 1] } },
+      { data: { parent: 2, child: null, pair: [2, null] } }
+    ])
+    expect(decoded.every(Schema.is(projection.schema))).toBe(true)
+    expect(Schema.is(projection.schema)({ data: null })).toBe(false)
+    expect(Schema.is(projection.schema)({ data: { parent: null, child: null, pair: [2, null] } })).toBe(false)
+  } finally {
+    sqlite.close()
+  }
+})

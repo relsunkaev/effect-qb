@@ -6,6 +6,8 @@ import { makeExpression, type Plan } from "./internal/query/plan.js"
 import type * as Query from "./internal/query/plan.js"
 import * as Scalar from "./internal/scalar.js"
 
+export type { UnboundPlan } from "./internal/parameter.js"
+
 /** A column supplies its codec and SQL type without introducing a source. */
 export type Parameter<Name extends string, Column extends AnyColumnDefinition> =
   WithJsonPathAccess<Scalar.Scalar<
@@ -56,7 +58,7 @@ export interface Statement<Input, P extends Plan.Any> {
 }
 
 export type InputOf<S> = S extends Statement<infer Input, Plan.Any> ? Input : never
-export type PlanOf<S> = S extends Statement<unknown, infer P> ? P : never
+export type PlanOf<S> = S extends Statement<unknown, Plan.Any> ? S["plan"] : never
 
 /** Check parameter names even when the caller passes a variable or spread. */
 export type ExactInput<Input, Supplied extends Input> =

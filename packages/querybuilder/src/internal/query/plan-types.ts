@@ -6,6 +6,7 @@ import type * as RowSet from "../row-set.js"
 import type * as Table from "../table.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import type * as QueryAst from "./ast.js"
+import type { JsonOutputOfInput } from "./dsl-json-types.js"
 import type * as ProjectionAlias from "../projection-alias.js"
 import type { JsonNode } from "../json/ast.js"
 import type { IsJsonNullConversion, JsonConversionInput, JsonMergeDialect, JsonMergeNode, JsonMergeValue } from "../json/merge.js"
@@ -1984,6 +1985,8 @@ type EffectiveNullabilityOfAst<
   ? Mode extends "propagate"
     ? FoldEffectiveNullability<Inputs, Available, Assumptions, Facts>
     : Expression.NullabilityOf<Value>
+  : Ast extends { readonly kind: "jsonBuildObject" | "jsonBuildArray" }
+  ? "never"
   : Ast extends ExpressionAst.ColumnNode<any, any>
   ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
   : Ast extends ExpressionAst.LiteralNode<any> | ExpressionAst.ParameterNode
@@ -2203,6 +2206,31 @@ type InputNullabilityOfJsonConversion<
 > = [JsonConversionInput<Value>] extends [never] ? "never"
   : EffectiveNullability<JsonConversionInput<Value>, Available, Assumptions, Facts>
 
+/** A missing joined field becomes JSON null within a constructed value. */
+type JsonFieldOutput<
+  Value,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext
+> = Value extends Expression.Any
+  ? AstOf<Value> extends { readonly kind: "jsonBuildObject" | "jsonBuildArray" }
+    ? ExpressionOutput<Value, Available, Assumptions, Facts>
+    : ExpressionOutputWithNullability<
+        Value,
+        EffectiveNullability<Value, Available, Assumptions, Facts>,
+        JsonOutputOfInput<Value>
+      >
+  : JsonOutputOfInput<Value>
+
+type JsonBuilderOutput<
+  Inputs,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext
+> = {
+  readonly [K in keyof Inputs]: JsonFieldOutput<Inputs[K], Available, Assumptions, Facts>
+}
+
 /** Result runtime type of an expression after effective nullability is resolved. */
 export type ExpressionOutput<
   Value extends Expression.Any,
@@ -2218,6 +2246,9 @@ export type ExpressionOutput<
   : AstOf<Value> extends infer Ast extends ExpressionAst.Any
     ? Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
       ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts>
+      : Ast extends { readonly kind: "jsonBuildObject"; readonly entries: { readonly _inputs?: infer Inputs } }
+        | { readonly kind: "jsonBuildArray"; readonly values: { readonly _inputs?: infer Inputs } }
+        ? JsonBuilderOutput<Inputs, Available, Assumptions, Facts>
       : Ast extends JsonMergeNode<infer Dialect, infer Left, infer Right>
         ? EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts> extends infer Nullability
           ? Nullability extends "always" ? null

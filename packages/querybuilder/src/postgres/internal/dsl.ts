@@ -1523,7 +1523,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
       },
       {
         kind: "jsonBuildObject",
-        entries
+        entries: entries as typeof entries & { readonly _inputs?: Shape }
       }
     )
   }
@@ -1547,7 +1547,7 @@ type JsonValueExpression<Value extends JsonValueInput> = DialectJsonValueExpress
       },
       {
         kind: "jsonBuildArray",
-        values: expressions
+        values: expressions as typeof expressions & { readonly _inputs?: Values }
       }
     )
   }

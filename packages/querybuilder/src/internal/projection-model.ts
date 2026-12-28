@@ -64,6 +64,8 @@ const effectiveNullability = (
     case "isNotDistinctFrom":
     case "count":
     case "exists":
+    case "jsonBuildObject":
+    case "jsonBuildArray":
       return "never"
     case "upper":
     case "lower":
@@ -178,7 +180,10 @@ export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColu
     const column: ProjectionColumn = {
       alias,
       path: Object.freeze(path),
-      codec: expressionRuntimeSchema(expression, current) ?? Schema.Unknown,
+      codec: expressionRuntimeSchema(expression, {
+        assumptions: current.assumptions,
+        nullabilityOf: (input) => effectiveNullability(input, current)
+      }) ?? Schema.Unknown,
       get resultSchema() {
         if (ast.kind === "case") {
           return schema ??= unionSchema(caseResults(ast, current.assumptions).map((branch) =>
