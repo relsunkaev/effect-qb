@@ -1,0 +1,259 @@
+import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join, relative } from "node:path"
+import * as Effect from "effect/Effect"
+import * as FileSystem from "effect/FileSystem"
+import * as Graph from "effect/Graph"
+import * as Path from "effect/Path"
+import { Column, Query, Table } from "#standard"
+import * as Pg from "#postgres"
+import { fromDiscoveredValues, toTableModel, normalizeSequenceOptions, type TableModel } from "effect-qb/postgres/metadata"
+import * as Catalog from "../../../packages/database/src/postgres/catalog.js"
+import { planPostgresSchemaDiff } from "../../../packages/database/src/internal/postgres-schema-diff.js"
+import { filterSchemaModel } from "../../../packages/database/src/internal/postgres-source-filter.js"
+import { discoverSourceSchema } from "../../../packages/database/src/internal/postgres-source-discovery.js"
+import { planPostgresPullEffect, planPostgresPull } from "../../../packages/database/src/postgres/pull.js"
+
+const empty = { dialect: "postgres", tables: [], enums: [] } as const
+
+const fixture = (): Catalog.CatalogModel => {
+  const parents = Table.make("parents", { id: Column.int().pipe(Column.primaryKey) })
+  const children = Table.make("children", {
+    id: Column.int().pipe(Column.primaryKey),
+    parent: Column.int().pipe(Column.references(() => parents.id)),
+    label: Column.text()
+  })
+  const child = toTableModel(children)
+  return {
+    dialect: "postgres",
+    schemas: ["empty"],
+    enums: [{ kind: "enum", name: "state", values: ["new", "done"] }],
+    domains: [
+      { kind: "domain", name: "positive", managed: true, baseType: "integer", nullable: false, checks: [{ name: "gt0", sql: "value > 0" }] },
+      { kind: "domain", name: "active", managed: true, baseType: '"public"."state"', nullable: true, checks: [] }
+    ],
+    tables: [toTableModel(parents), {
+      ...child,
+      columns: [
+        ...child.columns,
+        { name: "state", dbTypeKind: "active", typeKind: "d", typeSchema: "public", ddlType: '"public"."active"',
+          nullable: true, hasDefault: false, generated: false },
+        { name: "number", dbTypeKind: "positive", typeKind: "d", typeSchema: "public", ddlType: '"public"."positive"',
+          nullable: false, hasDefault: true, generated: false, defaultSql: "nextval('ids'::regclass)" }
+      ],
+      options: [...child.options,
+        { kind: "check", name: "not_empty", predicate: Pg.SchemaExpression.fromSql("length(label) > 0") },
+        { kind: "index", name: "by_label", keys: [
+          { kind: "expression", expression: Pg.SchemaExpression.fromSql("lower(label)"), order: "desc" }
+        ], include: ["id"], predicate: Pg.SchemaExpression.fromSql("parent > 0") }
+      ]
+    }],
+    sequences: [{ kind: "sequence", name: "ids", ...normalizeSequenceOptions({ managed: true }) }],
+    views: [{
+      kind: "view", name: "labels", sql: "select label from children", materialized: false,
+      dependencies: [{ name: "children" }]
+    }]
+  }
+}
+
+test("schema snapshots serialize live metadata and rebuild an equivalent migration plan offline", async () => {
+  const original = fixture()
+  const json = Catalog.encode(Catalog.fromModel(original))
+  expect(Catalog.encode(Catalog.fromModel({ ...original, tables: [...original.tables].reverse() }))).toBe(json)
+  const snapshot = await Effect.runPromise(Catalog.decodeEffect(json))
+  expect(snapshot.schemas).toEqual(["empty", "public"])
+  const child = snapshot.tables[0]!
+  expect(child.options.find((item) => item.kind === "foreignKey")?.references).toEqual({
+    schemaName: "public", tableName: "parents", columns: ["id"]
+  })
+  expect(child).not.toHaveProperty("table")
+  expect(child.columns[0]).not.toHaveProperty("column")
+  const restored = Catalog.toModel(snapshot)
+  expect(Catalog.encode(Catalog.fromModel(restored))).toEqual(json)
+  expect(planPostgresSchemaDiff(original, restored).changes).toEqual([])
+  expect(planPostgresSchemaDiff(restored, original).changes).toEqual([])
+  const changes = planPostgresSchemaDiff(restored, empty).changes
+  const planned = changes.map((item) => item.kind)
+  expect(planned.indexOf("createEnum")).toBeLessThan(changes.findIndex((item) => item.object.name === "active"))
+  expect(planned.indexOf("createTable")).toBeLessThan(planned.indexOf("createView"))
+  expect(planned).toContain("createIndex")
+})
+
+test("filtered catalogs retain required types and sequences and distinguish unmanaged external references", () => {
+  const full = fixture()
+  expect(filterSchemaModel(full, { schemas: ["empty"] }).schemas).toEqual(["empty"])
+  const filtered = filterSchemaModel(full, { tables: ["children"] })
+  expect(filtered.enums.map((item) => item.name)).toEqual(["state"])
+  expect(filtered.sequences?.map((item) => item.name)).toEqual(["ids"])
+  expect(filtered.domains?.map((item) => item.name)).toEqual(["positive", "active"])
+  expect(filtered.views).toEqual([])
+  const graph = Catalog.graph(Catalog.toModel(Catalog.fromModel(filtered)))
+  const objects = Array.from(Graph.values(Graph.nodes(graph)))
+  expect(objects).toContainEqual({ kind: "external", schema: "public", name: "parents", externalKind: "relation" })
+  expect(objects).toContainEqual({ kind: "index", schema: "public", name: "by_label", table: "children" })
+  expect(objects).toContainEqual({ kind: "constraint", schema: "public", name: "not_empty", table: "children" })
+  expect(objects.some((item) => item.kind === "table" && item.name === "parents")).toBe(false)
+})
+
+test("identity modes and generated columns survive strict snapshot validation", async () => {
+  const model = fromDiscoveredValues([Table.make("items", {
+    id: Column.int().pipe(Pg.Column.identityAlways),
+    position: Column.int().pipe(Pg.Column.identityByDefault),
+    marker: Column.int().pipe(Column.generated(Query.literal(1)))
+  })])
+  const json = Catalog.encode(Catalog.fromModel(model))
+  const restored = Catalog.toModel(await Effect.runPromise(Catalog.decodeEffect(json)))
+  expect(planPostgresSchemaDiff(model, restored).changes).toEqual([])
+  expect(restored.tables[0]?.columns.map((field) => field.identity?.generation ?? field.generatedSql))
+    .toEqual(["always", "byDefault", "1"])
+})
+
+test("view dependencies include explicit casts and regclass references without duplicate relation edges", () => {
+  const source = fixture()
+  const view = {
+    ...source.views![0]!,
+    sql: "select 'new'::state, nextval('ids'::regclass), label from children",
+    dependencies: [{ name: "children" }, { name: "ids" }]
+  }
+  const model = { ...source, views: [view] }
+  const edges = Catalog.dependencies(model).filter((edge) => edge.object.kind === "view")
+  expect(edges.map((edge) => edge.requires.kind).sort()).toEqual(["enum", "schema", "sequence", "table"])
+  const subset = filterSchemaModel(model, { tables: ["labels"] })
+  expect(subset.sequences?.map((item) => item.name)).toEqual(["ids"])
+  expect(subset.enums.map((item) => item.name)).toEqual(["state"])
+  expect(subset.tables).toEqual([])
+})
+
+test("cyclic keys use qualified identities, including quoted periods, and leave self keys inline", () => {
+  const table = (schemaName: string, name: string): TableModel => ({
+    ...toTableModel(Table.make(name, { id: Column.int() })), schemaName
+  })
+  const left = table("a.b", "c")
+  const right = table("a", "b.c")
+  const fk = (target: TableModel) => ({
+    kind: "foreignKey", columns: ["id"],
+    references: () => ({ schemaName: target.schemaName, tableName: target.name, columns: ["id"] as const })
+  } as const)
+  const forward = fk(right)
+  const backward = fk(left)
+  const self = { ...fk(left), name: "self_id" }
+  const nodes = [{ ...left, options: [forward, self] }, { ...right, options: [backward] }]
+  expect(Catalog.cyclicForeignKeys(nodes)).toEqual(new Set([forward, backward]))
+  const snapshot = Catalog.fromModel({ ...empty, tables: nodes })
+  expect(snapshot.tables.length).toBe(2)
+  expect(Catalog.dependencies(Catalog.toModel(snapshot)).filter((edge) => edge.kind === "foreignKey")).toHaveLength(3)
+})
+
+test("malformed snapshots fail at the boundary before planning", async () => {
+  const snapshot = Catalog.fromModel(fixture())
+  const table = snapshot.tables[0]!
+  for (const changed of [
+    { version: 2 }, { dialect: "sqlite" }, { typo: true }, { schemas: [] },
+    { tables: [table, table] },
+    { tables: [{ ...table, options: [{ kind: "index" }] }] },
+    { tables: [{ ...table, options: [{ kind: "primaryKey", columns: ["missing"] }] }] },
+    { tables: [{ ...table, options: [{ kind: "foreignKey", columns: ["parent"], references: {
+      schemaName: "public", tableName: "parents", columns: ["missing"]
+    } }] }, snapshot.tables[1]] }
+  ]) {
+    expect(() => Catalog.decode(JSON.stringify({ ...snapshot, ...changed }))).toThrow()
+  }
+  const index = { kind: "index", columns: ["id"], name: "by_id" }
+  const primary = { kind: "primaryKey", columns: ["id"] }
+  for (const options of [
+    [index, index], [{ ...index, name: table.name }], [{ ...index, method: "btree; select 1" }],
+    [primary, { ...primary, name: "second" }],
+    [{ ...primary, columns: ["id", "id"] }],
+    [{ ...primary, initiallyDeferred: true, deferrable: false }],
+    [primary, { kind: "check", name: "children_pkey", predicate: "true" }]
+  ]) {
+    expect(() => Catalog.decode(JSON.stringify({ ...snapshot, tables: [{ ...table, options }] }))).toThrow()
+  }
+  for (const invalid of [
+    { generated: true }, { hasDefault: true }, { defaultSql: "1" },
+    { identity: { generation: "always" }, generated: true, generatedSql: "1" }
+  ]) {
+    const columns = [{ ...table.columns[0], ...invalid }, ...table.columns.slice(1)]
+    expect(() => Catalog.decode(JSON.stringify({ ...snapshot, tables: [{ ...table, columns }] }))).toThrow()
+  }
+  for (const sql of ["select $1", "select 1; select 2", "select * from children for update", "select 1 into another"]) {
+    const json = JSON.stringify({ ...snapshot, views: [{ ...snapshot.views[0], sql }] })
+    await expect(Effect.runPromise(Catalog.decodeEffect(json))).rejects.toThrow()
+  }
+  const domains = [{ ...snapshot.domains[0], baseType: "integer || 'x'" }]
+  await expect(Effect.runPromise(Catalog.decodeEffect(JSON.stringify({ ...snapshot, domains })))).rejects.toThrow()
+  const subquery = [{ ...snapshot.domains[0], defaultSql: "(select 1)" }]
+  await expect(Effect.runPromise(Catalog.decodeEffect(JSON.stringify({ ...snapshot, domains: subquery })))).rejects.toThrow()
+})
+
+const pull = (model: Catalog.CatalogModel, tables?: string[]) => Effect.runPromise(
+  planPostgresPullEffect("/workspace", { include: ["src/**/*.ts"] }, {
+    declarations: [], bindings: [], model: empty
+  }, model, tables ? { tables } : undefined).pipe(
+    Effect.provide(FileSystem.layerNoop({ readFileString: () => Effect.succeed("") })),
+    Effect.provide(Path.layer)
+  )
+)
+
+test("pull produces executable domain, sequence and opted-in view declarations", async () => {
+  const original = fixture()
+  const model: Catalog.CatalogModel = {
+    ...original,
+    domains: [
+      { kind: "domain", name: "child", managed: true, baseType: "public.positive", nullable: true, checks: [] },
+      ...original.domains!
+    ]
+  }
+  const automatic = await pull(model)
+  expect(automatic.updates[0]!.after).not.toContain("View.fromSql")
+  const selected = await pull(model, ["labels", "children", "parents"])
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-"))
+  try {
+    const file = join(directory, "schema.ts")
+    await Bun.write(file, selected.updates[0]!.after)
+    const module = await import(file)
+    const discovered = fromDiscoveredValues(Object.values(module))
+    expect(discovered.domains?.map((domain) => domain.name).sort()).toEqual(["active", "child", "positive"])
+    expect(discovered.sequences?.find((sequence) => sequence.name === "ids")?.managed).toBe(true)
+    expect(discovered.tables.find((table) => table.name === "children")?.columns.find((column) => column.name === "state")?.typeKind).toBe("d")
+    expect(discovered.views?.[0]?.name).toBe("labels")
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("pull leaves source view codecs, aliases and surrounding application code intact", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-source-"))
+  try {
+    const file = join(directory, "schema.ts")
+    const original = `
+import * as Database from "effect-qb/postgres"
+import { Column, Query } from "effect-qb"
+export const existing = Database.Schema.make("tenant").table("logs", { id: Column.int() })
+const report = Database.View.fromSql({ schemaName: "tenant", name: "report", materialized: false, sql: "select 1", dependencies: [] })
+export { report }
+export const extra = Query.literal("preserved")
+`
+    await Bun.write(file, original)
+    const source = { include: [relative(process.cwd(), file)] }
+    const before = await discoverSourceSchema(process.cwd(), source)
+    expect(before.model.tables).toHaveLength(1)
+    const database = {
+      ...before.model,
+      domains: [{ ...fixture().domains![0]!, schemaName: "tenant" }],
+      views: [{ ...before.model.views![0]!, sql: "select 2" }]
+    }
+    const plan = await planPostgresPull(process.cwd(), source, before, database)
+    expect(plan.warnings?.[0]).toContain("preserving the source")
+    const result = join(directory, "updated.ts")
+    await Bun.write(result, plan.updates[0]!.after)
+    const module = await import(result)
+    expect(module.extra).toBeDefined()
+    const model = fromDiscoveredValues(Object.values(module))
+    expect(model.domains?.[0]?.schemaName).toBe("tenant")
+    expect(model.tables[0]?.schemaName).toBe("tenant")
+    expect(model.views?.[0]?.sql).toBe("select 1")
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

@@ -1,15 +1,19 @@
-import { tableKey, type SchemaModel } from "effect-qb/postgres/metadata"
+import type { SchemaModel } from "effect-qb/postgres/metadata"
 import * as Effect from "effect/Effect"
 
+import { objectKey } from "./catalog.js"
+import { parseQualifiedIdentifier } from "../internal/postgres-schema-sql.js"
 import { introspectPostgresSchema } from "../internal/postgres-introspector.js"
 import { runNodePlatform, type PlatformServices } from "../internal/node-platform.js"
 import type { EffectDbConfig } from "../internal/postgres-config.js"
 import { providePostgresUrl } from "../internal/postgres-runtime.js"
 import { planPostgresSchemaDiff, type SchemaChange, type SchemaPlan } from "../internal/postgres-schema-diff.js"
+import type { ExecutableChange } from "../internal/postgres-operation.js"
 import { discoverSourceSchemaEffect, type DiscoveredSourceSchema } from "../internal/postgres-source-discovery.js"
 import { filterDiscoveredSourceSchema } from "../internal/postgres-source-filter.js"
 
-export type { SchemaChange, SchemaPlan }
+export { planPostgresSchemaDiff }
+export type { SchemaChange, SchemaPlan, ExecutableChange, ChangeRisk, LockEstimate } from "../internal/postgres-operation.js"
 
 export const summarizeSelectedPostgresPlan = (
   label: string,
@@ -25,10 +29,10 @@ export const summarizeSelectedPostgresPlan = (
 export const selectedPostgresSchemaChanges = (
   plan: SchemaPlan,
   allowDestructive: boolean
-): readonly SchemaChange[] =>
+): readonly ExecutableChange[] =>
   allowDestructive
     ? plan.executableChanges
-    : plan.executableChanges.filter((change) => change.safe)
+    : plan.safeChanges
 
 export const skippedPostgresSchemaChanges = (
   plan: SchemaPlan,
@@ -38,68 +42,11 @@ export const skippedPostgresSchemaChanges = (
     ? plan.manualChanges
     : plan.unsafeChanges
 
-const parseIdentifierPart = (
-  input: string,
-  start: number
-): { readonly value: string; readonly next: number } | undefined => {
-  if (input[start] === "\"") {
-    let value = ""
-    for (let index = start + 1; index < input.length; index++) {
-      if (input[index] !== "\"") {
-        value += input[index]
-        continue
-      }
-      if (input[index + 1] === "\"") {
-        value += "\""
-        index++
-        continue
-      }
-      return {
-        value,
-        next: index + 1
-      }
-    }
-    return undefined
-  }
-  const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(input.slice(start))
-  return match === null
-    ? undefined
-    : {
-        value: match[0],
-        next: start + match[0].length
-      }
-}
-
-const parseQualifiedIdentifier = (value: string): readonly string[] | undefined => {
-  const input = value.trim()
-  if (input.length === 0) {
-    return undefined
-  }
-  const parts: string[] = []
-  let index = 0
-  while (index < input.length) {
-    const part = parseIdentifierPart(input, index)
-    if (part === undefined) {
-      return undefined
-    }
-    parts.push(part.value)
-    index = part.next
-    if (index === input.length) {
-      return parts
-    }
-    if (input[index] !== ".") {
-      return undefined
-    }
-    index += 1
-  }
-  return undefined
-}
-
 export const managedMigrationTableKey = (tableName: string): string => {
   const parts = parseQualifiedIdentifier(tableName) ?? tableName.split(".")
   return parts.length === 1
-    ? tableKey(undefined, parts[0]!)
-    : tableKey(parts[0], parts.slice(1).join("."))
+    ? objectKey(undefined, parts[0]!)
+    : objectKey(parts[0], parts.slice(1).join("."))
 }
 
 export const withoutManagedMigrationTable = (
@@ -109,7 +56,7 @@ export const withoutManagedMigrationTable = (
   const ignoredKey = managedMigrationTableKey(migrationTableName)
   return {
     ...model,
-    tables: model.tables.filter((table) => tableKey(table.schemaName, table.name) !== ignoredKey)
+    tables: model.tables.filter((table) => objectKey(table.schemaName, table.name) !== ignoredKey)
   }
 }
 

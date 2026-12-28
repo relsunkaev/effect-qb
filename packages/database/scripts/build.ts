@@ -22,6 +22,7 @@ const main = async () => {
     "--root",
     "src",
     "src/index.ts",
+    "src/postgres/catalog.ts",
     "src/postgres/pull.ts",
     "src/postgres/push.ts",
     "src/postgres/migrate.ts",
@@ -58,6 +59,7 @@ const main = async () => {
     "--types",
     "node",
     "src/index.ts",
+    "src/postgres/catalog.ts",
     "src/postgres/pull.ts",
     "src/postgres/push.ts",
     "src/postgres/migrate.ts"

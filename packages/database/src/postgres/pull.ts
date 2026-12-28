@@ -1,3 +1,11 @@
+import ts from "typescript"
+import type { FilterConfig } from "../internal/postgres-config.js"
+import type { DomainModel, ViewModel, SequenceModel } from "effect-qb/postgres/metadata"
+import { renderDomain } from "../internal/postgres-domain.js"
+import { renderSequenceExpression as renderManagedSequence } from "../internal/postgres-sequences.js"
+import { sameView, renderView } from "../internal/postgres-view.js"
+import { tableDependencyGraph, cyclicComponents, dependencies } from "../internal/postgres-catalog-graph.js"
+import { countTableReferences, extractSequenceReference, inferTypeNameFromDdl, objectKey as schemaObjectKey, parseQualifiedNameLiteral } from "../internal/postgres-catalog-refs.js"
 import * as Effect from "effect/Effect"
 import * as Graph from "effect/Graph"
 import * as Option from "effect/Option"
@@ -50,6 +58,8 @@ type RenderContext = {
   readonly enumExpressionByKey?: ReadonlyMap<string, string>
   readonly sequenceExpressionByKey?: ReadonlyMap<string, string>
   readonly cyclicTableKeys?: ReadonlySet<string>
+  readonly domains: ReadonlyMap<string, DomainModel>
+  readonly domainExpressionByKey?: ReadonlyMap<string, string>
 }
 
 type ExpressionRenderContext = {
@@ -57,7 +67,6 @@ type ExpressionRenderContext = {
   readonly enumKeys: ReadonlySet<string>
   readonly enumExpressionByKey?: ReadonlyMap<string, string>
   readonly sequenceExpressionByKey?: ReadonlyMap<string, string>
-  readonly currentSchemaName?: string
   readonly tableColumnsAlias?: string
 }
 
@@ -123,12 +132,6 @@ const renderPipeChain = (
   )
 }
 
-const schemaObjectKey = (
-  schemaName: string | undefined,
-  name: string
-): string =>
-  JSON.stringify([schemaName ?? "public", name])
-
 const pairUniqueBySignature = <Source, Db>(
   sourceItems: readonly Source[],
   dbItems: readonly Db[],
@@ -162,12 +165,15 @@ const pairUniqueBySignature = <Source, Db>(
   return pairs
 }
 
+type RelatedModel = DomainModel | SequenceModel | ViewModel
+type PullObject = TableModel | EnumModel | RelatedModel
+
 type PulledAddition = {
   readonly declaration: SourceDeclaration
   readonly kind: SourceBinding["kind"]
   readonly key: string
   readonly value: unknown
-  readonly model: TableModel | EnumModel
+  readonly model: PullObject
   readonly sourceIndex: number
 }
 
@@ -179,40 +185,6 @@ const sortPulledAdditions = (
   }
   return [...additions].sort((left, right) => left.sourceIndex - right.sourceIndex)
 }
-
-type ForeignKeyDependency = {
-  readonly table: TableModel
-  readonly columns: readonly string[]
-  readonly referencedTable: TableModel
-  readonly referencedColumns: readonly string[]
-}
-
-const tableDependencyGraph = (tables: readonly TableModel[]) =>
-  Graph.directed<TableModel, ForeignKeyDependency>((graph) => {
-    const nodes = new Map(tables.map((table) => [
-      schemaObjectKey(table.schemaName, table.name), Graph.addNode(graph, table)
-    ]))
-    for (const table of tables) {
-      const from = nodes.get(schemaObjectKey(table.schemaName, table.name))!
-      for (const option of normalizedTableOptions(table)) {
-        if (option.kind !== "foreignKey") continue
-        const reference = option.references()
-        const to = nodes.get(schemaObjectKey(reference.schemaName, reference.tableName))
-        if (to === undefined) continue
-        Graph.addEdge(graph, from, to, {
-          table,
-          columns: option.columns,
-          referencedTable: Option.getOrThrow(Graph.getNode(graph, to)),
-          referencedColumns: reference.columns
-        })
-      }
-    }
-  })
-
-const cyclicComponents = (graph: ReturnType<typeof tableDependencyGraph>) =>
-  Graph.stronglyConnectedComponents(graph).filter((component) =>
-    component.length > 1 || Graph.successors(graph, component[0]!).includes(component[0]!)
-  )
 
 const sortTableAdditionsByDependency = (
   additions: readonly (PulledAddition & { readonly kind: "table"; readonly model: TableModel })[]
@@ -440,88 +412,6 @@ type PipeRender = {
   readonly operations: readonly string[]
 }
 
-const parseQualifiedNameLiteral = (
-  value: string
-): {
-  readonly schemaName?: string
-  readonly name: string
-} | undefined => {
-  const trimmed = value.trim()
-  const parseIdentifierPart = (
-    start: number
-  ): { readonly value: string; readonly next: number } | undefined => {
-    if (trimmed[start] === "\"") {
-      let parsed = ""
-      for (let index = start + 1; index < trimmed.length; index++) {
-        if (trimmed[index] !== "\"") {
-          parsed += trimmed[index]
-          continue
-        }
-        if (trimmed[index + 1] === "\"") {
-          parsed += "\""
-          index++
-          continue
-        }
-        return {
-          value: parsed,
-          next: index + 1
-        }
-      }
-      return undefined
-    }
-    const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(trimmed.slice(start))
-    return match === null
-      ? undefined
-      : {
-          value: match[0],
-          next: start + match[0].length
-        }
-  }
-
-  const first = parseIdentifierPart(0)
-  if (first === undefined) {
-    return undefined
-  }
-  if (first.next === trimmed.length) {
-    return { name: first.value }
-  }
-  if (trimmed[first.next] !== ".") {
-    return undefined
-  }
-  const second = parseIdentifierPart(first.next + 1)
-  if (second === undefined || second.next !== trimmed.length) {
-    return undefined
-  }
-  return {
-    schemaName: first.value,
-    name: second.value
-  }
-}
-
-const extractSequenceReference = (
-  expression: PgSqlExpr,
-  fallbackSchemaName?: string
-): {
-  readonly schemaName?: string
-  readonly name: string
-} | undefined => {
-  switch (expression.type) {
-    case "string": {
-      const parsed = parseQualifiedNameLiteral(expression.value)
-      return parsed === undefined
-        ? undefined
-        : {
-            ...parsed,
-            schemaName: parsed.schemaName ?? fallbackSchemaName
-          }
-    }
-    case "cast":
-      return extractSequenceReference(expression.operand, fallbackSchemaName)
-    default:
-      return undefined
-  }
-}
-
 const renderPipeRender = (
   expression: PgSqlExpr,
   context: ExpressionRenderContext
@@ -735,11 +625,11 @@ const renderSqlExpressionCode = (
         case "current_user":
         case "session_user":
         case "user":
-          return `${STD_ROOT_ALIAS}.Function.call(${renderStringLiteral(keyword)})`
+          throw new Error("Preserve PostgreSQL session keywords as SQL")
         case "distinct":
           throw new Error("Unsupported PostgreSQL keyword in pulled schema: distinct")
       }
-      return `${STD_ROOT_ALIAS}.Function.call(${renderStringLiteral(keyword)})`
+      throw new Error("Preserve PostgreSQL keywords as SQL")
     }
     case "cast":
       return `${CAST_ALIAS}.to(${renderSqlExpressionCode(expression.operand, context, false)}, ${renderCastTarget(expression.to, context)})`
@@ -756,6 +646,9 @@ const renderSqlExpressionCode = (
         : `${JSON_ALIAS}.get(${base}, ${path})`
     }
     case "call": {
+      if (expression.function.schema && expression.function.schema !== "pg_catalog") {
+        throw new Error("Preserve schema-qualified PostgreSQL functions as SQL")
+      }
       const name = ((expression.function as { readonly name?: string }).name ?? "").toLowerCase()
       const args = Array.isArray(expression.args) ? expression.args : []
       switch (name) {
@@ -785,7 +678,7 @@ const renderSqlExpressionCode = (
           return `${PG_ALIAS}.Function.uuidGenerateV4()`
         case "nextval": {
           const sequenceReference = args.length === 1
-            ? extractSequenceReference(args[0]!, context.currentSchemaName)
+            ? extractSequenceReference(args[0]!)
             : undefined
           if (sequenceReference !== undefined) {
             const expression = context.sequenceExpressionByKey?.get(schemaObjectKey(sequenceReference.schemaName, sequenceReference.name))
@@ -821,7 +714,7 @@ const renderSqlExpressionCode = (
         case "jsonb_typeof":
           return `${PG_ALIAS}.Jsonb.typeOf(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
       }
-      return `${STD_ROOT_ALIAS}.Function.call(${renderStringLiteral(name)}${args.length === 0 ? "" : `, ${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")}`})`
+      throw new Error("Preserve custom PostgreSQL functions as SQL")
     }
     case "binary": {
       const op = expression.op as string
@@ -1452,26 +1345,6 @@ const inferSchemaNameFromDdl = (ddlType: string): string | undefined => {
   return parseQualifiedNameLiteral(withoutParams)?.schemaName
 }
 
-const inferTypeNameFromDdl = (ddlType: string): {
-  readonly schemaName?: string
-  readonly kind: string
-} => {
-  const normalized = ddlType.trim().replace(/\s+/g, " ")
-  const withoutArray = normalized.replace(/\[\]$/, "")
-  const withoutParams = withoutArray.replace(/\(.+\)$/, "")
-  const parsed = parseQualifiedNameLiteral(withoutParams)
-  if (parsed === undefined) {
-    return {
-      schemaName: undefined,
-      kind: inferKindFromDdl(ddlType)
-    }
-  }
-  return {
-    schemaName: parsed.schemaName,
-    kind: parsed.name
-  }
-}
-
 const runtimeTagOfColumn = (column: ColumnModel): string | undefined => {
   if (normalizeType(column.ddlType).endsWith("[]")) {
     return "array"
@@ -1576,6 +1449,8 @@ const renderColumnBase = (
       typeSchema: typeName.schemaName ?? column.typeSchema,
       typeKind: context.enumKeys.has(schemaObjectKey(typeName.schemaName ?? column.typeSchema, typeName.kind))
         ? "e"
+        : context.domains.has(schemaObjectKey(typeName.schemaName ?? column.typeSchema, typeName.kind))
+        ? "d"
         : column.typeKind
     }
     const base = renderColumnBase(baseColumn, context)
@@ -1586,6 +1461,12 @@ const renderColumnBase = (
         : `${base.defaultDdlType}${"[]".repeat(arrayDepth)}`,
       arrayDepth
     }
+  }
+  const typeKey = schemaObjectKey(column.typeSchema, column.dbTypeKind)
+  const domain = context.domains.get(typeKey)
+  if (domain && column.typeKind === "d") {
+    const definition = context.domainExpressionByKey?.get(typeKey) ?? renderDomainExpression(domain, undefined, context)
+    return { code: `${definition}.column()`, defaultDdlType: renderQualifiedDdlType(column.typeSchema, column.dbTypeKind) }
   }
   const sizedTextLength = (
     kind: "char" | "varchar"
@@ -1717,7 +1598,6 @@ const renderExpressionContext = (
   enumKeys: context.enumKeys,
   enumExpressionByKey: context.enumExpressionByKey,
   sequenceExpressionByKey: context.sequenceExpressionByKey,
-  currentSchemaName: table.schemaName,
   tableColumnsAlias
 })
 
@@ -2290,6 +2170,59 @@ const renderEnumDeclaration = (
   }
 }
 
+const renderDomainExpression = (domain: DomainModel, builder: string | undefined, context: RenderContext) =>
+  renderDomain(domain, builder, (column) => {
+    const key = schemaObjectKey(column.typeSchema, column.dbTypeKind)
+    const typeKind = context.domains.has(key) ? "d" : context.enumKeys.has(key) ? "e" : undefined
+    return renderColumnDefinition(
+      { kind: "table", name: domain.name, schemaName: domain.schemaName, columns: [], options: [] },
+      { ...column, typeKind },
+      context, false
+    )
+  })
+
+const renderRelated = (declaration: SourceDeclaration, model: RelatedModel, context: RenderContext): string => {
+  const builder = "schemaBuilderIdentifier" in declaration ? declaration.schemaBuilderIdentifier : undefined
+  const expression = model.kind === "domain" ? renderDomainExpression(model, builder, context)
+    : model.kind === "sequence" ? renderManagedSequence(model, builder)
+    : renderView(model)
+  return `const ${declaration.identifier} = ${expression}`
+}
+
+const relatedAdditions = (additions: readonly PulledAddition[]) => {
+  const related = additions.filter((addition): addition is PulledAddition & { readonly model: RelatedModel } =>
+    addition.model.kind === "sequence" || addition.model.kind === "domain" || addition.model.kind === "view")
+  // Domain bases and defaults can evaluate another declaration at module initialization.
+  const edges = dependencies({
+    dialect: "postgres", tables: [], enums: [],
+    domains: related.flatMap(({ model }) => model.kind === "domain" ? [model] : []),
+    sequences: related.flatMap(({ model }) => model.kind === "sequence" ? [model] : [])
+  })
+  const pending = new Map(related.map((addition) => [addition.key, addition]))
+  const prerequisites = new Map<string, string[]>()
+  for (const { object, requires } of edges) {
+    if (requires.kind !== "sequence" && requires.kind !== "domain") continue
+    const key = schemaObjectKey(object.schema, object.name)
+    const before = prerequisites.get(key) ?? []
+    before.push(schemaObjectKey(requires.schema, requires.name))
+    prerequisites.set(key, before)
+  }
+  const ordered: typeof related = []
+  const visiting = new Set<string>()
+  const emit = (key: string): void => {
+    const item = pending.get(key)
+    if (item === undefined) return
+    if (visiting.has(key)) throw new Error(`Domain dependency cycle at ${key}`)
+    visiting.add(key)
+    for (const parent of prerequisites.get(key) ?? []) emit(parent)
+    visiting.delete(key)
+    pending.delete(key)
+    ordered.push(item)
+  }
+  for (const key of pending.keys()) emit(key)
+  return ordered
+}
+
 type SequenceReference = {
   readonly schemaName?: string
   readonly name: string
@@ -2302,37 +2235,55 @@ type CanonicalSequence = SequenceReference & {
 
 const renderSequenceExpression = (
   sequence: SequenceReference,
-  schemaBuilderIdentifier?: string
-): string =>
-  sequence.schemaName === undefined || sequence.schemaName === "public"
-    ? `${PG_ALIAS}.sequence(${renderStringLiteral(sequence.name)})`
-    : `${schemaBuilderIdentifier ?? renderSchemaFactoryExpression(sequence.schemaName)}.sequence(${renderStringLiteral(sequence.name)})`
+  schemaBuilderIdentifier?: string,
+  hoisted = false
+): string => {
+  const owner = sequence.schemaName === undefined || sequence.schemaName === "public"
+    ? PG_ALIAS
+    : schemaBuilderIdentifier ?? renderSchemaFactoryExpression(sequence.schemaName)
+  return `${owner}.sequence(${renderStringLiteral(sequence.name)}${hoisted ? ", { managed: false }" : ""})`
+}
 
 const renderSequenceDeclaration = (
   sequence: CanonicalSequence,
   schemaBuilderIdentifier?: string
 ): string =>
-  `const ${sequence.identifier} = ${renderSequenceExpression(sequence, schemaBuilderIdentifier)}`
+  `const ${sequence.identifier} = ${renderSequenceExpression(sequence, schemaBuilderIdentifier, true)}`
 
+const standardImports = [
+  TABLE_ALIAS, COLUMN_ALIAS, CAST_ALIAS, JSON_ALIAS, PRIMARY_KEY_ALIAS, UNIQUE_ALIAS,
+  INDEX_ALIAS, FOREIGN_KEY_ALIAS, CHECK_ALIAS
+]
+const namespaces = new Map([
+  [STD_ROOT_ALIAS, "effect-qb"], [PG_ALIAS, "effect-qb/postgres"], [SCHEMA_ALIAS, "effect/Schema"]
+])
+
+// Merge only imports used by generated declarations. User aliases and other named imports may
+// still be needed by views, custom codecs and declarations outside the configured filter.
 const ensureImports = (contents: string): string => {
-  const cleaned = contents
-    .replace(new RegExp(`^import \\* as ${STD_ROOT_ALIAS} from "effect-qb"\\n?`, "gm"), "")
-    .replace(/^import \* as [A-Za-z0-9_$]+ from "effect-qb\/postgres"\n?/gm, "")
-    .replace(/^import \{[^}]+\} from "effect-qb\/postgres"\n?/gm, "")
-    .replace(/^import \{[^}]+\} from "effect-qb"\n?/gm, "")
-    .replace(/^import \* as [A-Za-z0-9_$]+ from "effect\/Schema"\n?/gm, "")
-    .trimStart()
-  const required = [
-    `import * as ${STD_ROOT_ALIAS} from "effect-qb"`,
-    `import * as ${PG_ALIAS} from "effect-qb/postgres"`,
-    `import { ${TABLE_ALIAS}, ${COLUMN_ALIAS}, ${CAST_ALIAS}, ${JSON_ALIAS}, ${PRIMARY_KEY_ALIAS}, ${UNIQUE_ALIAS}, ${INDEX_ALIAS}, ${FOREIGN_KEY_ALIAS}, ${CHECK_ALIAS} } from "effect-qb"`,
-    `import * as ${SCHEMA_ALIAS} from "effect/Schema"`
-  ]
-  const missing = required.filter((line) => !cleaned.includes(line))
-  if (missing.length === 0) {
-    return cleaned
+  const file = ts.createSourceFile("schema.ts", contents, ts.ScriptTarget.Latest)
+  const missing = new Map(namespaces)
+  const required = new Set(standardImports)
+  let cleaned = contents
+  for (const item of [...file.statements].reverse()) {
+    if (!ts.isImportDeclaration(item) || !ts.isStringLiteral(item.moduleSpecifier) || item.importClause?.isTypeOnly) continue
+    const bindings = item.importClause?.namedBindings
+    if (!bindings) continue
+    if (ts.isNamespaceImport(bindings)) {
+      if (missing.get(bindings.name.text) === item.moduleSpecifier.text) missing.delete(bindings.name.text)
+    } else if (item.moduleSpecifier.text === "effect-qb") {
+      const generated = bindings.elements.filter((entry) =>
+        !entry.propertyName && !entry.isTypeOnly && standardImports.includes(entry.name.text))
+      if (!item.importClause?.name && generated.length === bindings.elements.length && generated.length < standardImports.length) {
+        cleaned = cleaned.slice(0, item.getStart(file)) + cleaned.slice(item.end)
+      } else {
+        for (const entry of generated) required.delete(entry.name.text)
+      }
+    }
   }
-  return `${missing.join("\n")}\n${cleaned}`
+  const lines = Array.from(missing, ([alias, module]) => `import * as ${alias} from "${module}"`)
+  if (required.size) lines.push(`import { ${[...required].join(", ")} } from "effect-qb"`)
+  return lines.length === 0 ? cleaned : `${lines.join("\n")}\n${cleaned.trimStart()}`
 }
 
 const sanitizeIdentifier = (value: string): string => {
@@ -2361,212 +2312,6 @@ const uniqueIdentifier = (
   const identifier = `${base}_${index}`
   used.add(identifier)
   return identifier
-}
-
-const visitExpression = (
-  expression: PgSqlExpr,
-  visit: (expression: PgSqlExpr) => void
-): void => {
-  visit(expression)
-  switch (expression.type) {
-    case "cast":
-      visitExpression(expression.operand, visit)
-      return
-    case "member":
-      visitExpression(expression.operand, visit)
-      return
-    case "call":
-      for (const arg of Array.isArray(expression.args) ? expression.args : []) {
-        visitExpression(arg, visit)
-      }
-      return
-    case "binary":
-      visitExpression(expression.left, visit)
-      visitExpression(expression.right, visit)
-      return
-    case "unary":
-      visitExpression(expression.operand, visit)
-      return
-    case "array":
-      for (const item of expression.expressions) {
-        visitExpression(item, visit)
-      }
-      return
-    case "case":
-      if (expression.value !== undefined && expression.value !== null) {
-        visitExpression(expression.value, visit)
-      }
-      for (const branch of expression.whens ?? []) {
-        visitExpression(branch.when, visit)
-        visitExpression(branch.value, visit)
-      }
-      if (expression.else !== undefined && expression.else !== null) {
-        visitExpression(expression.else, visit)
-      }
-      return
-    case "extract":
-      visitExpression(expression.from, visit)
-      return
-    default:
-      return
-  }
-}
-
-const collectExpressionReferences = (
-  sql: string,
-  options: {
-    readonly fallbackSchemaName?: string
-    readonly enumUsageByKey: Map<string, number>
-    readonly sequenceUsageByKey: Map<string, number>
-    readonly enumKeys: ReadonlySet<string>
-  }
-): void => {
-  let expression: PgSqlExpr
-  try {
-    expression = parse(sql, "expr") as PgSqlExpr
-  } catch {
-    return
-  }
-  visitExpression(expression, (current) => {
-    if (current.type === "call") {
-      const name = ((current.function as { readonly name?: string }).name ?? "").toLowerCase()
-      if (name === "nextval" && Array.isArray(current.args) && current.args.length === 1) {
-        const sequence = extractSequenceReference(current.args[0]!, options.fallbackSchemaName)
-        if (sequence !== undefined) {
-          const key = schemaObjectKey(sequence.schemaName, sequence.name)
-          options.sequenceUsageByKey.set(key, (options.sequenceUsageByKey.get(key) ?? 0) + 1)
-        }
-      }
-      return
-    }
-    if (current.type === "cast") {
-      const target = current.to
-      if (typeof target === "string") {
-        const { schemaName, kind } = inferTypeNameFromDdl(target)
-        const key = schemaObjectKey(schemaName, kind)
-        if (options.enumKeys.has(key)) {
-          options.enumUsageByKey.set(key, (options.enumUsageByKey.get(key) ?? 0) + 1)
-        }
-        return
-      }
-      if (target !== null && typeof target === "object") {
-        const record = target as { readonly schema?: unknown; readonly name?: unknown; readonly type?: unknown }
-        if (typeof record.schema === "string" && typeof record.name === "string") {
-          const key = schemaObjectKey(record.schema, record.name)
-          if (options.enumKeys.has(key)) {
-            options.enumUsageByKey.set(key, (options.enumUsageByKey.get(key) ?? 0) + 1)
-          }
-          return
-        }
-        if (typeof record.name === "string") {
-          const key = schemaObjectKey(options.fallbackSchemaName, record.name)
-          if (options.enumKeys.has(key)) {
-            options.enumUsageByKey.set(key, (options.enumUsageByKey.get(key) ?? 0) + 1)
-          }
-        } else if (typeof record.type === "string") {
-          const { schemaName, kind } = inferTypeNameFromDdl(record.type)
-          const key = schemaObjectKey(schemaName, kind)
-          if (options.enumKeys.has(key)) {
-            options.enumUsageByKey.set(key, (options.enumUsageByKey.get(key) ?? 0) + 1)
-          }
-        }
-      }
-    }
-  })
-}
-
-const enumColumnKey = (
-  column: ColumnModel,
-  enumKeys: ReadonlySet<string>
-): string | undefined => {
-  const direct = schemaObjectKey(column.typeSchema, column.dbTypeKind)
-  if (enumKeys.has(direct)) {
-    return direct
-  }
-  let baseDdlType = column.ddlType.trim()
-  while (baseDdlType.endsWith("[]")) {
-    baseDdlType = baseDdlType.slice(0, -2).trim()
-  }
-  const inferred = inferTypeNameFromDdl(baseDdlType)
-  const inferredKey = schemaObjectKey(inferred.schemaName ?? column.typeSchema, inferred.kind)
-  return enumKeys.has(inferredKey)
-    ? inferredKey
-    : undefined
-}
-
-const countTableReferences = (
-  table: TableModel,
-  enumKeys: ReadonlySet<string>
-): {
-  readonly enumUsageByKey: ReadonlyMap<string, number>
-  readonly columnEnumUsageByKey: ReadonlyMap<string, number>
-  readonly sequenceUsageByKey: ReadonlyMap<string, number>
-} => {
-  const enumUsageByKey = new Map<string, number>()
-  const columnEnumUsageByKey = new Map<string, number>()
-  const sequenceUsageByKey = new Map<string, number>()
-  for (const column of table.columns) {
-    const key = enumColumnKey(column, enumKeys)
-    if (key !== undefined) {
-      enumUsageByKey.set(key, (enumUsageByKey.get(key) ?? 0) + 1)
-      columnEnumUsageByKey.set(key, (columnEnumUsageByKey.get(key) ?? 0) + 1)
-    }
-    if (column.defaultSql !== undefined) {
-      collectExpressionReferences(column.defaultSql, {
-        fallbackSchemaName: table.schemaName,
-        enumUsageByKey,
-        sequenceUsageByKey,
-        enumKeys
-      })
-    }
-    if (column.generatedSql !== undefined) {
-      collectExpressionReferences(column.generatedSql, {
-        fallbackSchemaName: table.schemaName,
-        enumUsageByKey,
-        sequenceUsageByKey,
-        enumKeys
-      })
-    }
-  }
-  for (const option of normalizedTableOptions(table)) {
-    if (option.kind === "check") {
-      collectExpressionReferences(renderDdlExpressionSql(option.predicate), {
-        fallbackSchemaName: table.schemaName,
-        enumUsageByKey,
-        sequenceUsageByKey,
-        enumKeys
-      })
-    } else if (option.kind === "index") {
-      const normalizedPredicate = normalizedPredicateSql(option.predicate)
-      if (normalizedPredicate !== null) {
-        collectExpressionReferences(normalizedPredicate, {
-          fallbackSchemaName: table.schemaName,
-          enumUsageByKey,
-          sequenceUsageByKey,
-          enumKeys
-        })
-      }
-      for (const key of normalizedIndexKeys(option)) {
-        if (key.kind === "expression") {
-          const normalizedExpression = normalizedIndexExpressionSql(key.expression)
-          if (normalizedExpression === null) {
-            continue
-          }
-          collectExpressionReferences(normalizedExpression, {
-            fallbackSchemaName: table.schemaName,
-            enumUsageByKey,
-            sequenceUsageByKey,
-            enumKeys
-          })
-        }
-      }
-    }
-  }
-  return {
-    enumUsageByKey,
-    columnEnumUsageByKey,
-    sequenceUsageByKey
-  }
 }
 
 const renderInlineEnumExpression = (
@@ -2599,7 +2344,7 @@ const countRenderedTableUsages = (
   const columnEnumUsageByKey = new Map<string, number>()
   const sequenceUsageByKey = new Map<string, number>()
   for (const table of tables) {
-    const usage = countTableReferences(table, enumKeys)
+    const usage = countTableReferences({ ...table, options: normalizedTableOptions(table) }, enumKeys, "public")
     for (const [key, count] of usage.enumUsageByKey) {
       enumUsageByKey.set(key, (enumUsageByKey.get(key) ?? 0) + count)
     }
@@ -2623,13 +2368,9 @@ const renderCanonicalNewModule = (
 ): string => {
   const tables = additions.filter((addition): addition is PulledAddition & { readonly kind: "table"; readonly model: TableModel } => addition.kind === "table")
   const enums = additions.filter((addition): addition is PulledAddition & { readonly kind: "enum"; readonly model: EnumModel } => addition.kind === "enum")
-  const firstModel = additions[0]?.model
-  const schemaName = firstModel === undefined
-    ? undefined
-    : "columns" in firstModel
-      ? firstModel.schemaName
-      : firstModel.schemaName
-  const usedIdentifiers = new Set(additions.map((addition) => addition.declaration.identifier))
+  const related = relatedAdditions(additions)
+  const schemaName = additions[0]?.model.schemaName
+  const usedIdentifiers = new Set([...standardImports, ...namespaces.keys(), ...additions.map((addition) => addition.declaration.identifier)])
   const schemaBuilderIdentifier = schemaName !== undefined && schemaName !== "public"
     ? uniqueIdentifier(schemaName, usedIdentifiers)
     : undefined
@@ -2656,7 +2397,7 @@ const renderCanonicalNewModule = (
   for (const addition of enums) {
     const key = schemaObjectKey(addition.model.schemaName, addition.model.name)
     const usageCount = enumUsageByKey.get(key) ?? 0
-    const hoist = usageCount > 1
+    const hoist = usageCount !== 1
     enumExpressionByKey.set(
       key,
       hoist
@@ -2671,10 +2412,16 @@ const renderCanonicalNewModule = (
 
   const hoistedSequences: CanonicalSequence[] = []
   const sequenceExpressionByKey = new Map<string, string>()
+  const domainExpressionByKey = new Map<string, string>()
+  for (const item of related) {
+    if (item.kind === "sequence") sequenceExpressionByKey.set(item.key, item.declaration.identifier)
+    if (item.kind === "domain") domainExpressionByKey.set(item.key, item.declaration.identifier)
+  }
   for (const [key, usageCount] of sequenceUsageByKey) {
+    if (sequenceExpressionByKey.has(key)) continue
     const sequenceReference = sequenceReferenceOfKey(key)
     if (usageCount === 1) {
-      sequenceExpressionByKey.set(key, renderSequenceExpression(sequenceReference, schemaBuilderIdentifier))
+      sequenceExpressionByKey.set(key, renderSequenceExpression(sequenceReference, sequenceReference.schemaName === schemaName ? schemaBuilderIdentifier : undefined))
       continue
     }
     const identifier = uniqueIdentifier(sequenceReference.name, usedIdentifiers)
@@ -2690,6 +2437,7 @@ const renderCanonicalNewModule = (
 
   const fileContext: RenderContext = {
     ...baseContext,
+    domainExpressionByKey,
     enumExpressionByKey,
     sequenceExpressionByKey,
     cyclicTableKeys: collectCyclicTableKeys(tables.map((addition) => addition.model))
@@ -2706,8 +2454,9 @@ const renderCanonicalNewModule = (
   if (schemaBuilderIdentifier !== undefined) {
     body.push(`const ${schemaBuilderIdentifier} = ${renderSchemaFactoryExpression(schemaName!)}`)
   }
-  body.push(...hoistedSequences.map((sequence) => renderSequenceDeclaration(sequence, schemaBuilderIdentifier)))
+  body.push(...hoistedSequences.map((sequence) => renderSequenceDeclaration(sequence, sequence.schemaName === schemaName ? schemaBuilderIdentifier : undefined)))
   body.push(...hoistedEnumDeclarations)
+  body.push(...related.map(({ declaration, model }) => renderRelated(normalizeDeclaration(declaration), model, fileContext)))
   body.push(...orderedTables.map((addition) => renderTableAdditionBase(normalizeDeclaration(addition.declaration), addition.model, fileContext)))
   body.push(...orderedTables.flatMap((addition) => {
     const update = renderTableForeignKeyUpdate(normalizeDeclaration(addition.declaration), addition.model, fileContext)
@@ -2715,7 +2464,8 @@ const renderCanonicalNewModule = (
   }))
   const exportNames = [
     ...orderedTables.map((addition) => addition.declaration.identifier),
-    ...hoistedEnumExports
+    ...hoistedEnumExports,
+    ...related.map(({ declaration }) => declaration.identifier)
   ]
   const exportBlock = exportNames.length === 0
     ? ""
@@ -2748,34 +2498,8 @@ const renderDeclaredModule = (
   declarations: readonly string[],
   exportNames: readonly string[]
 ): string => {
-  const declarationBlock = declarations.join("\n\n")
-  if (!original.includes("export {")) {
-    const body = declarationBlock.length > 0
-      ? `${declarationBlock}\nexport { ${exportNames.join(", ")} }`
-      : `export { ${exportNames.join(", ")} }`
-    return ensureImports(body)
-  }
-
-  const exportIndex = original.lastIndexOf("export {")
-  const beforeExport = original.slice(0, exportIndex).trimEnd()
-  const exportLine = original.slice(exportIndex).trim()
-  const match = /^export\s*\{([^}]*)\}/.exec(exportLine)
-  if (match === null) {
-    const body = declarationBlock.length > 0
-      ? `${original.trimEnd()}\n${declarationBlock}\nexport { ${exportNames.join(", ")} }`
-      : original.trimEnd()
-    return ensureImports(body)
-  }
-  const existingNames = match[1]!
-    .split(",")
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0)
-  const merged = [...new Set([...existingNames, ...exportNames])]
-  const replacement = `export { ${merged.join(", ")} }`
-  const body = declarationBlock.length > 0
-    ? `${beforeExport}\n${declarationBlock}\n${replacement}`
-    : `${beforeExport}\n${replacement}`
-  return ensureImports(body)
+  const block = [...declarations, exportNames.length ? `export { ${exportNames.join(", ")} }` : ""]
+  return [original.trimEnd(), ...block].filter(Boolean).join("\n\n") + "\n"
 }
 
 export const planPostgresPullEffect = (
@@ -2785,7 +2509,8 @@ export const planPostgresPullEffect = (
     readonly exclude?: readonly string[]
   },
   discovered: DiscoveredSourceSchema,
-  database: SchemaModel
+  database: SchemaModel,
+  filter?: FilterConfig
 ): Effect.Effect<PullPlan, unknown, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
@@ -2793,17 +2518,26 @@ export const planPostgresPullEffect = (
   const bindingByKey = new Map(discovered.bindings.map((binding) => [binding.key, binding]))
   const databaseTablesByKey = new Map(database.tables.map((table) => [schemaObjectKey(table.schemaName, table.name), table]))
   const databaseEnumsByKey = new Map(database.enums.map((enumType) => [schemaObjectKey(enumType.schemaName, enumType.name), enumType]))
+  const warnings = [...foreignKeyCycleWarnings(database.tables)]
   const context: RenderContext = {
     bindingByKey,
+    domains: new Map((database.domains ?? []).map((domain) => [schemaObjectKey(domain.schemaName, domain.name), domain])),
     enumKeys: new Set(databaseEnumsByKey.keys())
   }
   const sourceRoot = inferSourceRoot(cwd, source.include, paths)
 
   const schemaFilePathByName = new Map<string, string>()
+  const builders = new Map<string, string>()
+  const builderFor = (filePath: string, schema?: string) => builders.get(JSON.stringify([filePath, schema ?? "public"]))
+  const schemaFile = (name: string) =>
+    schemaFilePathByName.get(name) ?? paths.resolve(sourceRoot, `${encodeURIComponent(name)}.schema.ts`)
   for (const binding of discovered.bindings) {
     const schemaName = binding.kind === "table"
-      ? schemaNameOfTable(toTableModel(binding.value as any))
-      : schemaNameOfEnum(toEnumModel(binding.value as any))
+      ? schemaNameOfTable(toTableModel(binding.value as Parameters<typeof toTableModel>[0]))
+      : (JSON.parse(binding.key) as [string, string])[0]
+    if ("schemaBuilderIdentifier" in binding.declaration) {
+      builders.set(JSON.stringify([binding.declaration.filePath, schemaName]), binding.declaration.schemaBuilderIdentifier)
+    }
     if (!schemaFilePathByName.has(schemaName)) {
       schemaFilePathByName.set(schemaName, binding.declaration.filePath)
     }
@@ -2812,12 +2546,13 @@ export const planPostgresPullEffect = (
   const matchedSourceBindings = new Set<SourceBinding>()
   const matchedDbTableKeys = new Set<string>()
   const matchedDbEnumKeys = new Set<string>()
+  const replacementModels = new Map<SourceBinding, PullObject>()
   const filePlans = new Map<string, {
     readonly original: string
     readonly replacements: SourceBinding[]
     readonly additions: Array<{
       readonly binding: SourceBinding
-      readonly model: TableModel | EnumModel
+      readonly model: PullObject
     }>
   }>()
 
@@ -2826,7 +2561,7 @@ export const planPostgresPullEffect = (
     readonly replacements: SourceBinding[]
     readonly additions: Array<{
       readonly binding: SourceBinding
-      readonly model: TableModel | EnumModel
+      readonly model: PullObject
     }>
   }, unknown> => Effect.gen(function*() {
     const existing = filePlans.get(filePath)
@@ -2844,7 +2579,7 @@ export const planPostgresPullEffect = (
       replacements: [] as SourceBinding[],
       additions: [] as Array<{
         readonly binding: SourceBinding
-        readonly model: TableModel | EnumModel
+        readonly model: PullObject
       }>
     }
     filePlans.set(filePath, created)
@@ -2853,12 +2588,12 @@ export const planPostgresPullEffect = (
 
   const scheduleReplacement = (
     binding: SourceBinding,
-    model: TableModel | EnumModel
+    model: PullObject
   ): Effect.Effect<void, unknown> => Effect.gen(function*() {
     const plan = yield* ensureFilePlan(binding.declaration.filePath)
     plan.replacements.push(binding)
     bindingByKey.set(binding.key, binding)
-    void model
+    replacementModels.set(binding, model)
   })
 
   for (const [key, table] of databaseTablesByKey) {
@@ -2905,7 +2640,7 @@ export const planPostgresPullEffect = (
 
   const newBindingsByFile = new Map<string, Array<{
     readonly binding: SourceBinding
-    readonly model: TableModel | EnumModel
+    readonly model: PullObject
   }>>()
 
   for (const table of database.tables) {
@@ -2925,7 +2660,7 @@ export const planPostgresPullEffect = (
       continue
     }
     const schemaName = schemaNameOfTable(table)
-    const filePath = schemaFilePathByName.get(schemaName) ?? paths.resolve(sourceRoot, `${schemaName}.schema.ts`)
+    const filePath = schemaFile(schemaName)
     const list = newBindingsByFile.get(filePath) ?? []
     const declaration: SourceDeclaration = schemaName === "public"
       ? {
@@ -2972,7 +2707,7 @@ export const planPostgresPullEffect = (
       continue
     }
     const schemaName = schemaNameOfEnum(enumType)
-    const filePath = schemaFilePathByName.get(schemaName) ?? paths.resolve(sourceRoot, `${schemaName}.schema.ts`)
+    const filePath = schemaFile(schemaName)
     const list = newBindingsByFile.get(filePath) ?? []
     const declaration: SourceDeclaration = schemaName === "public"
       ? {
@@ -3002,6 +2737,43 @@ export const planPostgresPullEffect = (
     newBindingsByFile.set(filePath, list)
   }
 
+  const existingViews = new Map((discovered.model.views ?? []).map((view) => [schemaObjectKey(view.schemaName, view.name), view]))
+  const unmanagedDomains = new Set((discovered.model.domains ?? []).filter((item) => !item.managed)
+    .map((item) => schemaObjectKey(item.schemaName, item.name)))
+  const managedSequences = new Set((discovered.model.sequences ?? []).filter((item) => item.managed)
+    .map((item) => schemaObjectKey(item.schemaName, item.name)))
+  for (const model of [...database.domains ?? [], ...database.sequences ?? [], ...database.views ?? []]) {
+    const schemaName = model.schemaName ?? "public"
+    const key = schemaObjectKey(schemaName, model.name)
+    const binding = bindingByKey.get(key)
+    if (binding?.kind === model.kind) {
+      if (model.kind === "view") {
+        const current = existingViews.get(key)
+        if (!current || !sameView(current, model)) {
+          warnings.push(`view ${schemaName}.${model.name} differs from its declaration, preserving the source query and codecs`)
+        }
+      } else if (model.kind === "domain") {
+        if (!unmanagedDomains.has(key)) yield* scheduleReplacement(binding, { ...model, managed: true })
+      } else if (managedSequences.has(key)) {
+        yield* scheduleReplacement(binding, { ...model, managed: true })
+      }
+      continue
+    }
+    const named = filter?.tables?.includes(model.name)
+    if (model.kind === "view" && !named) continue
+    if (model.kind === "sequence" && !model.managed && !named) continue
+    const filePath = schemaFile(schemaName)
+    const additions = newBindingsByFile.get(filePath) ?? []
+    const declaration: SourceDeclaration = {
+      filePath, identifier: "", start: 0, end: 0,
+      ...(model.kind === "view" || schemaName === "public"
+        ? { kind: `${model.kind}Factory` as const }
+        : { kind: `${model.kind}Schema` as const, schemaBuilderIdentifier: sanitizeIdentifier(schemaName) })
+    }
+    additions.push({ binding: { declaration, kind: model.kind, key, value: model }, model })
+    newBindingsByFile.set(filePath, additions)
+  }
+
   for (const [filePath, additions] of newBindingsByFile) {
     const plan = yield* ensureFilePlan(filePath)
     plan.additions.push(...additions)
@@ -3009,18 +2781,12 @@ export const planPostgresPullEffect = (
 
   const updates: PullFileUpdate[] = []
   for (const [filePath, plan] of filePlans) {
-    const existingSchemaBuilderIdentifier = discovered.declarations.find((declaration) =>
-      declaration.filePath === filePath &&
-      "schemaBuilderIdentifier" in declaration
-    )
-    const schemaBuilderIdentifier = existingSchemaBuilderIdentifier !== undefined && "schemaBuilderIdentifier" in existingSchemaBuilderIdentifier
-      ? existingSchemaBuilderIdentifier.schemaBuilderIdentifier
-      : undefined
     const usedIdentifiers = new Set(
       discovered.bindings
         .filter((binding) => binding.declaration.filePath === filePath)
         .map((binding) => binding.declaration.identifier)
     )
+    for (const name of [...standardImports, ...namespaces.keys()]) usedIdentifiers.add(name)
     const syntheticAdditions = plan.additions.map(({ binding, model }, sourceIndex) => {
       const identifier = uniqueIdentifier(model.name, usedIdentifiers)
       return {
@@ -3031,8 +2797,8 @@ export const planPostgresPullEffect = (
           ...binding.declaration,
           identifier,
           ...(
-            schemaBuilderIdentifier !== undefined && "schemaBuilderIdentifier" in binding.declaration
-              ? { schemaBuilderIdentifier }
+            "schemaBuilderIdentifier" in binding.declaration
+              ? { schemaBuilderIdentifier: builderFor(filePath, model.schemaName) ?? renderSchemaFactoryExpression(model.schemaName!) }
               : {}
           )
         }
@@ -3052,9 +2818,7 @@ export const planPostgresPullEffect = (
     const tableModelsToRender = [
       ...plan.replacements
         .filter((binding): binding is SourceBinding & { readonly kind: "table" } => binding.kind === "table")
-        .map((binding) => databaseTablesByKey.get(binding.key) ?? (() => {
-          throw new Error(`Missing database table '${binding.key}'`)
-        })()),
+        .map((binding) => replacementModels.get(binding) as TableModel),
       ...syntheticAdditions
         .filter((binding): binding is PulledAddition & { readonly kind: "table"; readonly model: TableModel } => binding.kind === "table")
         .map((binding) => binding.model)
@@ -3068,23 +2832,26 @@ export const planPostgresPullEffect = (
     }
     const sequenceExpressionByKey = new Map<string, string>()
     for (const key of fileUsage.sequenceUsageByKey.keys()) {
-      sequenceExpressionByKey.set(
-        key,
-        renderSequenceExpression(sequenceReferenceOfKey(key), schemaBuilderIdentifier)
-      )
+      const reference = sequenceReferenceOfKey(key)
+      sequenceExpressionByKey.set(key, renderSequenceExpression(reference, builderFor(filePath, reference.schemaName)))
+    }
+    const domainExpressionByKey = new Map<string, string>()
+    for (const binding of discovered.bindings) {
+      if (binding.declaration.filePath !== filePath) continue
+      if (binding.kind === "domain") domainExpressionByKey.set(binding.key, binding.declaration.identifier)
+      if (binding.kind === "sequence") sequenceExpressionByKey.set(binding.key, binding.declaration.identifier)
     }
     for (const addition of syntheticAdditions) {
-      if (addition.kind === "enum") {
-        const usageCount = fileUsage.enumUsageByKey.get(addition.key) ?? 0
-        if (usageCount > 0) {
-          enumExpressionByKey.set(
-            addition.key,
-            renderInlineEnumExpression(addition.model as EnumModel, schemaBuilderIdentifier)
-          )
-        }
+      if (addition.model.kind === "enum") {
+        enumExpressionByKey.set(
+          addition.key,
+          renderInlineEnumExpression(addition.model, builderFor(filePath, addition.model.schemaName))
+        )
       }
     }
     const fileContext: RenderContext = {
+      domains: context.domains,
+      domainExpressionByKey,
       bindingByKey: combinedBindingByKey,
       enumKeys: combinedEnumKeys,
       enumExpressionByKey,
@@ -3092,28 +2859,17 @@ export const planPostgresPullEffect = (
       cyclicTableKeys: collectCyclicTableKeys(tableModelsToRender)
     }
 
-    let next = ensureImports(plan.original)
-    const importOffset = next.length - plan.original.length
+    let next = plan.original
     for (const binding of [...plan.replacements].sort((left, right) => right.declaration.start - left.declaration.start)) {
-      const model = binding.kind === "table"
-        ? databaseTablesByKey.get(binding.key) ?? (() => {
-            throw new Error(`Missing database table '${binding.key}'`)
-          })()
-        : databaseEnumsByKey.get(binding.key) ?? (() => {
-            throw new Error(`Missing database enum '${binding.key}'`)
-          })()
-      const replacement = binding.kind === "table"
-        ? renderTableDeclaration(
-            binding.declaration,
-            model as TableModel,
-            fileContext
-          )
-        : renderEnumDeclaration(
-            binding.declaration,
-            model as EnumModel
-          )
-      const start = binding.declaration.start + importOffset
-      const end = binding.declaration.end + importOffset
+      const model = replacementModels.get(binding)!
+      const rendered = model.kind === "table"
+        ? renderTableDeclaration(binding.declaration, model, fileContext)
+        : model.kind === "enum" ? renderEnumDeclaration(binding.declaration, model)
+        : renderRelated(binding.declaration, model, fileContext)
+      const original = plan.original.slice(binding.declaration.start, binding.declaration.end)
+      const replacement = original.startsWith("export ") && !rendered.startsWith("export ") ? `export ${rendered}` : rendered
+      const start = binding.declaration.start
+      const end = binding.declaration.end
       next = `${next.slice(0, start)}${replacement}${next.slice(end)}`
     }
 
@@ -3129,18 +2885,20 @@ export const planPostgresPullEffect = (
         const renderedEnumAdditions = orderedAdditions.filter((binding): binding is PulledAddition & { readonly kind: "enum"; readonly model: EnumModel } =>
           binding.kind === "enum" && (fileUsage.enumUsageByKey.get(binding.key) ?? 0) === 0
         )
+        const related = relatedAdditions(orderedAdditions)
+        for (const item of renderedEnumAdditions) enumExpressionByKey.set(item.key, item.declaration.identifier)
+        for (const item of related) {
+          if (item.kind === "domain") domainExpressionByKey.set(item.key, item.declaration.identifier)
+          if (item.kind === "sequence") sequenceExpressionByKey.set(item.key, item.declaration.identifier)
+        }
         const renderedAdditions = [
+          ...renderedEnumAdditions.map((binding) => renderEnumDeclaration(binding.declaration, binding.model)),
+          ...related.map((item) => renderRelated(item.declaration, item.model, fileContext)),
           ...orderedTables.map((binding) => renderTableAdditionBase(
             binding.declaration,
             binding.model as TableModel,
             fileContext
           )),
-          ...renderedEnumAdditions.map((binding) =>
-            renderEnumDeclaration(
-              binding.declaration,
-              binding.model
-            )
-          ),
           ...orderedTables.flatMap((binding) => {
             const update = renderTableForeignKeyUpdate(
               binding.declaration,
@@ -3156,12 +2914,14 @@ export const planPostgresPullEffect = (
           [
             ...orderedTables
               .map((binding) => binding.declaration.identifier),
-            ...renderedEnumAdditions.map((binding) => binding.declaration.identifier)
+            ...renderedEnumAdditions.map((binding) => binding.declaration.identifier),
+            ...related.map((item) => item.declaration.identifier)
           ]
         )
       }
     }
 
+    if (plan.original.trim().length > 0) next = ensureImports(next)
     if (next !== plan.original) {
       updates.push({
         filePath,
@@ -3171,7 +2931,6 @@ export const planPostgresPullEffect = (
     }
   }
 
-  const warnings = foreignKeyCycleWarnings(database.tables)
   return {
     updates,
     ...(warnings.length === 0 ? {} : { warnings })
@@ -3185,9 +2944,10 @@ export const planPostgresPull = (
     readonly exclude?: readonly string[]
   },
   discovered: DiscoveredSourceSchema,
-  database: SchemaModel
+  database: SchemaModel,
+  filter?: FilterConfig
 ): Promise<PullPlan> =>
-  runNodePlatform(planPostgresPullEffect(cwd, source, discovered, database))
+  runNodePlatform(planPostgresPullEffect(cwd, source, discovered, database, filter))
 
 export const applyPullPlanEffect = (
   plan: PullPlan

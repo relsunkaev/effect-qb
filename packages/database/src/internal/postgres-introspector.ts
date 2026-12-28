@@ -6,9 +6,12 @@ import * as SqlSchema from "effect/sql/SqlSchema"
 import * as Schema from "effect/Schema"
 
 import { SchemaExpression } from "effect-qb/postgres"
-import type { ColumnModel, EnumModel, SchemaModel, TableModel, ReferentialAction, TableOptionSpec } from "effect-qb/postgres/metadata"
+import type { ColumnModel, DomainModel, EnumModel, SchemaModel, TableModel, ReferentialAction, TableOptionSpec } from "effect-qb/postgres/metadata"
 import type { FilterConfig } from "./postgres-config.js"
+import { qualify } from "./postgres-schema-sql.js"
+import { introspectSequences } from "./postgres-sequences.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "./postgres-type-utils.js"
+import { readViews } from "./postgres-view.js"
 
 type TableRow = {
   readonly schema_name: string
@@ -40,7 +43,7 @@ type ConstraintRow = {
   readonly constraint_name: string
   readonly constraint_type: "p" | "u" | "f" | "c"
   readonly local_attnums: readonly number[] | null
-  readonly referenced_attnums: readonly number[] | null
+  readonly referenced_columns: readonly string[]
   readonly referenced_schema_name: string | null
   readonly referenced_table_name: string | null
   readonly deferrable: boolean
@@ -87,13 +90,6 @@ type CollationRow = {
   readonly collation_name: string
 }
 
-type EnumRow = {
-  readonly schema_name: string
-  readonly type_name: string
-  readonly enum_label: string
-  readonly sort_order: number
-}
-
 const EmptyRequest = Schema.Struct({})
 
 const textArray = (values: readonly string[] | null) =>
@@ -119,14 +115,22 @@ const OpclassOidsRequest = Schema.Struct({
   opclassOids: Schema.Array(Schema.Number)
 })
 
-const EnumTypeNamesRequest = Schema.Struct({
-  enumTypeNames: Schema.Array(Schema.String)
-})
-
 const TableRowSchema = Schema.Struct({
   schema_name: Schema.String,
   table_name: Schema.String,
   table_oid: Schema.Number
+})
+
+const TypeRowSchema = Schema.Struct({
+  schema_name: Schema.String,
+  type_name: Schema.String,
+  type_kind: Schema.Literals(["d", "e"]),
+  enum_label: Schema.NullOr(Schema.String),
+  base_type: Schema.NullOr(Schema.String),
+  nullable: Schema.Boolean,
+  default_sql: Schema.NullOr(Schema.String),
+  check_name: Schema.NullOr(Schema.String),
+  check_sql: Schema.NullOr(Schema.String)
 })
 
 const ColumnRowSchema = Schema.Struct({
@@ -153,7 +157,7 @@ const ConstraintRowSchema = Schema.Struct({
   constraint_name: Schema.String,
   constraint_type: Schema.Literals(["p", "u", "f", "c"]),
   local_attnums: Schema.NullOr(Schema.Array(Schema.Number)),
-  referenced_attnums: Schema.NullOr(Schema.Array(Schema.Number)),
+  referenced_columns: Schema.Array(Schema.String),
   referenced_schema_name: Schema.NullOr(Schema.String),
   referenced_table_name: Schema.NullOr(Schema.String),
   deferrable: Schema.Boolean,
@@ -202,13 +206,6 @@ const CollationRowSchema = Schema.Struct({
 
 const DefaultCollationRowSchema = Schema.Struct({
   oid: Schema.Number
-})
-
-const EnumRowSchema = Schema.Struct({
-  schema_name: Schema.String,
-  type_name: Schema.String,
-  enum_label: Schema.String,
-  sort_order: Schema.Number
 })
 
 const normalizeFilter = (filter?: FilterConfig): {
@@ -281,16 +278,6 @@ const isSimpleIndexColumnReference = (
   return trimmed === columnName || trimmed === quoteIdentifier(columnName)
 }
 
-const parseExpression = (sql: string, context: string) => {
-  try {
-    return SchemaExpression.normalize(SchemaExpression.parseExpression(sql))
-  } catch (error) {
-    void context
-    void error
-    return SchemaExpression.fromSql(sql)
-  }
-}
-
 const qualifiedName = (
   schemaName: string,
   objectName: string
@@ -307,8 +294,8 @@ const schemaObjectKey = (
 
 const makeColumnModel = (row: ColumnRow): ColumnModel => ({
   name: row.column_name,
-  ddlType: canonicalizePostgresTypeName(row.ddl_type),
-  dbTypeKind: row.ddl_type.trim().endsWith("[]")
+  ddlType: row.type_kind === "d" ? qualify(row.type_schema, row.db_type_kind) : canonicalizePostgresTypeName(row.ddl_type),
+  dbTypeKind: row.type_kind === "d" ? row.db_type_kind : row.ddl_type.trim().endsWith("[]")
     ? inferPostgresTypeKind(row.ddl_type.trim().replace(/\s+/g, " ").toLowerCase())
     : inferPostgresTypeKind(row.db_type_kind),
   typeKind: row.type_kind,
@@ -316,16 +303,8 @@ const makeColumnModel = (row: ColumnRow): ColumnModel => ({
   nullable: row.nullable,
   hasDefault: row.has_default || row.identity_generation === "d",
   generated: row.generated_sql !== null || row.identity_generation === "a",
-  defaultSql: row.default_sql === null
-    ? undefined
-    : SchemaExpression.normalizeDdlExpressionSql(
-        parseExpression(row.default_sql, `default for ${row.table_name}.${row.column_name}`)
-      ),
-  generatedSql: row.generated_sql === null
-    ? undefined
-    : SchemaExpression.normalizeDdlExpressionSql(
-        parseExpression(row.generated_sql, `generated expression for ${row.table_name}.${row.column_name}`)
-      ),
+  defaultSql: row.default_sql ?? undefined,
+  generatedSql: row.generated_sql ?? undefined,
   identity: row.identity_generation === ""
     ? undefined
     : {
@@ -333,6 +312,78 @@ const makeColumnModel = (row: ColumnRow): ColumnModel => ({
       },
   column: undefined
 })
+
+const readTypes = (
+  sql: SqlClient.SqlClient,
+  filter: ReturnType<typeof normalizeFilter>,
+  tableOids: readonly number[]
+) => SqlSchema.findAll({
+  Request: TableOidsRequest,
+  Result: TypeRowSchema,
+  execute: request => sql.unsafe(`
+    with recursive selected_types(oid) as (
+      (
+        select a.atttypid from pg_catalog.pg_attribute a
+          where a.attrelid = any($2::oid[]) and a.attnum > 0 and not a.attisdropped
+        union
+        select root.oid from pg_type root join pg_namespace rn on rn.oid = root.typnamespace
+          where $3::boolean and root.typtype in ('d', 'e')
+          and ($1::text[] is null or rn.nspname = any($1))
+      )
+      union
+      select case when parent.typtype = 'd' then parent.typbasetype else parent.typelem end
+        from selected_types s join pg_type parent on parent.oid = s.oid
+        where parent.typtype = 'd' or parent.typelem <> 0
+    )
+    select n.nspname as schema_name, t.typname as type_name, t.typtype::text as type_kind,
+      e.enumlabel as enum_label,
+      case when bn.nspname = 'pg_catalog' then format_type(t.typbasetype, t.typtypmod)
+           when b.typcategory = 'A' and element.oid is not null then format('%I.%I[]', bn.nspname, element.typname)
+           when b.oid is not null then format('%I.%I', bn.nspname, b.typname) end as base_type,
+      not t.typnotnull as nullable,
+      pg_get_expr(t.typdefaultbin, 0, true) as default_sql,
+      con.conname as check_name, pg_get_expr(con.conbin, 0, true) as check_sql
+    from pg_catalog.pg_type t
+    join pg_namespace n on n.oid = t.typnamespace
+    join selected_types s on s.oid = t.oid
+    left join pg_enum e on e.enumtypid = t.oid
+    left join pg_type b on b.oid = t.typbasetype
+    left join pg_type element on element.oid = b.typelem
+    left join pg_namespace bn on bn.oid = b.typnamespace
+    left join pg_constraint con on con.contypid = t.oid and con.contype = 'c'
+    where t.typtype in ('d', 'e') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+      and not exists (select 1 from pg_depend d
+        where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')
+    order by n.nspname, t.typname, con.conname, e.enumsortorder
+  `, [textArray(filter.schemas), oidArray(request.tableOids), filter.tables === null])
+})({ tableOids }).pipe(Effect.map(rows => {
+  const domains = new Map<string, DomainModel>()
+  const enums = new Map<string, EnumModel>()
+  for (const row of rows) {
+    const key = schemaObjectKey(row.schema_name, row.type_name)
+    if (row.type_kind === "e") {
+      if (row.enum_label === null) throw new Error(`Cannot represent empty PostgreSQL enum '${row.type_name}'`)
+      const current = enums.get(key)
+      enums.set(key, {
+        kind: "enum", name: row.type_name, schemaName: row.schema_name,
+        values: current ? [...current.values, row.enum_label] : [row.enum_label]
+      })
+      continue
+    }
+    if (row.base_type === null) throw new Error(`Missing base type for domain '${row.type_name}'`)
+    const checks = [...(domains.get(key)?.checks ?? [])]
+    if (row.check_name !== null) {
+      if (row.check_sql === null) throw new Error(`Missing check SQL for domain constraint '${row.check_name}'`)
+      checks.push({ name: row.check_name, sql: row.check_sql })
+    }
+    domains.set(key, {
+      kind: "domain", managed: false, name: row.type_name, schemaName: row.schema_name, baseType: row.base_type,
+      nullable: row.nullable, checks,
+      ...(row.default_sql !== null ? { defaultSql: row.default_sql } : {})
+    })
+  }
+  return { domains: [...domains.values()], enums: [...enums.values()] }
+}))
 
 export const introspectPostgresSchema = (
   filter?: FilterConfig
@@ -359,10 +410,19 @@ export const introspectPostgresSchema = (
       })(normalizedFilter)
 
       const tableOids = tables.map((table) => table.table_oid)
+      const { domains, enums } = yield* readTypes(sql, normalizedFilter, tableOids)
+      const views = yield* readViews(filter)
+      const sequences = yield* introspectSequences(sql, filter, domains)
+      const objects = {
+        ...(domains.length ? { domains } : {}),
+        ...(views.length ? { views } : {}),
+        ...(sequences.length ? { sequences } : {})
+      }
       if (tableOids.length === 0) {
         return {
           dialect: "postgres",
-          enums: [],
+          ...objects,
+          enums,
           tables: []
         } satisfies SchemaModel
       }
@@ -377,7 +437,9 @@ export const introspectPostgresSchema = (
           c.oid as table_oid,
           a.attnum as attnum,
           a.attname as column_name,
-          format_type(a.atttypid, a.atttypmod) as ddl_type,
+          case when t.typcategory = 'A' and tn.nspname <> 'pg_catalog' and element.oid is not null
+               then format('%I.%I[]', tn.nspname, element.typname)
+               else format_type(a.atttypid, a.atttypmod) end as ddl_type,
           t.typname as db_type_kind,
           tn.nspname as type_schema,
           t.typtype::text as type_kind,
@@ -391,6 +453,7 @@ export const introspectPostgresSchema = (
         join pg_class c on c.oid = a.attrelid
         join pg_namespace n on n.oid = c.relnamespace
         join pg_type t on t.oid = a.atttypid
+        left join pg_type element on element.oid = t.typelem
         join pg_namespace tn on tn.oid = t.typnamespace
         left join pg_attrdef ad on ad.adrelid = a.attrelid and ad.adnum = a.attnum
         where a.attnum > 0
@@ -410,7 +473,11 @@ export const introspectPostgresSchema = (
           con.conname as constraint_name,
           con.contype::text as constraint_type,
           con.conkey as local_attnums,
-          con.confkey as referenced_attnums,
+          array(
+            select a.attname::text from unnest(con.confkey) with ordinality as k(attnum, pos)
+            join pg_attribute a on a.attrelid = con.confrelid and a.attnum = k.attnum
+            order by k.pos
+          ) as referenced_columns,
           fn.nspname as referenced_schema_name,
           fc.relname as referenced_table_name,
           con.condeferrable as deferrable,
@@ -455,7 +522,7 @@ export const introspectPostgresSchema = (
         join pg_class c on c.oid = ind.indrelid
         join pg_namespace n on n.oid = c.relnamespace
         join pg_am am on am.oid = idx.relam
-        left join pg_constraint con on con.conindid = ind.indexrelid
+        left join pg_constraint con on con.conindid = ind.indexrelid and con.contype in ('p', 'u', 'x')
         where c.oid = any($1::oid[])
           and not ind.indisprimary
           and con.oid is null
@@ -525,29 +592,6 @@ export const introspectPostgresSchema = (
       })({})
       const defaultCollationOid = defaultCollationRow[0]?.oid ?? 0
 
-      const enumTypeNames = columns
-        .filter((column) => column.type_kind === "e")
-        .map((column) => `${column.type_schema}.${column.db_type_kind}`)
-
-      const enums = enumTypeNames.length === 0
-        ? []
-        : yield* SqlSchema.findAll({
-            Request: EnumTypeNamesRequest,
-            Result: EnumRowSchema,
-            execute: (request) => sql.unsafe(`
-            select
-              n.nspname as schema_name,
-              t.typname as type_name,
-              e.enumlabel as enum_label,
-              e.enumsortorder as sort_order
-            from pg_type t
-            join pg_namespace n on n.oid = t.typnamespace
-            join pg_enum e on e.enumtypid = t.oid
-            where concat(n.nspname, '.', t.typname) = any($1::text[])
-            order by n.nspname, t.typname, e.enumsortorder
-          `, [textArray(request.enumTypeNames)])
-          })({ enumTypeNames: [...new Set(enumTypeNames)] })
-
       const columnsByTable = new Map<string, ColumnModel[]>()
       const attnumByTable = new Map<string, Map<number, string>>()
       const attcollationByTable = new Map<string, Map<number, number>>()
@@ -591,14 +635,6 @@ export const introspectPostgresSchema = (
             })
             break
           case "f": {
-            const referencedKey = schemaObjectKey(
-              constraint.referenced_schema_name ?? undefined,
-              constraint.referenced_table_name ?? ""
-            )
-            const referencedAttnums = attnumByTable.get(referencedKey) ?? new Map<number, string>()
-            const referencedColumns = (constraint.referenced_attnums ?? [])
-              .map((attnum) => referencedAttnums.get(attnum))
-              .filter((value): value is string => value !== undefined)
             list.push({
               kind: "foreignKey",
               name: constraint.constraint_name,
@@ -606,7 +642,7 @@ export const introspectPostgresSchema = (
               references: () => ({
                 tableName: constraint.referenced_table_name ?? "",
                 schemaName: constraint.referenced_schema_name ?? undefined,
-                columns: referencedColumns as [string, ...string[]]
+                columns: [...constraint.referenced_columns] as [string, ...string[]]
               }),
               onUpdate: parseAction(constraint.on_update),
               onDelete: parseAction(constraint.on_delete),
@@ -622,7 +658,7 @@ export const introspectPostgresSchema = (
             list.push({
               kind: "check",
               name: constraint.constraint_name,
-              predicate: parseExpression(constraint.check_sql, `check constraint ${constraint.constraint_name}`),
+              predicate: SchemaExpression.fromSql(constraint.check_sql),
               noInherit: constraint.no_inherit
             })
             break
@@ -686,7 +722,7 @@ export const introspectPostgresSchema = (
           }
           return {
             kind: "expression" as const,
-            expression: parseExpression(parsed.expressionSql, `index ${index.index_name}`),
+            expression: SchemaExpression.fromSql(parsed.expressionSql),
             order: parsed.order ?? order,
             nulls: parsed.nulls ?? nulls,
             operatorClass,
@@ -706,28 +742,9 @@ export const introspectPostgresSchema = (
           include,
           predicate: index.predicate_sql === null
             ? undefined
-            : parseExpression(index.predicate_sql, `index predicate ${index.index_name}`)
+            : SchemaExpression.fromSql(index.predicate_sql)
         } as TableOptionSpec)
         optionsByTable.set(key, list)
-      }
-
-      const enumMap = new Map<string, EnumModel>()
-      for (const enumRow of enums) {
-        const key = schemaObjectKey(enumRow.schema_name, enumRow.type_name)
-        const existing = enumMap.get(key)
-        if (existing) {
-          enumMap.set(key, {
-            ...existing,
-            values: [...existing.values, enumRow.enum_label]
-          })
-        } else {
-          enumMap.set(key, {
-            kind: "enum",
-            schemaName: enumRow.schema_name,
-            name: enumRow.type_name,
-            values: [enumRow.enum_label]
-          })
-        }
       }
 
       const tableModels: TableModel[] = tables.map((table) => {
@@ -743,7 +760,8 @@ export const introspectPostgresSchema = (
 
       return {
         dialect: "postgres",
-        enums: [...enumMap.values()],
+        ...objects,
+        enums,
         tables: tableModels
       } satisfies SchemaModel
     }))

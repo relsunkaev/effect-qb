@@ -33,6 +33,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./postgres/catalog": {
+      "types": "./dist/postgres/catalog.d.ts",
+      "import": "./dist/postgres/catalog.js"
+    },
     "./postgres/pull": {
       "types": "./dist/postgres/pull.d.ts",
       "import": "./dist/postgres/pull.js"

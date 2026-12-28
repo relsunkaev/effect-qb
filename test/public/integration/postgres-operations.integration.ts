@@ -1,0 +1,126 @@
+import { expect, test } from "bun:test"
+import { Column, Query } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+import type { ColumnModel, SchemaModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
+
+import { introspectPostgresSchema } from "../../../packages/database/src/internal/postgres-introspector.js"
+import { renderMigrationFile } from "../../../packages/database/src/postgres/migrate.js"
+import { planPostgresSchemaDiff as diff, selectedPostgresSchemaChanges } from "../../../packages/database/src/postgres/push.js"
+import { execPostgres, runPostgres } from "./helpers.js"
+
+const column = (name: string, nullable = false): ColumnModel => ({
+  name, ddlType: "integer", dbTypeKind: "int4", nullable, hasDefault: false, generated: false
+})
+const empty: SchemaModel = { dialect: "postgres", tables: [], enums: [] }
+const inspect = (schema: string) => runPostgres(introspectPostgresSchema({ schemas: [schema] }))
+const namespace = () => "effectdb_ops_" + crypto.randomUUID().replaceAll("-", "")
+
+test("postgres applies and reverses ALTER COLUMN without erasing rows or recreating a table", async () => {
+  const schema = namespace()
+  const table = `"${schema}".entries`
+  try {
+    await execPostgres(`create schema "${schema}";
+      create table ${table} (id int primary key, count int not null default 7, label varchar(10));
+      insert into ${table} (id, count, label) values (1, 42, 'preserved')`)
+    const before = await inspect(schema)
+    const source: SchemaModel = {
+      ...before,
+      tables: before.tables.map(t => ({
+        ...t,
+        columns: t.columns.map(c => c.name === "count" ? { ...c, nullable: true, defaultSql: "15" }
+          : c.name === "label" ? { ...c, ddlType: "varchar(40)" } : c)
+      }))
+    }
+    const plan = diff(source, before)
+    expect(plan.safeChanges.map(c => c.kind).sort()).toEqual(["alterColumnType", "dropNotNull", "setDefault"])
+    const [up, down] = renderMigrationFile(plan.safeChanges).split("-- effect-db:down")
+    expect(down).toBeDefined()
+    await execPostgres(up!)
+    expect(diff(source, await inspect(schema)).changes).toEqual([])
+    await execPostgres(`insert into ${table} (id) values (2)`)
+    expect(await execPostgres(`select * from ${table} order by id`)).toEqual([
+      { id: 1, count: 42, label: "preserved" },
+      { id: 2, count: 15, label: null }
+    ])
+    await execPostgres(down!)
+    expect(diff(before, await inspect(schema)).changes).toEqual([])
+    await execPostgres(`insert into ${table} (id) values (3)`)
+    expect(await execPostgres(`select count from ${table} order by id`))
+      .toEqual([{ count: 42 }, { count: 15 }, { count: 7 }])
+  } finally {
+    await execPostgres(`drop schema if exists "${schema}" cascade`)
+  }
+}, 30000)
+
+test("postgres orders cyclic and self references, a referenced unique index and their inverse operations", async () => {
+  const schemaName = namespace()
+  const primary = { kind: "primaryKey", columns: ["id"] } as const
+  const index = { kind: "index", unique: true, columns: ["id"] } as const
+  const reference = (tableName: string): TableOptionSpec => ({
+    kind: "foreignKey", columns: ["ref"],
+    references: () => ({ schemaName, tableName, columns: ["id"] })
+  })
+  const table = (name: string, ...options: TableOptionSpec[]): TableModel => ({
+    kind: "table", name, schemaName, columns: [column("id"), column("ref", true)], options
+  })
+  const schema: SchemaModel = {
+    ...empty,
+    tables: [
+      table("a_child", reference("z_parent")),
+      table("first", primary, reference("second")),
+      table("second", primary, reference("first")),
+      table("self", primary, reference("self")),
+      table("self_index", index, reference("self_index")),
+      table("z_parent", index)
+    ]
+  }
+  try {
+    const plan = diff(schema, empty)
+    expect(plan.unsafeChanges).toEqual([])
+    const [up, down] = renderMigrationFile(plan.safeChanges).split("-- effect-db:down")
+    expect(down).toBeDefined()
+    await execPostgres(up!)
+    expect(diff(schema, await inspect(schemaName)).changes).toEqual([])
+    await execPostgres(`create table "${schemaName}".unrelated (id int)`)
+    await execPostgres(down!)
+    expect((await inspect(schemaName)).tables.map(t => t.name)).toEqual(["unrelated"])
+    await execPostgres(`drop table "${schemaName}".unrelated`)
+    await execPostgres(up!)
+    const removals = diff(empty, await inspect(schemaName))
+    expect(selectedPostgresSchemaChanges(removals, false)).toEqual([])
+    expect(removals.manualChanges).toEqual([])
+    await execPostgres(renderMigrationFile(selectedPostgresSchemaChanges(removals, true)))
+    expect((await inspect(schemaName)).tables).toEqual([])
+  } finally {
+    await execPostgres(`drop schema if exists "${schemaName}" cascade`)
+  }
+}, 30000)
+
+test("postgres default literals from table definitions stay in sync after creation and alteration", async () => {
+  const schema = namespace()
+  const db = Pg.Schema.make(schema)
+  const model = (value: string) => Pg.Metadata.fromDiscoveredValues([
+    db.table("defaults", {
+      label: Column.text().pipe(Column.default(Query.literal(value))),
+      short: Column.text().pipe(Pg.Column.ddlType("character varying(40)"), Column.default(Query.literal(value)))
+    })
+  ])
+  try {
+    const before = model("one  two")
+    await execPostgres(renderMigrationFile(diff(before, empty).safeChanges).split("-- effect-db:down")[0]!)
+    const current = await inspect(schema)
+    expect(diff(before, current).changes).toEqual([])
+    const next = model("one two")
+    const plan = diff(next, current)
+    expect(plan.safeChanges.map(c => c.kind)).toEqual(["setDefault", "setDefault"])
+    const [up, down] = renderMigrationFile(plan.safeChanges).split("-- effect-db:down")
+    await execPostgres(up!)
+    expect(diff(next, await inspect(schema)).changes).toEqual([])
+    expect(await execPostgres(`insert into "${schema}".defaults default values returning *`))
+      .toEqual([{ label: "one two", short: "one two" }])
+    await execPostgres(down!)
+    expect(diff(before, await inspect(schema)).changes).toEqual([])
+  } finally {
+    await execPostgres(`drop schema if exists "${schema}" cascade`)
+  }
+}, 30000)

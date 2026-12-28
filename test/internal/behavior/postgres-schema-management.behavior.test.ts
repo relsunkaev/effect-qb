@@ -1327,9 +1327,10 @@ describe("postgres schema management", () => {
       expect.objectContaining({
         kind: "createSchema",
         sql: `create schema if not exists "audit""schema"`,
-        rollbackSql: `drop schema if exists "audit""schema" cascade`
+        reversible: false
       })
     )
+    expect(createSchemaPlan.changes.find(change => change.kind === "createSchema")?.rollbackSql).toBeUndefined()
   })
 
   test("renders schema enum column types with quoted qualified identifiers", () => {

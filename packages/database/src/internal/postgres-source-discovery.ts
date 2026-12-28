@@ -1,4 +1,3 @@
-import * as Std from "effect-qb"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
@@ -9,6 +8,10 @@ import {
   enumKey,
   fromDiscoveredValues,
   isEnumDefinition,
+  isDomainDefinition,
+  isViewDefinition,
+  toViewModel,
+  isSequenceDefinition,
   isTableDefinition,
   tableKey,
   type SchemaModel
@@ -21,11 +24,26 @@ type DiscoveryImportInfo = {
   readonly standardModules: Set<string>
   readonly standardNamespaceAliases: Set<string>
   readonly tableAliases: Set<string>
+  readonly constructors: Map<string, "domain" | "sequence" | "View">
   readonly schemaAliases: Set<string>
   readonly schemaNamespaceAliases: Set<string>
 }
 
+type CatalogConstructor = "domain" | "sequence" | "view"
+type CatalogDeclaration = {
+  [K in CatalogConstructor]: { readonly kind: `${K}Factory` } | {
+    readonly kind: `${K}Schema`
+    readonly schemaBuilderIdentifier: string
+  }
+}[CatalogConstructor]
+
 export type SourceDeclaration =
+  | (CatalogDeclaration & {
+      readonly filePath: string
+      readonly identifier: string
+      readonly start: number
+      readonly end: number
+    })
   | {
       readonly kind: "tableFactory"
       readonly filePath: string
@@ -74,7 +92,7 @@ export interface SourceBinding {
   readonly declaration: SourceDeclaration
   readonly value: unknown
   readonly key: string
-  readonly kind: "table" | "enum"
+  readonly kind: "table" | "enum" | CatalogConstructor
 }
 
 const sourceIdentityKey = (schemaName: string | undefined, name: string): string =>
@@ -145,6 +163,7 @@ const isTableMakeRoot = (
     return false
   }
   const target = root.expression
+  if (target.name.text === "table") return isSchemaCall(target.expression, importInfo)
   if (target.name.text !== "make") {
     return false
   }
@@ -261,7 +280,41 @@ const isTableClassReference = (
     && target.expression.name.text === "Table"
 }
 
+const catalogDeclaration = (
+  expression: ts.Expression,
+  importInfo: DiscoveryImportInfo,
+  schemaBuilders: ReadonlySet<string>
+): CatalogDeclaration | undefined => {
+  const root = unwrapPipeRoot(expression)
+  if (!ts.isCallExpression(root)) return undefined
+  const target = root.expression
+  if (ts.isIdentifier(target)) {
+    const kind = importInfo.constructors.get(target.text)
+    return kind === "domain" || kind === "sequence" ? { kind: `${kind}Factory` } : undefined
+  }
+  if (!ts.isPropertyAccessExpression(target)) return undefined
+  const owner = target.expression
+  const member = target.name.text
+  if (member === "make" || member === "fromSql") {
+    if (ts.isIdentifier(owner) && importInfo.constructors.get(owner.text) === "View") {
+      return { kind: "viewFactory" }
+    }
+    if (ts.isPropertyAccessExpression(owner) && owner.name.text === "View" &&
+      ts.isIdentifier(owner.expression) && importInfo.postgresNamespaceAliases.has(owner.expression.text)) {
+      return { kind: "viewFactory" }
+    }
+  }
+  if (member !== "domain" && member !== "sequence" && member !== "view") return undefined
+  if (ts.isIdentifier(owner) && schemaBuilders.has(owner.text)) {
+    return { kind: `${member}Schema`, schemaBuilderIdentifier: owner.text }
+  }
+  return isSchemaCall(owner, importInfo) ||
+    (ts.isIdentifier(owner) && importInfo.postgresNamespaceAliases.has(owner.text))
+    ? { kind: `${member}Factory` } : undefined
+}
+
 type InferredDeclarationKind =
+  | CatalogDeclaration
   | Pick<Extract<SourceDeclaration, { readonly kind: "tableFactory" }>, "kind">
   | Pick<Extract<SourceDeclaration, { readonly kind: "tableSchema" }>, "kind" | "schemaBuilderIdentifier">
   | Pick<Extract<SourceDeclaration, { readonly kind: "enumFactory" }>, "kind">
@@ -276,6 +329,11 @@ const inferWrappedDeclarationKind = (
   const visit = (node: ts.Node): void => {
     if (!ts.isExpression(node)) {
       ts.forEachChild(node, visit)
+      return
+    }
+    const catalog = catalogDeclaration(node, importInfo, schemaBuilders)
+    if (catalog !== undefined) {
+      matches.push(catalog)
       return
     }
     if (isTableMakeRoot(node, importInfo)) {
@@ -322,6 +380,7 @@ const expressionContainsDiscoveryConstruct = (
       return
     }
     if (ts.isExpression(node) && (
+      catalogDeclaration(node, importInfo, schemaBuilders) !== undefined ||
       isSchemaCall(node, importInfo) ||
       isTableMakeRoot(node, importInfo) ||
       isEnumFactoryRoot(node, importInfo) ||
@@ -383,6 +442,7 @@ const collectImportInfo = (sourceFile: ts.SourceFile): DiscoveryImportInfo => {
   const standardModules = new Set<string>()
   const standardNamespaceAliases = new Set<string>()
   const tableAliases = new Set<string>()
+  const constructors = new Map<string, "domain" | "sequence" | "View">()
   const schemaAliases = new Set<string>()
   const schemaNamespaceAliases = new Set<string>()
   for (const statement of sourceFile.statements) {
@@ -415,7 +475,9 @@ const collectImportInfo = (sourceFile: ts.SourceFile): DiscoveryImportInfo => {
     }
     for (const element of bindings.elements) {
       const imported = element.propertyName?.text ?? element.name.text
-      if (!postgresModule && imported === "Table") {
+      if (postgresModule && (imported === "domain" || imported === "sequence" || imported === "View")) {
+        constructors.set(element.name.text, imported)
+      } else if (!postgresModule && imported === "Table") {
         tableAliases.add(element.name.text)
       } else if (postgresModule && imported === "schema") {
         schemaAliases.add(element.name.text)
@@ -430,6 +492,7 @@ const collectImportInfo = (sourceFile: ts.SourceFile): DiscoveryImportInfo => {
     standardModules,
     standardNamespaceAliases,
     tableAliases,
+    constructors,
     schemaAliases,
     schemaNamespaceAliases
   }
@@ -655,6 +718,8 @@ export const discoverSourceSchemaEffect = (
       duplicateKeys.set(key, key)
     }
     const values = yield* importDiscoveredValuesEffect(declarations)
+    const model = fromDiscoveredValues(values)
+    let tableIndex = 0
     const bindings: SourceBinding[] = []
     const seenKeys = new Map<string, SourceDeclaration>()
     for (const [index, value] of values.entries()) {
@@ -663,15 +728,13 @@ export const discoverSourceSchemaEffect = (
         continue
       }
       if (isTableDefinition(value)) {
-        const state = (value as any)[Std.Table.TypeId] as {
-          readonly schemaName?: string
-          readonly baseName: string
-        }
-        const key = sourceIdentityKey(state.schemaName, state.baseName)
+        // Bind pull edits by the same physical name used for catalog comparisons.
+        const table = model.tables[tableIndex++]!
+        const key = sourceIdentityKey(table.schemaName, table.name)
         const existing = seenKeys.get(key)
         if (existing) {
           return yield* Effect.fail(new Error(
-            `Duplicate discovered table identity '${tableKey(state.schemaName, state.baseName)}' in '${paths.relative(cwd, existing.filePath)}' and '${paths.relative(cwd, declaration.filePath)}'`
+            `Duplicate discovered table identity '${tableKey(table.schemaName, table.name)}' in '${paths.relative(cwd, existing.filePath)}' and '${paths.relative(cwd, declaration.filePath)}'`
           ))
         }
         seenKeys.set(key, declaration)
@@ -683,12 +746,18 @@ export const discoverSourceSchemaEffect = (
         })
         continue
       }
-      if (isEnumDefinition(value)) {
-        const key = sourceIdentityKey(value.schemaName, value.name)
+      const object = isViewDefinition(value)
+        ? toViewModel(value)
+        : isDomainDefinition(value) ? { kind: "domain" as const, ...value }
+        : isSequenceDefinition(value) ? { kind: "sequence" as const, ...value }
+        : isEnumDefinition(value) ? { kind: "enum" as const, ...value }
+        : undefined
+      if (object !== undefined) {
+        const key = sourceIdentityKey(object.schemaName, object.name)
         const existing = seenKeys.get(key)
         if (existing) {
           return yield* Effect.fail(new Error(
-            `Duplicate discovered enum identity '${enumKey(value.schemaName, value.name)}' in '${paths.relative(cwd, existing.filePath)}' and '${paths.relative(cwd, declaration.filePath)}'`
+            `Duplicate discovered ${object.kind} identity '${enumKey(object.schemaName, object.name)}' in '${paths.relative(cwd, existing.filePath)}' and '${paths.relative(cwd, declaration.filePath)}'`
           ))
         }
         seenKeys.set(key, declaration)
@@ -696,14 +765,14 @@ export const discoverSourceSchemaEffect = (
           declaration,
           value,
           key,
-          kind: "enum"
+          kind: object.kind
         })
       }
     }
     return {
       declarations,
       bindings,
-      model: fromDiscoveredValues(values)
+      model
     }
   })
 
