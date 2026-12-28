@@ -1,0 +1,126 @@
+import { expect, test } from "bun:test"
+import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
+import { Cast, Column, Query, Scalar, Table, Type } from "#standard"
+import * as Pg from "#postgres"
+import * as Trigram from "../../../packages/querybuilder/src/postgres/trigram.ts"
+
+const docs = Table.make("docs", {
+  id: Column.int(),
+  title: Column.text(),
+  description: Column.text().pipe(Column.nullable)
+})
+const renderer = Pg.Renderer.make()
+
+test("trigram queries retain their extension, source and nullability", () => {
+  const similarity = Trigram.similarity(docs.title, "need'le")
+  const distance = Trigram.distance(docs.description, "near")
+  expect(similarity[Scalar.TypeId].nullability).toBe("never")
+  expect(distance[Scalar.TypeId].nullability).toBe("maybe")
+  expect(Trigram.distance(null, "test")[Scalar.TypeId].nullability).toBe("always")
+
+  const query = Query.select({ similarity, distance }).pipe(
+    Query.from(docs), Query.where(Trigram.matches(docs.title, "filter"))
+  )
+  const { sql, params } = renderer.render(query)
+  expect(sql).toContain('"similarity"("docs"."title", cast($1 as text))')
+  expect(sql).toContain('("docs"."description" <-> cast($2 as text))')
+  expect(sql).toContain('("docs"."title" % cast($3 as text))')
+  expect(params).toEqual(["need'le", "near", "filter"])
+  expect(Query.analyze(query)).toMatchObject({
+    reads: ["docs"], dialects: ["postgres"], parameters: 3, extensions: ["pg_trgm"]
+  })
+})
+
+test("routine result schemas track left joins and non-null filters", () => {
+  const authors = Table.make("authors", { id: Column.int(), displayName: Column.text() })
+  const joined = Query.select({ id: docs.id, score: Trigram.similarity(authors.displayName, "Ed") }).pipe(
+    Query.from(docs), Query.leftJoin(authors, Query.eq(docs.id, authors.id))
+  )
+  const withAuthor = joined.pipe(Query.where(Query.isNotNull(authors.displayName)))
+  expect(Schema.is(Query.resultSchema(joined))({ id: 1, score: null })).toBe(true)
+  expect(Schema.is(Query.resultSchema(withAuthor))({ id: 1, score: null })).toBe(false)
+  expect(Schema.is(Query.resultSchema(withAuthor))({ id: 1, score: 0.5 })).toBe(true)
+})
+
+test("read-only executors require an explicit assertion for every custom routine", () => {
+  const signature = { name: "label", parameters: [Type.text()], returns: Type.text() } as const
+  const fn = Pg.Function.define(signature)
+  const op = Pg.Operator.binary({
+    operator: "%", left: Type.text(), right: Type.text(), result: Pg.Type.bool(), extension: "pg_trgm"
+  })
+  const agg = Pg.Function.defineAggregate(signature)
+  expect(Query.analyze(Query.select({ op: op("a", "b") })).opaque).toBe(true)
+  expect(Query.analyze(Query.select({ agg: agg("a") })).opaque).toBe(true)
+  const label = Pg.Function.define({ ...signature, readOnly: true })
+  const approved = Query.select({ score: Trigram.similarity(label("a"), "b") })
+  const nested = Query.select({ score: Trigram.similarity(fn("a"), "b") })
+  expect(Query.analyze(approved).opaque).toBe(false)
+  expect(Query.analyze(nested).opaque).toBe(true)
+  let calls = 0
+  const reader = Pg.Executor.make({ driver: Pg.Executor.driver(() => {
+    calls++
+    return Effect.succeed([{ score: 0 }])
+  }) }).pipe(Pg.Executor.readOnly)
+  expect(Effect.runSync(Effect.flip(reader.execute(nested)))).toMatchObject({ _tag: "QueryPolicyError" })
+  expect(calls).toBe(0)
+  expect(Effect.runSync(reader.execute(approved))).toEqual([{ score: 0 }])
+  expect(calls).toBe(1)
+})
+
+test("schema and function identifiers are quoted separately, operands remain bound", () => {
+  const trgm = Trigram.make('my"schema')
+  const score = trgm.similarity("a", "b")
+  const distance = trgm.distance("c", "d")
+  const fn = Pg.Function.define({ name: 'odd"name', parameters: [], returns: Type.text() })
+  const { sql, params } = renderer.render(Query.select({ score, distance, val: fn() }))
+  expect(sql).toContain('"my""schema"."similarity"(cast($1 as text), cast($2 as text))')
+  expect(sql).toContain('operator("my""schema".<->)')
+  expect(sql).toContain('"odd""name"()')
+  expect(params).toEqual(["a", "b", "c", "d"])
+})
+
+test("defined PostgreSQL types encode literals and decode columns, casts, and function results", async () => {
+  const key = Pg.Type.define({ name: "app.key", schema: Schema.NumberFromString, extension: "tokens" })
+  const rows = Table.make("keys", { id: key.column() })
+  const lookup = Pg.Function.define({ name: "lookup", parameters: [key], returns: key })
+  expect(renderer.render(Query.createTable(rows)).sql).toContain('"id" app.key not null')
+  expect(renderer.render(Query.insert(rows, { id: 41 })).params).toEqual(["41"])
+  const read = Query.select({ id: rows.id, found: lookup(42), cast: Cast.to("13", key) }).pipe(Query.from(rows))
+  expect(Query.analyze(read).extensions).toEqual(["tokens"])
+  expect(Query.analyze(Query.select({ id: Cast.to("13", key) })).extensions).toEqual(["tokens"])
+  expect(renderer.render(read).params).toEqual(["42", "13"])
+  const executor = Pg.Executor.make({
+    driver: Pg.Executor.driver(() => Effect.succeed([{ id: "41", found: "42", cast: "13" }]))
+  })
+  expect(await Effect.runPromise(executor.execute(read))).toEqual([{ id: 41, found: 42, cast: 13 }])
+  const mapped = Pg.Type.driverValueMapping(key, { toDriver: (value) => "key-" + value })
+  const mappedRows = Table.make("mapped_keys", { id: mapped.column() })
+  expect(renderer.render(Query.insert(mappedRows, { id: 12 })).params).toEqual(["key-12"])
+})
+
+test("aggregate metadata and star syntax compose through scalar functions", () => {
+  const count = Pg.Function.defineAggregate({ name: "count", parameters: [], returns: Pg.Type.int8(), nullability: "never" })
+  const best = Pg.Function.defineAggregate({ name: "max", parameters: [Type.text()], returns: Type.text() })
+  const metric = Trigram.similarity(best(docs.title), "word")
+  expect(metric[Scalar.TypeId].kind).toBe("aggregate")
+  expect(metric[Scalar.TypeId].nullability).toBe("maybe")
+  const rendered = renderer.render(Query.select({ count: count(), metric }).pipe(Query.from(docs)))
+  expect(rendered.sql).toContain('"count"(*)')
+  expect(rendered.sql).toContain('"similarity"("max"("docs"."title"), cast($1 as text))')
+})
+
+test("invalid type names, operator tokens, argument types and arity are rejected", () => {
+  for (const operator of ["--", "a + b", "/*", "+-", "%;select", "x.y", ""]) {
+    expect(() => Pg.Operator.binary({ operator, left: Type.text(), right: Type.text(), result: Type.boolean() })).toThrow("operator")
+  }
+  for (const name of ["bad name", "text);", "x...", "uuid[]", ""]) {
+    expect(() => Pg.Type.define({ name, schema: Schema.String })).toThrow("type name")
+  }
+  expect(() => Trigram.make("")).toThrow("identifier")
+  expect(() => Trigram.matches("a", 4 as never)).toThrow("text")
+  expect(() => Trigram.matches(docs.id as never, "a")).toThrow("text")
+  expect(() => Reflect.apply(Trigram.distance, null, [])).toThrow("2 arguments")
+  const best = Pg.Function.defineAggregate({ name: "max", parameters: [Type.text()], returns: Type.text() })
+  expect(() => best(best(docs.title) as never)).toThrow("aggregate")
+})

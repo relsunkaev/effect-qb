@@ -8,6 +8,9 @@ export * as Errors from "./postgres/errors/index.js"
 export type { PostgresDriverError, PostgresErrorFields, PostgresErrorLike, PostgresQueryContext } from "./postgres/errors/index.js"
 /** Postgres-specific SQL function expressions. Portable functions are exported from the root package. */
 export * as Function from "./postgres/function/index.js"
+/** Build typed PostgreSQL operators without registering them globally. */
+export * as Operator from "./postgres/operator.js"
+export type { Routine, RoutineExpression } from "./postgres/internal/routine.js"
 /** Postgres-specific JSON expression helpers. Portable JSON helpers are exported from the root package. */
 export * as Json from "./postgres/json-extension.js"
 /** Postgres jsonb-only expression helpers. */
@@ -19,6 +22,7 @@ export type { BulkInsertError } from "./postgres/bulk-insert.js"
 export * as Query from "./postgres/query-extension.js"
 /** Postgres database-type constructors for casts and typed references. */
 export { type as Type } from "./postgres/type.js"
+export type { DefinedType } from "./postgres/type.js"
 /** Postgres normalized table/enum metadata helpers. */
 export * as Metadata from "./postgres/metadata.js"
 /** Postgres schema-expression helpers for DDL-only metadata. */

@@ -31,6 +31,7 @@ type SqliteTypeKeys = FunctionKeys<typeof Sq.Type>
 
 type StandardTypeHelpers = "custom" | "driverValueMapping"
 type PostgresTypeHelpers =
+  | "define"
   | "array"
   | "range"
   | "multirange"

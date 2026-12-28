@@ -1,4 +1,7 @@
+import * as Schema from "effect/Schema"
 import type * as Expression from "../internal/scalar.js"
+import type { ColumnDefinition } from "../internal/column-state.js"
+import { custom as customColumn } from "./column.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import {
   pickDatatypeConstructors,
@@ -10,6 +13,7 @@ import { postgresDatatypes } from "./datatypes/index.js"
 type PostgresSpecificDatatypes = Pick<typeof postgresDatatypes, PostgresSpecificDatatypeKey>
 
 type PostgresTypeNamespace = PostgresSpecificDatatypes & {
+  readonly define: typeof define
   readonly array: <Element extends Expression.DbType.Any>(
     element: Element
   ) => Expression.DbType.Array<"postgres", Element, `${Element["kind"]}[]`>
@@ -96,6 +100,42 @@ const custom = <Kind extends string>(
   kind: kind as Kind
 })
 
+/** A PostgreSQL type witness with its own scalar codec and column constructor. */
+export interface DefinedType<Name extends string, Codec extends Schema.Codec<unknown, unknown>>
+  extends Expression.DbType.Base<"postgres", Name> {
+  readonly codec: Codec
+  readonly extension?: string
+  readonly column: () => ColumnDefinition<
+    Codec["Type"], Codec["Type"], Codec["Type"], this, false, false, false, false, false, undefined
+  >
+}
+
+/** Use an unquoted type name, optionally qualified by its PostgreSQL schema. */
+const define = <const Name extends string, Codec extends Schema.Codec<unknown, unknown>>(options: {
+  readonly name: NonEmptyStringInput<Name>
+  readonly schema: Codec
+  readonly extension?: string
+  readonly driverValueMapping?: Expression.DriverValueMapping
+}): DefinedType<Name, Codec> => {
+  if (typeof options.name !== "string" || !/^[a-z_][a-z0-9_$]*(?:\.[a-z_][a-z0-9_$]*)?$/.test(options.name)) {
+    throw new TypeError("Expected a PostgreSQL type name or schema.type")
+  }
+  if (options.extension !== undefined && (typeof options.extension !== "string" ||
+    options.extension.length === 0 || options.extension.includes("\0"))) {
+    throw new TypeError("Expected a PostgreSQL extension name")
+  }
+  if (!Schema.isSchema(options.schema)) throw new TypeError("Expected a type codec")
+  const definition: DefinedType<Name, Codec> = {
+    dialect: "postgres",
+    kind: options.name as Name,
+    codec: options.schema,
+    ...(options.extension === undefined ? {} : { extension: options.extension }),
+    ...(options.driverValueMapping === undefined ? {} : { driverValueMapping: options.driverValueMapping }),
+    column() { return customColumn(this.codec, this) }
+  }
+  return definition
+}
+
 const driverValueMapping = <Db extends Expression.DbType.Any>(
   dbType: Db,
   mapping: Expression.DriverValueMapping
@@ -114,5 +154,6 @@ export const type: PostgresTypeNamespace = {
   domain,
   enum: enum_,
   custom,
+  define,
   driverValueMapping
 }

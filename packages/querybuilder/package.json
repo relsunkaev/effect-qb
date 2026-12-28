@@ -45,6 +45,10 @@
       "types": "./dist/postgres/metadata.d.ts",
       "import": "./dist/postgres/metadata.js"
     },
+    "./postgres/trigram": {
+      "types": "./dist/postgres/trigram.d.ts",
+      "import": "./dist/postgres/trigram.js"
+    },
     "./mysql": {
       "types": "./dist/mysql.d.ts",
       "import": "./dist/mysql.js"

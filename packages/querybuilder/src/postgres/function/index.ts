@@ -19,3 +19,5 @@ export {
   localTimestamp,
   now
 } from "./temporal.js"
+
+export { define, defineAggregate } from "../internal/routine.js"

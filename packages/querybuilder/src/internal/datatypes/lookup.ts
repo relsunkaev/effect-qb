@@ -108,7 +108,11 @@ export type CompareGroupOfDbType<Db extends Expression.DbType.Any> =
                     ? BaseCompareGroupOf<Db>
                     : "other:unknown:unknown"
 
-export type RuntimeOfDbType<Db extends Expression.DbType.Any> =
+export type RuntimeOfDbType<Db extends Expression.DbType.Any> = Db extends { readonly codec: import("effect/Schema").Schema<infer Type> }
+  ? Type
+  : BuiltInRuntimeOf<Db>
+
+type BuiltInRuntimeOf<Db extends Expression.DbType.Any> =
   Db extends Expression.DbType.Domain<any, infer Base extends Expression.DbType.Any, any>
     ? RuntimeOfDbType<Base>
     : Db extends Expression.DbType.Array<any, infer Element extends Expression.DbType.Any, any>

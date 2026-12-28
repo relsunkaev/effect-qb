@@ -21,6 +21,7 @@
       "effect-qb/inspection": ["./packages/querybuilder/src/inspection.ts"],
       "effect-qb/statement": ["./packages/querybuilder/src/statement.ts"],
       "effect-qb/postgres": ["./packages/querybuilder/src/postgres.ts"],
+      "effect-qb/postgres/trigram": ["./packages/querybuilder/src/postgres/trigram.ts"],
       "effect-qb/postgres/metadata": ["./packages/querybuilder/src/postgres/metadata.ts"],
       "effect-qb/mysql": ["./packages/querybuilder/src/mysql.ts"],
       "effect-qb/sqlite": ["./packages/querybuilder/src/sqlite.ts"]
