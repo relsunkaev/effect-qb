@@ -1,3 +1,4 @@
+import { writeDialectFixtures } from "./packed-dialect-functions.js"
 import { verifyDatabaseBundles, verifyRuntimeBundles } from "./check-runtime-bundles.js"
 import { build } from "esbuild"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
@@ -75,10 +76,12 @@ const verifyDeclarations = async (consumerDir: string, includeDatabase = false) 
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
   const producers = ["schema", "writes", "statement", "query", "optins", "optins-standalone"]
-  const consumers = ["schema", "statement", "query", "optins"]
+  const consumers = ["schema", "statement", "query", "optins", "dialect-calls"]
   for (const name of producers) {
     await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
   }
+  const dialects = await writeDialectFixtures(consumerDir)
+  producers.push(...dialects)
   const compilerOptions = {
     target: "ESNext",
     module: "NodeNext",
@@ -103,6 +106,7 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   for (const name of consumers) {
     await Bun.write(join(consumerDir, `use-${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}-consumer.ts`)))
   }
+  consumers.push(...dialects)
   const conformanceTypes = [
     "types/conformance-types.ts", "types/ddl-conformance-types.ts", "types/write-conformance-types.ts",
     "types/recursive-cte-types.ts", "types/projection-metadata-types.ts", "types/compiled-execution-types.ts",

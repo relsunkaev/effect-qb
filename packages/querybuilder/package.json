@@ -46,11 +46,11 @@
       "import": "./dist/statement.js"
     },
     "./postgres": {
-      "types": "./dist/postgres.d.ts",
+      "types": "./dist/public/postgres.d.ts",
       "import": "./dist/postgres.js"
     },
     "./postgres/metadata": {
-      "types": "./dist/postgres/metadata.d.ts",
+      "types": "./dist/public/postgres/metadata.d.ts",
       "import": "./dist/postgres/metadata.js"
     },
     "./postgres/json-schema": {
@@ -58,15 +58,15 @@
       "import": "./dist/postgres/json-schema.js"
     },
     "./postgres/trigram": {
-      "types": "./dist/postgres/trigram.d.ts",
+      "types": "./dist/public/postgres/trigram.d.ts",
       "import": "./dist/postgres/trigram.js"
     },
     "./mysql": {
-      "types": "./dist/mysql.d.ts",
+      "types": "./dist/public/mysql.d.ts",
       "import": "./dist/mysql.js"
     },
     "./sqlite": {
-      "types": "./dist/sqlite.d.ts",
+      "types": "./dist/public/sqlite.d.ts",
       "import": "./dist/sqlite.js"
     },
     "./package.json": "./package.json"
