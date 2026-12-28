@@ -1,4 +1,5 @@
 import { makeDatatypeModule, type DatatypeModule } from "../../internal/datatypes/define.js"
+import { encodeJson } from "../../internal/runtime/driver-value-mapping.js"
 import type * as Expression from "../../internal/scalar.js"
 import { standardDatatypeFamilies, standardDatatypeKinds } from "./spec.js"
 
@@ -31,7 +32,7 @@ type StandardJsonWitness = Expression.DbType.Base<"standard", "json"> & {
 standardDatatypeModule.json = () => ({
   ...baseDatatypes.json(),
   driverValueMapping: {
-    toDriver: (value: unknown) => JSON.stringify(value)
+    toDriver: encodeJson
   }
 }) as StandardJsonWitness
 

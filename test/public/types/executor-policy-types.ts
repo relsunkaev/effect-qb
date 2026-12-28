@@ -72,6 +72,38 @@ My.Executor.make().pipe(Executor.withTracing()).explain(read, { analyze: true, f
 
 const guarded = Pg.Executor.make().pipe(Executor.requireMutationFilter)
 guarded.execute(write.pipe(Q.where(Q.eq(users.id, 1))))
+const approved = write.pipe(Q.allowAllRows, Q.returning({ id: users.id }))
+const deleted = guarded.execute(approved)
+const ids: Effect.Success<typeof deleted> = [{ id: 1 }]
+// @ts-expect-error The returning field remains a number.
+const wrongId: Effect.Success<typeof deleted> = [{ id: "wrong" }]
+const reset = Statement.make({ id: users.id }, ({ id }) => Q.update(users, { id }).pipe(Q.allowAllRows))
+guarded.prepare(reset).execute({ id: 1 })
+// @ts-expect-error Explicit intent preserves the statement parameter type.
+guarded.prepare(reset).execute({ id: "wrong" })
+// @ts-expect-error Explicit intent cannot override a read-only policy.
+reader.prepare(approved)
+// @ts-expect-error MySQL still lacks RETURNING.
+My.Executor.make().execute(approved)
+const truncated = Q.allowAllRows(Q.truncate(users))
+My.Executor.make().execute(truncated)
+// @ts-expect-error SQLite still lacks TRUNCATE.
+Lite.Executor.make().execute(truncated)
+Lite.Executor.make().execute(write.pipe(Q.allowAllRows))
+// @ts-expect-error A SELECT cannot opt its nested writes in.
+read.pipe(Q.allowAllRows)
+// @ts-expect-error INSERT does not operate over existing rows.
+Q.allowAllRows(Q.insert(users, { id: 1 }))
+declare const condition: boolean
+Q.allowAllRows(condition ? write : Q.update(users, { id: 1 }))
+const conditional: typeof approved = approved.pipe(Q.when(condition, Q.allowAllRows))
+const posts = Table.make("posts", { id: Column.int() })
+const multi = My.Query.delete([users, posts] as const).pipe(Q.allowAllRows)
+My.Executor.make().execute(multi)
+// @ts-expect-error Explicit intent does not make a multi-table deletion portable.
+guarded.execute(multi)
+// @ts-expect-error Each branch must be an eligible mutation.
+Q.allowAllRows(condition ? write : read)
 // @ts-expect-error Prepared mutations cannot be streamed.
 guarded.prepare(write).stream
 // @ts-expect-error A bound mutation cannot be streamed.

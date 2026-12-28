@@ -3,19 +3,19 @@ import * as ExpressionAst from "./expression-ast.js"
 import * as JsonPath from "./json/path.js"
 import { columnPredicateKey } from "./predicate/runtime.js"
 
-const subqueryPlanIds = new WeakMap<object, string>()
-let nextSubqueryPlanId = 0
+const groupingIds = new WeakMap<object, string>()
+let nextGroupingId = 0
 
-const subqueryPlanGroupingKey = (plan: unknown): string => {
+const objectGroupingKey = (plan: unknown): string => {
   if (plan === null || typeof plan !== "object") {
     return "unknown"
   }
-  const existing = subqueryPlanIds.get(plan)
+  const existing = groupingIds.get(plan)
   if (existing !== undefined) {
     return existing
   }
-  const next = `${nextSubqueryPlanId++}`
-  subqueryPlanIds.set(plan, next)
+  const next = `${nextGroupingId++}`
+  groupingIds.set(plan, next)
   return next
 }
 
@@ -46,40 +46,12 @@ const isExpression = (value: unknown): value is Expression.Any =>
 const expressionGroupingKey = (value: unknown): string =>
   isExpression(value) ? groupingKeyOfExpression(value) : "missing"
 
-const requiredExpressionGroupingKey = (
-  _functionName: string,
-  value: unknown
-): string => groupingKeyOfExpression(value as Expression.Any)
-
-const requiredBinaryExpressionGroupingKey = (
-  _functionName: string,
-  left: unknown,
-  right: unknown
-): string => `${groupingKeyOfExpression(left as Expression.Any)},${groupingKeyOfExpression(right as Expression.Any)}`
-
-const functionCallArgsGroupingKey = (args: unknown): string =>
-  (args as readonly Expression.Any[]).map(groupingKeyOfExpression).join(",")
-
-const variadicGroupingKey = (
-  _functionName: string,
-  values: unknown
-): string => (values as readonly Expression.Any[]).map(groupingKeyOfExpression).join(",")
-
 const castTargetGroupingKey = (target: unknown): string => {
   const typed = target as { readonly dialect?: string; readonly kind?: string } | null | undefined
   return `${typed?.dialect}:${typed?.kind}`
 }
 
-const escapeGroupingText = (value: string): string =>
-  value
-    .replace(/\\/g, "\\\\")
-    .replace(/,/g, "\\,")
-    .replace(/\|/g, "\\|")
-    .replace(/=/g, "\\=")
-    .replace(/>/g, "\\>")
-
-const functionCallNameGroupingKey = (name: unknown): string =>
-  escapeGroupingText(name as string)
+const escapeGroupingText = (value: string): string => value.replace(/[\\,|=>]/g, "\\$&")
 
 const customSqlGroupingKey = (
   strings: readonly string[],
@@ -94,11 +66,6 @@ const customSqlGroupingKey = (
     : `identifier:${JSON.stringify(value.parts)}`
   return `${escapeGroupingText(part)}${rendered}`
 }).join("|")
-
-const quantifiedComparisonGroupingName = (
-  kind: "comparisonAny" | "comparisonAll"
-): "compareAny" | "compareAll" =>
-  kind === "comparisonAny" ? "compareAny" : "compareAll"
 
 const caseGroupingKey = (
   branches: unknown,
@@ -180,9 +147,6 @@ const jsonBuildObjectGroupingKey = (entries: unknown): string => {
     `${escapeGroupingText(entry.key)}=>${groupingKeyOfExpression(entry.value)}`).join("|")
 }
 
-const jsonBuildArrayGroupingKey = (values: unknown): string =>
-  (values as readonly Expression.Any[]).map(groupingKeyOfExpression).join(",")
-
 export const groupingKeyOfExpression = (expression: Expression.Any): string => {
   const ast = (expression as Expression.Any & {
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
@@ -195,90 +159,28 @@ export const groupingKeyOfExpression = (expression: Expression.Any): string => {
     case "parameter":
       return `parameter:${escapeGroupingText(ast.value.name)}`
     case "cast":
-      return `cast(${requiredExpressionGroupingKey("cast", ast.value)} as ${castTargetGroupingKey(ast.target)})`
+      return `cast(${groupingKeyOfExpression(ast.value)} as ${castTargetGroupingKey(ast.target)})`
     case "collate":
-      return `collate(${requiredExpressionGroupingKey("collate", ast.value)},${collationGroupingKey(ast.collation)})`
+      return `collate(${groupingKeyOfExpression(ast.value)},${collationGroupingKey(ast.collation)})`
     case "function":
-      return `function(${functionCallNameGroupingKey(ast.name)},${functionCallArgsGroupingKey(ast.args)})`
+      return `function(${escapeGroupingText(ast.name)},${ast.args.map(groupingKeyOfExpression).join(",")})`
     case "customSql":
       return `customSql(${customSqlGroupingKey(ast.strings, ast.values)})`
-    case "isNull":
-    case "isNotNull":
-    case "not":
-    case "upper":
-    case "lower":
-    case "count":
-    case "sum":
-    case "avg":
-    case "abs":
-    case "round":
-    case "negate":
-    case "max":
-    case "min":
-      return `${ast.kind}(${requiredExpressionGroupingKey(ast.kind, ast.value)})`
-    case "eq":
-    case "neq":
-    case "lt":
-    case "lte":
-    case "gt":
-    case "gte":
-    case "like":
-    case "ilike":
-    case "regexMatch":
-    case "regexIMatch":
-    case "regexNotMatch":
-    case "regexNotIMatch":
-    case "isDistinctFrom":
-    case "isNotDistinctFrom":
-    case "contains":
-    case "containedBy":
-    case "overlaps":
-    case "add":
-    case "subtract":
-    case "multiply":
-    case "divide":
-    case "modulo":
-      return `${ast.kind}(${requiredBinaryExpressionGroupingKey(ast.kind, ast.left, ast.right)})`
-    case "and":
-    case "or":
-    case "coalesce":
-    case "concat":
-    case "in":
-    case "notIn":
-    case "between":
-      return `${ast.kind}(${variadicGroupingKey(ast.kind, ast.values)})`
     case "case":
       return caseGroupingKey(ast.branches, ast.else)
     case "exists":
-      return `exists(${subqueryPlanGroupingKey(ast.plan)})`
     case "scalarSubquery":
-      return `scalarSubquery(${subqueryPlanGroupingKey(ast.plan)})`
+      return `${ast.kind}(${objectGroupingKey(ast.plan)})`
     case "inSubquery":
-      return `inSubquery(${requiredExpressionGroupingKey("inSubquery", ast.left)},${subqueryPlanGroupingKey(ast.plan)})`
+      return `inSubquery(${groupingKeyOfExpression(ast.left)},${objectGroupingKey(ast.plan)})`
     case "comparisonAny":
     case "comparisonAll":
-      return `${ast.kind}(${ast.operator},${requiredExpressionGroupingKey(quantifiedComparisonGroupingName(ast.kind), ast.left)},${subqueryPlanGroupingKey(ast.plan)})`
-    case "jsonGet":
-    case "jsonPath":
-    case "jsonAccess":
-    case "jsonTraverse":
-    case "jsonGetText":
-    case "jsonPathText":
-    case "jsonAccessText":
-    case "jsonTraverseText":
-      return `json(${ast.kind},${expressionGroupingKey(ast.base)},${jsonPathGroupingKey(ast.segments)})`
+      return `${ast.kind}(${ast.operator},${groupingKeyOfExpression(ast.left)},${objectGroupingKey(ast.plan)})`
     case "jsonHasKey":
     case "jsonKeyExists":
     case "jsonHasAnyKeys":
     case "jsonHasAllKeys":
       return `json(${ast.kind},${expressionGroupingKey(ast.base)},${jsonKeysGroupingKey(ast.keys)})`
-    case "jsonConcat":
-    case "jsonMerge":
-      return `json(${ast.kind},${expressionGroupingKey(ast.left)},${expressionGroupingKey(ast.right)},)`
-    case "jsonDelete":
-    case "jsonDeletePath":
-    case "jsonRemove":
-      return `json(${ast.kind},${expressionGroupingKey(ast.base)},${expressionGroupingKey(undefined)},${jsonPathGroupingKey(ast.segments)})`
     case "jsonSet":
       return `json(${ast.kind},${expressionGroupingKey(ast.base)},${expressionGroupingKey(ast.newValue)},${jsonPathGroupingKey(ast.segments)},${ast.createMissing})`
     case "jsonInsert":
@@ -288,17 +190,22 @@ export const groupingKeyOfExpression = (expression: Expression.Any): string => {
       return `json(${ast.kind},${expressionGroupingKey(ast.base)},${jsonOpaquePathGroupingKey(ast.query)})`
     case "jsonBuildObject":
       return `json(${ast.kind},${jsonBuildObjectGroupingKey(ast.entries)})`
-    case "jsonBuildArray":
-      return `json(${ast.kind},${jsonBuildArrayGroupingKey(ast.values)})`
-    case "jsonToJson":
-    case "jsonToJsonb":
-    case "jsonTypeOf":
-    case "jsonLength":
-    case "jsonKeys":
-    case "jsonStripNulls":
-      return `json(${ast.kind},${expressionGroupingKey(ast.value)})`
+    case "window":
+      return JSON.stringify([
+        "window", ast.function, expressionGroupingKey(ast.value), expressionGroupingKey(ast.offset),
+        expressionGroupingKey(ast.defaultValue), ast.partitionBy.map(groupingKeyOfExpression),
+        ast.orderBy.map(term => [groupingKeyOfExpression(term.value), term.direction]), ast.frame
+      ])
+    case "excluded":
+      return `excluded:${escapeGroupingText(ast.columnName)}`
     default:
-      return `unknown:${typeof ast === "object" && ast !== null && "kind" in ast ? String((ast as { readonly kind: unknown }).kind) : "ast"}`
+      // The remaining operators share four shapes. Keep the operator name
+      // in the key without duplicating every member of each family.
+      if ("base" in ast) return `${ast.kind}(${expressionGroupingKey(ast.base)},${jsonPathGroupingKey(ast.segments)})`
+      if ("right" in ast) return `${ast.kind}(${expressionGroupingKey(ast.left)},${expressionGroupingKey(ast.right)})`
+      if ("values" in ast && ast.values) return `${ast.kind}(${ast.values.map(groupingKeyOfExpression).join(",")})`
+      if ("value" in ast) return `${ast.kind}(${expressionGroupingKey(ast.value)})`
+      return `unknown:${ast.kind}`
   }
 }
 

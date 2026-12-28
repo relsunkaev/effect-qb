@@ -31,7 +31,11 @@ import type { PredicateFormula, TrueFormula } from "../predicate/formula.js"
 import type { QueryTypeId } from "./plan.js"
 import type { Unbound } from "../parameter.js"
 
-export type PlanRequirement = QueryRequirement | typeof Unbound
+// Only the current SELECT's clauses participate in row-lock compatibility.
+// At a scope boundary, carry the SQL requirements and discard local markers.
+type GroupClause = { readonly having: unknown } | { readonly orderBy: unknown } | { readonly distinctOn: unknown }
+type LocalRequirement = "localRowLock" | "localLockRestriction" | GroupClause | { readonly correlatedWhere: unknown }
+export type PlanRequirement = QueryRequirement | typeof Unbound | LocalRequirement
 
 export type InsertSourceState = "ready" | "missing"
 
@@ -476,7 +480,7 @@ export type ExtractRequired<Selection> = Selection extends Expression.Any
   ? RequiredFromDependencies<DependenciesOf<Selection>>
   : Selection extends Record<string, any>
     ? {
-        [K in keyof Selection]: ExtractRequired<Selection[K]>
+        [K in keyof Selection]-?: ExtractRequired<Selection[K]>
       }[keyof Selection]
     : never
 
@@ -1362,7 +1366,16 @@ export type PlanRequirements<PlanValue extends Plan.Any> =
 
 export type CapabilitiesOfPlan<PlanValue extends Plan.Any> = Extract<PlanRequirements<PlanValue>, QueryCapability>
 
-export type RequirementsOf<PlanValue extends Plan.Any> = Extract<PlanRequirements<PlanValue>, SqlFeature>
+// Check each conditional branch independently. DISTINCT on one branch and a
+// lock on another are both valid when they cannot occur in the same SELECT.
+type LockRequirements<P extends Plan.Any> = P extends unknown
+  ? "localRowLock" | "localLockRestriction" extends PlanRequirements<P> ? "extendedRowLocking" : never
+  : never
+
+export type NestedRequirements<P extends Plan.Any> =
+  Exclude<PlanRequirements<P>, LocalRequirement> | LockRequirements<P>
+
+export type RequirementsOf<P extends Plan.Any> = Extract<PlanRequirements<P>, SqlFeature> | LockRequirements<P>
 
 /** Collect only expression operands, never literal payloads or data type metadata. */
 type ArrayMember<Values> = Values extends readonly unknown[] ? Values[number] : never
@@ -1382,7 +1395,7 @@ type NodeRequirements<Node> =
         ? (Node extends { readonly name: "nextval" } ? "write" : never)
           | (Node extends { readonly readOnly: false } ? "opaque" : never)
       : never)
-    | (Node extends { readonly plan: infer Nested extends Plan.Any } ? PlanRequirements<Nested> : never)
+    | (Node extends { readonly plan: infer Nested extends Plan.Any } ? NestedRequirements<Nested> : never)
     | ExpressionRequirements<ExpressionChildren<Node>>
 
 type LeafNode = { readonly kind: "column" | "literal" | "parameter" | "excluded" }
@@ -1405,19 +1418,28 @@ export type SelectionRequirements<Value> = 0 extends (1 & Value) ? never
   : Value extends Expression.Any ? ExpressionRequirements<Value>
   : Value extends Record<string, unknown> ? SelectionRequirements<Value[keyof Value]> : never
 
+export type SelectionLockRestriction<Value> = 0 extends (1 & Value) ? never
+  : Value extends Expression.Any ? KindOf<Value> extends "aggregate" | "window" ? "localLockRestriction" : never
+  : Value extends Record<string, unknown> ? SelectionLockRestriction<Value[keyof Value]> : never
+
 export type MutationRequirements<Values> = Values extends unknown ? ExpressionRequirements<Values[keyof Values]> : never
+
+type ConflictPredicates<Input> = Input extends { readonly where?: infer Predicate }
+  ? Extract<Predicate, PredicateInput> : never
 
 export type ConflictRequirements<Target, Options> =
   | "insertConflict"
   | (Target extends { readonly constraint: string } ? "conflictConstraint" : never)
-  | (Target | Options extends infer Input ? Input extends { readonly where: infer Predicate }
-      ? "conflictWhere" | ExpressionRequirements<Predicate> : never : never)
+  | ([ConflictPredicates<Target | Options>] extends [never]
+      ? never : "conflictWhere" | ExpressionRequirements<ConflictPredicates<Target | Options>>)
   | MutationRequirements<Fields<Options, "update">>
 
 export type SourceRequirements<Source> =
   Source extends TableLike<any, any> ? never :
   Source extends { readonly kind: "derived" | "cte" | "lateral"; readonly plan: infer Nested extends Plan.Any }
-    ? PlanRequirements<Nested>
+    ? NestedRequirements<Nested>
+      | (Source extends { readonly kind: "derived" | "lateral" }
+          ? Extract<PlanRequirements<Nested>, "localLockRestriction"> | SelectionLockRestriction<SelectionOfPlan<Nested>> : never)
       | (Source extends { readonly kind: "lateral" } ? "lateral"
           : Source extends { readonly kind: "cte" }
             ? StatementOfPlan<Nested> extends "select" | "set" ? never : "modifyingCte"
@@ -1634,11 +1656,16 @@ export type TupleDependencies<
 /** Builds the canonical dependency union from a string union of table names. */
 export type DependencyRecord<Keys extends string> = Keys
 
-/** Grouped expression identities carried by a tuple of scalar expressions. */
+// A single expression that can produce different grouping keys guarantees
+// neither key. The empty marker still records that the query groups rows.
+type CertainKey<Value extends Expression.Any, All = Value> =
+  Value extends unknown ? [All] extends [Value] ? GroupingKeyOfExpression<Value> : "" : never
+
+/** Grouped expression identities guaranteed by a tuple of scalar expressions. */
 export type GroupedKeysFromValues<
   Values extends readonly Expression.Any[]
 > = Values[number] extends never ? never : {
-  [K in keyof Values]: Values[K] extends Expression.Any ? GroupingKeyOfExpression<Values[K]> : never
+  [K in keyof Values]: CertainKey<Values[K]>
 }[number]
 
 /** Whether a selection contains any aggregate expressions. */
@@ -1662,7 +1689,7 @@ type IsGroupedSelectionValid<
   Grouped extends string
 > = Selection extends Expression.Any
   ? KindOf<Selection> extends "aggregate"
-    ? true
+    ? false extends GroupedOperand<Selection, Grouped> ? false : true
     : KindOf<Selection> extends "window"
       ? IsGroupedWindowValid<AstOf<Selection>, Grouped>
       : RequiredFromDependencies<DependenciesOf<Selection>> extends never
@@ -1670,7 +1697,7 @@ type IsGroupedSelectionValid<
         : [GroupingKeyOfExpression<Selection>] extends [Grouped] ? true : false
   : Selection extends Record<string, any>
     ? Extract<{
-        [K in keyof Selection]: IsGroupedSelectionValid<Selection[K], Grouped> extends true ? never : true
+        [K in keyof Selection]: IsGroupedSelectionValid<Exclude<Selection[K], undefined>, Grouped> extends true ? never : true
       }[keyof Selection], true> extends never ? true : false
     : false
 
@@ -2406,8 +2433,47 @@ type MissingInsertKeysOfState<State> = State extends {
   : never
 
 // Validate each possible selection against the keys in that same branch.
+// HAVING and ORDER BY can be added before GROUP BY. Inspect their operands
+// only at a complete query boundary and within the SELECT that owns them.
+type ClauseValue<Clause> = Fields<Clause, "having" | "orderBy" | "distinctOn">
+
+// Follow dependencies through scalar wrappers, stopping at real aggregate
+// nodes. A nested query can still read an ungrouped column of its parent.
+type GroupedOperand<Value, Grouped extends string, Local extends string = string> =
+  0 extends (1 & Value) ? true
+  : Value extends Expression.Any
+    ? [DependenciesOf<Value> & Local] extends [never] ? true
+      : AstOf<Value> extends infer Node extends ExpressionAst.Any
+        ? ExpressionAst.Any["kind"] extends Node["kind"] ? true
+          : Node extends { readonly kind: "count" | "sum" | "min" | "max" | "avg" } ? true
+          : Node extends { readonly kind: "customSql" }
+            ? KindOf<Value> extends "aggregate" ? true : GroupedOperand<ExpressionChildren<Node>, Grouped, Local>
+          : Node extends { readonly plan: infer Inner extends Plan.Any }
+            ? GroupedOperand<ExpressionChildren<Node>, Grouped, Local>
+              | GroupedOperand<
+                  SelectionOfPlan<Inner> | ClauseValue<PlanRequirements<Inner>> | Fields<PlanRequirements<Inner>, "correlatedWhere">,
+                  Grouped, Local & OutstandingOfPlan<Inner>
+                >
+          : [GroupingKeyOfExpression<Value>] extends [Grouped] ? true
+          : Node extends ExpressionAst.ColumnNode ? false
+          : GroupedOperand<ExpressionChildren<Node>, Grouped, Local>
+        : true
+    : Value extends Record<string, unknown> ? GroupedOperand<Value[keyof Value], Grouped, Local> : true
+
+type GroupedClausesValid<Selection, Grouped extends string, Clauses, Local extends string> =
+  [Clauses] extends [never] ? IsAggregationCompatibleSelection<Selection, Grouped>
+  : [Grouped | Fields<Clauses, "having">] extends [never]
+    ? true extends SelectionHasAggregate<Selection | ClauseValue<Clauses>>
+      ? GroupedQueryValid<Selection, Grouped, Clauses, Local> : true
+    : GroupedQueryValid<Selection, Grouped, Clauses, Local>
+
+type GroupedQueryValid<Selection, Grouped extends string, Clauses, Local extends string> =
+  IsGroupedSelectionValid<Selection, Grouped> extends true
+    ? false extends GroupedOperand<ClauseValue<Clauses>, Grouped, Local> ? false : true
+    : false
+
 type BranchAggregationValid<P extends Plan.Any> = P extends unknown
-  ? IsAggregationCompatibleSelection<SelectionOfPlan<P>, QueryPlanState<P>["grouped"]>
+  ? GroupedClausesValid<SelectionOfPlan<P>, QueryPlanState<P>["grouped"], Extract<PlanRequirements<P>, GroupClause>, ScopedNamesOfPlan<P>>
   : never
 
 /** Narrows a query plan to aggregate-compatible selections. */
@@ -2438,7 +2504,7 @@ type IsDialectCompatible<
     : false
 
 type MissingFeatures<PlanValue extends Plan.Any, Dialect extends string> =
-  | Extract<PlanRequirements<PlanValue>, UnsupportedFeatures<Dialect>>
+  | Extract<RequirementsOf<PlanValue>, UnsupportedFeatures<Dialect>>
   // Check each possible plan separately. A legal union can include both ordered
   // single-table writes and unordered joined writes.
   | (Dialect extends "mysql" ? PlanValue extends unknown ? MysqlMutationConflicts<PlanRequirements<PlanValue>> : never : never)

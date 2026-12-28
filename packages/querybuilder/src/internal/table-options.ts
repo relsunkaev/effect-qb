@@ -147,7 +147,7 @@ export type DeclaredTableOptions = readonly TableOptionBuilder[]
 type ColumnNameUnion<Fields extends TableFieldMap> = Extract<keyof Fields, string>
 type NullableColumnNames<Fields extends TableFieldMap> = {
   [K in keyof Fields]: Fields[K] extends AnyColumnDefinition
-    ? IsNullable<Fields[K]> extends true ? K : never
+    ? true extends IsNullable<Fields[K]> ? K : never
     : never
 }[keyof Fields]
 
@@ -415,7 +415,7 @@ export const resolvePrimaryKeyColumns = <Fields extends TableFieldMap>(
   return tablePrimaryKey
 }
 
-/** Validates that options reference known, legal columns for the table. */
+/** A primary key cannot silently change the nullability of its field codecs. */
 export const validateOptions = <Fields extends TableFieldMap>(
   tableName: string,
   fields: Fields,
@@ -425,29 +425,11 @@ export const validateOptions = <Fields extends TableFieldMap>(
     ? options
     : [options]) as readonly TableOptionSpec[]
   for (const option of tableOptions) {
-    if (typeof option !== "object" || option === null || !("kind" in option)) {
-      continue
-    }
-    switch (option.kind) {
-      case "index":
-      case "primaryKey":
-      case "unique":
-      case "foreignKey": {
-        if (option.kind === "index") {
-          const keys = Array.isArray(option.keys) ? option.keys : []
-          for (const key of keys) {
-            if (typeof key !== "object" || key === null || !("kind" in key)) {
-              continue
-            }
-          }
-        }
-        break
+    if (option?.kind !== "primaryKey" || !Array.isArray(option.columns)) continue
+    for (const name of option.columns) {
+      if (Object.hasOwn(fields, name) && fields[name]?.metadata.nullable) {
+        throw new Error(`Primary key column '${tableName}.${name}' cannot be nullable`)
       }
-      case "check": {
-        break
-      }
-      default:
-        break
     }
   }
 }
@@ -462,7 +444,11 @@ export type ValidateKnownColumns<
 export type ValidatePrimaryKeyColumns<
   Fields extends TableFieldMap,
   Columns extends readonly string[]
-> = AssertPrimaryKeyColumns<Fields, AssertKnownColumns<Fields, Columns>>
+> = AssertPrimaryKeyColumns<Fields,
+  // A selector built without a table can choose any field. When some are
+  // nullable, use a typed selector or pass the table first to prove the key.
+  string extends Columns[number] ? readonly [ColumnNameUnion<Fields>] : AssertKnownColumns<Fields, Columns>
+>
 
 /** Compile-time validation that index columns, included columns, and column keys exist on the table. */
 export type ValidateIndexOptionColumns<

@@ -34,6 +34,8 @@ export interface SourceDependency {
 export interface UnboundedMutation {
   readonly statement: "update" | "delete" | "truncate"
   readonly tables: readonly string[]
+  /** Present only when this statement explicitly opts in with Query.allowAllRows. */
+  readonly allowAllRows?: true
 }
 
 export interface QueryAnalysis {
@@ -156,7 +158,30 @@ const constantPredicate = (predicate: Expression.Any, ast: QueryScope["ast"]): b
     case "literal": return typeof node.value === "boolean" ? node.value : undefined
     // Untyped callers can pass no candidates. SQLite accepts this even for NULL.
     case "in":
-    case "notIn": return node.values.length === 1 ? node.kind === "notIn" : undefined
+    case "notIn": {
+      const [value, ...candidates] = node.values
+      if (!candidates.length) return node.kind === "notIn"
+      if (value && requiredOperand(value, ast) && candidates.some(item => sameOperand(value, item))) {
+        return node.kind === "in"
+      }
+      return undefined
+    }
+    case "between": {
+      const [value, low, high] = node.values
+      return value && low && high && requiredOperand(value, ast) && sameOperand(value, low) &&
+        sameOperand(value, high) ? true : undefined
+    }
+    case "exists":
+    case "inSubquery": {
+      // A SELECT of the outer column without a source or filter always
+      // produces one row. A correlated predicate can still eliminate it.
+      const sub = node.plan[Ast.TypeId]
+      if (sub.kind !== "select" || sub.from || sub.joins.length || sub.where.length || sub.having.length ||
+          sub.limit || sub.offset || sub.groupBy.length || sub.fromSources?.length) return undefined
+      if (node.kind === "exists") return true
+      const [value] = Object.values(sub.select) as Expression.Any[]
+      return value && requiredOperand(node.left, ast) && sameOperand(value, node.left) ? true : undefined
+    }
     case "isNull":
     case "isNotNull": {
       if (node.value[Expression.TypeId].nullability === "always") return node.kind === "isNull"
@@ -325,6 +350,7 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
           filters.every(filter => mayMatchEveryRow(filter, ast, target.tableName)))
         if (unfiltered.length) unboundedMutations.push({
           statement: ast.kind,
+          ...(ast.allowAllRows === true && { allowAllRows: true }),
           tables: unfiltered.map(({ baseTableName, source }) => tableName(baseTableName, (source as Table.AnyTable)[Table.TypeId]?.schemaName))
         })
       }

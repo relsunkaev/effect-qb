@@ -520,11 +520,12 @@ export const brand = <Column extends AnyColumnDefinition>(
 
 /** Marks a column as nullable. Nullable columns decode as `T | null`. */
 export const nullable = <Column extends AnyColumnDefinition>(
-  column: Column[typeof ColumnTypeId]["primaryKey"] extends true ? never :
+  column: true extends Column[typeof ColumnTypeId]["primaryKey"] ? never :
     Column["metadata"] extends { readonly identity: unknown } ? never :
     Column[typeof ColumnTypeId]["dbType"] extends { readonly domainNotNull: true } ? never : Column
 ): NullableColumn<Column> => {
   const dbType = column.metadata.dbType
+  if (column.metadata.primaryKey) throw new Error("A primary key column cannot be nullable")
   if (column.metadata.identity) throw new Error("An identity column cannot be nullable")
   if ("domainNotNull" in dbType && dbType.domainNotNull === true) {
     throw new Error("A column of a NOT NULL domain cannot be nullable")
@@ -537,14 +538,16 @@ export const nullable = <Column extends AnyColumnDefinition>(
 
 /** Marks a column as a primary key. Primary keys are always unique and non-null. */
 export const primaryKey = <Column extends AnyColumnDefinition>(
-  column: Column[typeof ColumnTypeId]["nullable"] extends true ? never : Column
-): PrimaryKeyColumn<Column> =>
-  mapColumn(column, {
+  column: true extends Column[typeof ColumnTypeId]["nullable"] ? never : Column
+): PrimaryKeyColumn<Column> => {
+  if (column.metadata.nullable) throw new Error("A primary key column cannot be nullable")
+  return mapColumn(column, {
     ...column.metadata,
     nullable: false,
     primaryKey: true,
     unique: true
   }) as PrimaryKeyColumn<Column>
+}
 
 type UniqueModifier = {
   <Column extends AnyColumnDefinition>(column: Column): UniqueColumn<Column>

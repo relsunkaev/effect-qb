@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import * as Effect from "effect/Effect"
-import { Query } from "effect-qb"
+import { Column, Query, Table } from "effect-qb"
 import * as My from "effect-qb/mysql"
 import * as Pg from "effect-qb/postgres"
 import * as Sq from "effect-qb/sqlite"
@@ -9,6 +9,21 @@ import * as Inspection from "effect-qb/inspection"
 import { invalidMysqlWrites, writeScenarios } from "../conformance/writes.js"
 
 const adapters = { postgres: Pg, mysql: My, sqlite: Sq }
+
+test("MERGE distinguishes omitted predicates from false and SQL NULL on either action", () => {
+  const target = Table.make("target", { id: Column.int() })
+  const source = Table.make("source", { id: Column.int() })
+  for (const predicate of [false, null, true]) {
+    const plan = Query.merge(target, source, Query.eq(target.id, source.id), {
+      whenMatched: { predicate, delete: true },
+      whenNotMatched: { predicate, values: { id: source.id } }
+    })
+    const sql = Pg.Renderer.make().render(plan).sql
+    expect(sql).toContain(`when matched and ${predicate} then delete`)
+    expect(sql).toContain(`when not matched and ${predicate} then insert`)
+  }
+})
+
 const unexpected = () => Effect.die(new Error("Unsupported mutation reached the driver"))
 type Guarded = {
   execute(plan: never): Effect.Effect<unknown, unknown>

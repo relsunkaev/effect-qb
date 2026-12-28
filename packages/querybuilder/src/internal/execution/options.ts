@@ -62,11 +62,12 @@ export const readOnly = <E extends Configurable>(executor: E): Guarded<E, true> 
   )(executor) as Guarded<E, true>
 
 /**
- * Reject TRUNCATE and unfiltered UPDATE / DELETE, including nested mutations.
+ * Reject each TRUNCATE or unfiltered UPDATE / DELETE, including nested
+ * mutations, unless that statement explicitly uses Query.allowAllRows.
  * Recognizes empty filters and simple tautologies over stable operands. A passing
  * predicate can still match every row, depending on the data or SQL functions.
  */
 export const requireMutationFilter = withPolicy(
-  (query) => query.unboundedMutations.length === 0,
+  (query) => query.unboundedMutations.every(mutation => mutation.allowAllRows === true),
   "requireMutationFilter"
 )

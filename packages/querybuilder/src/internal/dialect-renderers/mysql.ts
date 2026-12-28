@@ -877,7 +877,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
 
   switch (ast.kind) {
     case "select": {
-      const rendered = renderSelectionList(ast.select as Record<string, unknown>, state, dialect)
+      const rendered = renderSelectionList(ast, state, dialect)
       projections = rendered.projections
       const selectList = rendered.sql.length > 0 ? ` ${rendered.sql}` : ""
       const clauses = [
@@ -929,7 +929,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       }
       const hasReturning = Object.keys(insertAst.select as Record<string, unknown>).length > 0
       const returning = hasReturning
-        ? renderSelectionList(insertAst.select as Record<string, unknown>, state, dialect)
+        ? renderSelectionList(insertAst, state, dialect)
         : { sql: "", projections: [] }
       if (dialect.name === "mysql" && returning.sql.length > 0) {
         throw new Error("Unsupported mysql returning")
@@ -1000,7 +1000,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       }
       const hasReturning = Object.keys(updateAst.select as Record<string, unknown>).length > 0
       const returning = hasReturning
-        ? renderSelectionList(updateAst.select as Record<string, unknown>, state, dialect)
+        ? renderSelectionList(updateAst, state, dialect)
         : { sql: "", projections: [] }
       if (dialect.name === "mysql" && returning.sql.length > 0) {
         throw new Error("Unsupported mysql returning")
@@ -1056,7 +1056,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       }
       const hasReturning = Object.keys(deleteAst.select as Record<string, unknown>).length > 0
       const returning = hasReturning
-        ? renderSelectionList(deleteAst.select as Record<string, unknown>, state, dialect)
+        ? renderSelectionList(deleteAst, state, dialect)
         : { sql: "", projections: [] }
       if (dialect.name === "mysql" && returning.sql.length > 0) {
         throw new Error("Unsupported mysql returning")

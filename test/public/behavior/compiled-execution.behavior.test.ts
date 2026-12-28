@@ -21,6 +21,120 @@ test("fixed SQL bindings isolate a driver's parameter array from later invocatio
   expect(next.analysis).toBe(first.analysis)
 })
 
+test("byte parameters survive reuse of fixed, named and driver-bound queries", () => {
+  const files = Table.make("files", { body: Pg.Column.bytea() })
+  const input = { body: new Uint8Array([1, 2]) }
+  const compiled = Pg.Compiler.compile(Query.insert(files, input))
+  const [first] = compiled.bind().params
+  if (!(first instanceof Uint8Array)) throw new Error("Expected bytes")
+  first[0] = 99
+  const bound = compiled.bind()
+  const seen: number[] = []
+  const executor = Pg.Executor.make({ driver: Pg.Executor.driver(query => {
+    const [bytes] = query.params
+    if (!(bytes instanceof Uint8Array)) throw new Error("Expected bytes")
+    seen.push(bytes[0]!)
+    bytes[0] = 0
+    return Effect.succeed([])
+  }) })
+  Effect.runSync(executor.execute(bound))
+  Effect.runSync(executor.execute(bound))
+  expect(seen).toEqual([1, 1])
+  expect(bound.params).toEqual([new Uint8Array([1, 2])])
+
+  const named = Statement.make({ body: files.body }, ({ body }) => Query.select({ a: body, b: body }))
+  const [a, b] = Pg.Compiler.compile(named).bind(input).params
+  if (!(a instanceof Uint8Array)) throw new Error("Expected bytes")
+  a[0] = 99
+  expect(b).toEqual(new Uint8Array([1, 2]))
+  expect(input.body[0]).toBe(1)
+})
+
+test("codec scratch buffers and dates are copied before the next value is encoded", () => {
+  const bytes = Buffer.from([0, 0, 0]).subarray(1, 2)
+  const date = new Date(0)
+  const column = Column.int().pipe(Column.driverValueMapping({ toDriver: value => {
+    bytes[0] = Number(value)
+    date.setTime(Number(value))
+    return [bytes, date]
+  } }))
+  const table = Table.make("data", { a: column, b: column })
+  const compiled = Pg.Compiler.compile(Query.insert(table, { a: 1, b: 2 }))
+  bytes[0] = 3
+  date.setTime(3)
+  const [first] = compiled.bind().params
+  if (!Array.isArray(first)) throw new Error("Expected an array")
+  expect(Buffer.isBuffer(first[0])).toBeTrue()
+  first[0][0] = 4
+  first[1].setTime(4)
+  expect(compiled.bind().params).toEqual([[Buffer.from([1]), new Date(1)], [Buffer.from([2]), new Date(2)]])
+})
+
+test("UNNEST snapshots all columns before callers reuse their batch buffers", () => {
+  const logs = Table.make("logs", { id: Column.int(), label: Column.text() })
+  const id: [number, ...number[]] = [1, 2]
+  const label: [string, ...string[]] = ["one", "two"]
+  const batch = { id, label }
+  const source = Query.unnest(batch, "batch")
+  batch.label = ["new"]
+  const insert = Query.insert(logs).pipe(Query.from(source))
+  id[0] = 99
+  id.push(3)
+  label.pop()
+  expect(Pg.Compiler.compile(insert).bind().params).toEqual([[1, 2], ["one", "two"]])
+  expect(My.Compiler.compile(insert).bind().params).toEqual([1, "one", 2, "two"])
+  expect(Lite.Compiler.compile(insert).bind().params).toEqual([1, "one", 2, "two"])
+  const sparse: [number, ...number[]] = [1]
+  sparse.length = 2
+  expect(() => Query.unnest({ id: sparse }, "batch")).toThrow(/undefined/)
+})
+
+test("reusable bindings isolate array parameters consumed by a PostgreSQL driver", () => {
+  const insert = Query.insert(records).pipe(Query.from(Query.unnest({ id: [1, 2] }, "batch")))
+  const compiled = Pg.Compiler.compile(insert)
+  const bound = compiled.bind()
+  const seen: unknown[] = []
+  const executor = Pg.Executor.make({
+    driver: Pg.Executor.driver(query => {
+      seen.push(Array.prototype.shift.call(query.params[0]))
+      return Effect.succeed([])
+    })
+  })
+  const prepared = executor.prepare(insert)
+  Effect.runSync(executor.execute(bound))
+  Effect.runSync(executor.execute(bound))
+  Effect.runSync(prepared.execute)
+  Effect.runSync(prepared.execute)
+  expect(seen).toEqual([1, 1, 1, 1])
+  expect(bound.params).toEqual([[1, 2]])
+  expect(compiled.bind().params).toEqual([[1, 2]])
+
+  const statement = Statement.make({ id: records.id }, ({ id }) => insert.pipe(Query.returning({ id })))
+  const returning = Pg.Compiler.compile(statement)
+  Array.prototype.shift.call(returning.bind({ id: 3 }).params[0])
+  expect(returning.bind({ id: 4 }).params).toEqual([[1, 2], 4])
+})
+
+test("copied SQL arrays include nested dimensions and retain opaque codec values", () => {
+  const matrices = Table.make("matrices", {
+    data: Column.int().pipe(Pg.Column.array(), Pg.Column.array())
+  })
+  const compiled = Pg.Compiler.compile(Query.insert(matrices, { data: [[1, 2], [3, 4]] }))
+  const [matrix] = compiled.bind().params
+  if (!Array.isArray(matrix)) throw new Error("Expected a matrix argument")
+  Array.prototype.shift.call(matrix[0])
+  expect(compiled.bind().params).toEqual([[[1, 2], [3, 4]]])
+
+  const opaque = { encode: () => "custom" }
+  const values = [opaque]
+  const key = Column.text().pipe(Column.driverValueMapping({ toDriver: () => values }))
+  const statement = Statement.make({ key }, ({ key }) => Query.select({ a: key, b: key }))
+  const { params } = Pg.Compiler.compile(statement).bind({ key: "x" })
+  expect(Array.prototype.pop.call(params[0])).toBe(opaque)
+  expect(params[1]).toEqual([opaque])
+  expect(values).toEqual([opaque])
+})
+
 test("bound and prepared operations use the frozen analysis that produced their SQL", () => {
   const source = lookup()
   const compiled = Pg.Compiler.compile(source)
@@ -158,16 +272,30 @@ test("default, generated and supplied insert values stay valid", () => {
   expect(Pg.Compiler.compile(fromArrays).sql).toContain("unnest")
 })
 
+test("RETURNING requires fields after conditional spreads, including nested projections", () => {
+  const optional = (enabled: boolean) => Query.includeIf(enabled, { id: records.id })
+  for (const fields of [{}, { ...optional(false) }, { id: records.id, nested: optional(false) }]) {
+    expect(() => Query.returning(fields as never)).toThrow(/at least one selected expression/)
+  }
+  const write = Query.insert(records, { id: 1 })
+  const clause = Query.returning({ 0: records.id, ...optional(true) })
+  expect(Pg.Compiler.compile(write.pipe(clause)).sql).toContain('returning "records"."id" as "0", "records"."id" as "id"')
+  const numeric = Query.returning({ 0: records.id })
+  expect(Lite.Compiler.compile(write.pipe(numeric)).sql).toContain('as "0"')
+})
+
 test("caller edits cannot change a previously validated selection or its returning clause", () => {
   const fields = { info: { id: Query.literal(1) } }
   const read = Query.select(fields)
-  const write = Query.insert(records, { id: 1 }).pipe(Query.returning(fields))
+  const clause = Query.returning(fields)
+  const write = Query.insert(records, { id: 1 }).pipe(clause)
   const renderer = Pg.Renderer.make()
   const before = renderer.render(read)
   const returning = renderer.render(write)
   Object.assign(fields.info, { id: records.id })
   expect(renderer.render(read)).toEqual(before)
   expect(renderer.render(write)).toEqual(returning)
+  expect(renderer.render(Query.insert(records, { id: 1 }).pipe(clause))).toEqual(returning)
   expect(Pg.Compiler.compile(read).sql).toEqual(before.sql)
   expect(Query.analyze(read).dependencies).toEqual([])
 })

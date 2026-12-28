@@ -283,6 +283,14 @@ const direct = {
     params: [5],
     rows: selected
   },
+  distinctLock: {
+    plan: filtered.pipe(Query.distinct(), Query.lock("update")),
+    supported: { postgres: false, mysql: true, sqlite: false },
+    requirements: ["rowLocking", "extendedRowLocking"],
+    sql: `select distinct "qb_checks"."id" as "id" from "qb_checks" where ("qb_checks"."id" > ?) for update`,
+    params: [5],
+    rows: selected
+  },
   nestedLock: {
     plan: ids.pipe(Query.where(Query.exists(locked)), Query.orderBy(checks.id)),
     supported: servers,

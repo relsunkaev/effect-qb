@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
-import { compile, isBoundQuery, isCompiledStatement, toCompileError } from "../compiler.js"
+import { compile, copyParameters, isBoundQuery, isCompiledStatement, toCompileError } from "../compiler.js"
 import type { Driver, DriverResult } from "../executor.js"
 import { hasWriteCapability, type QueryAnalysis } from "../query/analysis.js"
 import type { RenderedQuery, Renderer } from "../renderer.js"
@@ -87,7 +87,7 @@ const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, 
           notify({ stage: "compiled", cached: true })
           // A driver may consume its arguments. A caller-supplied binding can be run again.
           bound = isBoundQuery(request)
-            ? Object.freeze({ ...request, params: [...request.params] })
+            ? Object.freeze({ ...request, params: copyParameters(request.params) })
             : request.bind(input)
         } else {
           const cached = cache.get(request)

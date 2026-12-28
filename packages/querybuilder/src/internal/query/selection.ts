@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema"
 import * as ExpressionAst from "../expression-ast.js"
 import { dedupeGroupedExpressions } from "../grouping-key.js"
-import type { ReturningInputPlan, ReturningResult, ReturningSelection } from "./dsl-selection-types.js"
+import type { GroupByResult, ReturningInputPlan, ReturningResult, ReturningSelection, SelectInputPlan } from "./dsl-selection-types.js"
 import { makeExpression, makeRuntimePlan, getAst, updatePlan, selectionMetadata } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
@@ -18,22 +18,35 @@ type DslQueryRuntimeContext = {
   readonly toDialectNumericExpression: (value: any) => Expression.Any
 }
 
-export const groupBy = (...values: readonly Expression.Any[]) =>
-  (plan: Query.Plan.Any) => updatePlan(plan, {
+export const groupBy = <Values extends readonly Query.GroupByInput[]>(...values: Values) =>
+  <P extends Query.Plan.Any>(plan: SelectInputPlan<P>) => updatePlan(plan, {
     ast: {
       groupBy: dedupeGroupedExpressions([...getAst(plan).groupBy, ...values])
     },
     additionalRequired: values.flatMap((value) => Object.keys(value[Expression.TypeId].dependencies))
-  })
+  }) as GroupByResult<P, Values>
 
-export const returning = <const Selection extends Query.SelectionShape>(selection: ReturningSelection<Selection>) =>
-  <P extends Query.Plan.Any>(plan: ReturningInputPlan<P>) => {
-    const snapshot = selectionMetadata(selection)
+// Conditional spreads can leave the entire RETURNING clause or a nested
+// projection empty. Never silently execute a write without the requested rows.
+const assertReturningFields = (selection: Query.SelectionShape): void => {
+  if (Expression.TypeId in selection) throw new Error("returning requires a projection object")
+  const fields = Object.values(selection)
+  if (!fields.length) throw new Error("returning requires at least one selected expression")
+  for (const field of fields) {
+    if (!(Expression.TypeId in field)) assertReturningFields(field)
+  }
+}
+
+export const returning = <const Selection extends Query.SelectionShape>(selection: ReturningSelection<Selection>) => {
+  const snapshot = selectionMetadata(selection)
+  assertReturningFields(snapshot.selection)
+  return <P extends Query.Plan.Any>(plan: ReturningInputPlan<P>) => {
     return updatePlan(plan, {
       ast: { select: snapshot.selection },
       additionalRequired: snapshot.required
     }) as ReturningResult<P, Selection>
   }
+}
 
 const assertStandalone = (value: Expression.Any) => {
   const { kind, dependencies } = value[Expression.TypeId]
@@ -88,16 +101,23 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
   }
 
   const unnest = (columns: Record<string, readonly any[]>, alias: string) => {
-    const columnValues = Object.values(columns)
-    const first = columnValues[0]
+    const entries = Object.entries(columns)
+    const first = entries[0]?.[1]
     if (first === undefined) throw new Error("unnest requires at least one column array")
-    if (columnValues.some((values) => !Array.isArray(values) || values.length === 0)) {
+    if (entries.some(([, values]) => !Array.isArray(values) || values.length === 0)) {
       throw new Error("unnest column arrays must contain at least one value")
     }
-    if (columnValues.some((values) => values.length !== first.length)) {
+    if (entries.some(([, values]) => values.length !== first.length)) {
       throw new Error("unnest column arrays must have the same length")
     }
-    const normalizedColumns = ctx.normalizeUnnestColumns(columns)
+    // Inserts use raw values for the destination codecs. Keep the same rows
+    // as SELECT even when the caller reuses the original buffers.
+    const snapshot = Object.fromEntries(entries.map(([name, values]) => {
+      const copy = values.slice()
+      if (copy.includes(undefined)) throw new Error("unnest column arrays cannot contain undefined")
+      return [name, copy]
+    }))
+    const normalizedColumns = ctx.normalizeUnnestColumns(snapshot)
     for (const column of Object.values(normalizedColumns)) column.forEach(assertStandalone)
     const columnNames = Object.keys(normalizedColumns)
     const selection = Object.fromEntries(
@@ -110,7 +130,7 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
       name: alias,
       baseName: alias,
       dialect: ctx.profile.dialect,
-      values: columns,
+      values: snapshot,
       arrays: normalizedColumns,
       columns: columnsSelection
     }

@@ -908,7 +908,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
         if (ast.distinct) terms.push(...ast.orderBy.map((entry) => entry.value))
         state = { ...state, groupedSql: new Map(terms.map((term) => [groupingKeyOfExpression(term), undefined])) }
       }
-      const rendered = renderSelectionList(ast.select as Record<string, unknown>, state, dialect)
+      const rendered = renderSelectionList(ast, state, dialect)
       projections = rendered.projections
       const selectList = rendered.sql.length > 0 ? ` ${rendered.sql}` : ""
       const clauses = [
@@ -965,7 +965,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
         }
       }
       assertSupportedMutationReturning(dialect, insertAst.select as Record<string, unknown>)
-      const returning = renderSelectionList(insertAst.select as Record<string, unknown>, state, dialect)
+      const returning = renderSelectionList(insertAst, state, dialect)
       projections = returning.projections
       if (returning.sql.length > 0) {
         sql += ` returning ${returning.sql}`
@@ -1022,7 +1022,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
         sql += ` limit ${renderExpression(updateAst.limit, state, dialect)}`
       }
       assertSupportedMutationReturning(dialect, updateAst.select as Record<string, unknown>)
-      const returning = renderSelectionList(updateAst.select as Record<string, unknown>, state, dialect)
+      const returning = renderSelectionList(updateAst, state, dialect)
       projections = returning.projections
       if (returning.sql.length > 0) {
         sql += ` returning ${returning.sql}`
@@ -1072,7 +1072,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
         sql += ` limit ${renderExpression(deleteAst.limit, state, dialect)}`
       }
       assertSupportedMutationReturning(dialect, deleteAst.select as Record<string, unknown>)
-      const returning = renderSelectionList(deleteAst.select as Record<string, unknown>, state, dialect)
+      const returning = renderSelectionList(deleteAst, state, dialect)
       projections = returning.projections
       if (returning.sql.length > 0) {
         sql += ` returning ${returning.sql}`

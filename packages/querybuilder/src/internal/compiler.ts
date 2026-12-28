@@ -7,7 +7,7 @@ import type * as Query from "./query/plan.js"
 import * as Requirements from "./query/requirements.js"
 import type { RenderedQuery, Renderer } from "./renderer.js"
 import * as Projection from "./row-decoder.js"
-import { compileDriverEncoder } from "./runtime/driver-value-mapping.js"
+import { compileDriverEncoder, copyParameter } from "./runtime/driver-value-mapping.js"
 
 export class QueryRenderError extends Error {
   readonly _tag = "QueryRenderError"
@@ -124,6 +124,8 @@ const compileSlots = (rendered: RenderedQuery<unknown, string>, parameters?: Par
   return [...slots.values()]
 }
 
+export const copyParameters = (params: readonly unknown[]): unknown[] => params.map(copyParameter)
+
 const bindParameters = (
   template: readonly unknown[],
   slots: readonly Slot[],
@@ -136,13 +138,13 @@ const bindParameters = (
   for (const name of Object.keys(input)) {
     if (!parameters.has(name)) throw new ParameterEncodingError(name, "unexpected")
   }
-  const params = [...template]
+  const params = copyParameters(template)
   for (const { name, encode, sql, json } of slots) {
     if (!Object.hasOwn(input, name)) throw new ParameterEncodingError(name, "missing")
     try {
       const encoded = encode((input as Record<string, unknown>)[name], json.length > 0)
-      for (const index of sql) params[index] = encoded.sql
-      for (const index of json) params[index] = encoded.json
+      for (const index of sql) params[index] = copyParameter(encoded.sql)
+      for (const index of json) params[index] = copyParameter(encoded.json)
     } catch (cause) {
       throw new ParameterEncodingError(name, "invalid", cause)
     }
@@ -173,7 +175,7 @@ export const compile = <D extends string, S extends Source>(
     plan,
     analysis,
     projection,
-    params: parameters ? bindParameters(rendered.params, slots, parameters, args[0]) : [...rendered.params]
+    params: parameters ? bindParameters(rendered.params, slots, parameters, args[0]) : copyParameters(rendered.params)
   })
   return Object.freeze({
     [CompiledId]: true as const,

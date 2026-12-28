@@ -67,4 +67,8 @@ const reader = executor.pipe(
 const result = reader.prepare(bySku).execute({ sku: "a" })
 const writer = executor.pipe(Executor.requireMutationFilter)
 
+const purge = Query.delete(products)
+const blocked = writer.execute(purge)
+const approved = writer.execute(purge.pipe(Query.allowAllRows))
+
 export {}

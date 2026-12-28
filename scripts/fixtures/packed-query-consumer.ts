@@ -3,7 +3,7 @@ import * as Pg from "effect-qb/postgres"
 import * as My from "effect-qb/mysql"
 import {
   analysis, description, duplicateKey, metadata, sequence, magnitudes, allIds, arrays, byTitle, docs, fromDocs, fromView, grouped, insertDoc, joined, maybeFirst, nestedPages, onlyFirst, pageSize,
-  read, readIds, readWhere, returnId, rows, score, token, updateDoc, withExtra
+  clearDocs, mergeDocs, read, readIds, readWhere, returnId, rows, score, token, updateDoc, withExtra
 } from "./dist/query.js"
 
 const title: typeof description.resultSchema.Type = "page"
@@ -24,6 +24,17 @@ Pg.Renderer.make().render(continued)
 Pg.Renderer.make().render(readWhere)
 Pg.Renderer.make().render(insertDoc)
 My.Renderer.make().render(updateDoc)
+Pg.Executor.make().pipe(Pg.Executor.requireMutationFilter).execute(clearDocs)
+const removed: Query.ResultRow<typeof clearDocs> = { id: 1 }
+// @ts-expect-error the approved delete still returns numeric IDs
+const wrongRemoved: Query.ResultRow<typeof clearDocs> = { id: "1" }
+// @ts-expect-error approving a full-table operation cannot make it read-only
+Pg.Executor.make().pipe(Pg.Executor.readOnly).execute(clearDocs)
+// @ts-expect-error MySQL still cannot return rows from a delete
+My.Executor.make().execute(clearDocs)
+Pg.Executor.make().execute(mergeDocs)
+// @ts-expect-error exporting a MERGE must preserve its dialect requirement
+My.Executor.make().execute(mergeDocs)
 token.column()
 // @ts-expect-error a left join can produce a missing body
 const invalid: string = ({} as Query.ResultRow<typeof joined>).body

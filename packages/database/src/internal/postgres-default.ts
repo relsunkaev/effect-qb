@@ -1,56 +1,57 @@
 import { parse, toSql, type Expr } from "pgsql-ast-parser"
-import { inferPostgresTypeKind } from "./postgres-type-utils.js"
+import { extractCollations } from "./postgres-catalog-refs.js"
+import { canonicalizePostgresTypeName } from "./postgres-type-utils.js"
+
+// A bare cast can match a column with a type modifier (e.g. varchar(10)).
+// Keep the schema and quoted spelling to distinguish "Text" from text.
+const assignmentType = (name: string) => canonicalizePostgresTypeName(name).replace(/\([^()]+\)$/, "")
 
 // pg_get_expr deparses values with explicit casts. Removing casts *inside* an
 // expression can change operator resolution, e.g. integer vs numeric division.
 const assignmentLiteral = (expression: Expr, kind: string): Expr => {
-  if (expression.type !== "cast" || "arrayOf" in expression.to ||
-    expression.to.schema || expression.to.config) return expression
-  const target = inferPostgresTypeKind(expression.to.name)
+  if (expression.type !== "cast" || "arrayOf" in expression.to || expression.to.config) return expression
+  const target = assignmentType(toSql.dataType(expression.to))
   const literal = expression.operand
   if (target === kind && ["string", "integer", "numeric", "boolean"].includes(literal.type)) return literal
   if (literal.type === "string" && kind === "varchar" && target === "text") return literal
   return expression
 }
 
-// pgsql-ast-parser has no COLLATE expression node. Parse a trailing collation
-// and its operand independently. Both must parse, so words inside literals
-// cannot act as a clause. Preserve schema qualification and quoted case.
+// Only compare a single trailing collation on a simple operand. Removing it
+// from a compound expression would lose which subexpression it applies to.
 const collated = (sql: string, kind: string): string | undefined => {
-  for (const clause of sql.matchAll(/\s+collate\s+/gi)) {
-    const tail = sql.slice(clause.index + clause[0].length).trim()
-    const name = tail.replace(/[)\s]+$/, "")
-    try {
-      const collation = parse(name, "expr")
-      if (collation.type !== "ref") continue
-      const operand = parse(sql.slice(0, clause.index) + tail.slice(name.length), "expr")
-      if (operand.type === "binary" || operand.type === "unary") continue
-      return `${toSql.expr(assignmentLiteral(operand, kind))} COLLATE ${toSql.expr(collation)}`
-    } catch {
-      // A literal or quoted identifier may itself contain the word COLLATE.
-    }
+  const { input, trailing } = extractCollations(sql)
+  if (!trailing) return undefined
+  try {
+    const operand = parse(input, "expr")
+    if (operand.type === "binary" || operand.type === "unary") return undefined
+    return `${toSql.expr(assignmentLiteral(operand, kind))} COLLATE ${trailing}`
+  } catch {
+    return undefined
   }
-  return undefined
 }
 
 // Compare deparsed defaults and checks without ever using this representation for executable DDL.
 const comparable = (sql: string | undefined, baseType: string, check: boolean): string | undefined => {
   if (sql === undefined) return undefined
+  // The parser converts numbers to JS values, losing precision and trailing
+  // zeroes. PostgreSQL can observe decimal scale via scale() or a text cast.
+  const tokens = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, " ")
+  if (/\d(?:\.?\d){15}/.test(tokens)) return sql.trim()
+  const scales = tokens.match(/\.\d+/g)?.map(fraction => fraction.length - 1)
+  const key = (value: string) => scales ? JSON.stringify([value, scales]) : value
+  const kind = assignmentType(baseType)
   try {
-    // pgsql-ast-parser converts numeric tokens to JS numbers. Avoid precision loss.
-    const tokens = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, "")
-    if (/\d(?:\.?\d){15}/.test(tokens)) return sql.trim()
     const expression = parse(sql, "expr")
-    const kind = inferPostgresTypeKind(baseType)
-    if (!check) return toSql.expr(assignmentLiteral(expression, kind))
+    if (!check) return key(toSql.expr(assignmentLiteral(expression, kind)))
     if (expression.type === "binary" && ["=", "!=", "<", ">", "<=", ">="].includes(expression.op) &&
       expression.left.type === "ref" && expression.left.name === "value") {
-      return toSql.expr({ ...expression, right: assignmentLiteral(expression.right, kind) })
+      return key(toSql.expr({ ...expression, right: assignmentLiteral(expression.right, kind) }))
     }
-    return toSql.expr(expression)
+    return key(toSql.expr(expression))
   } catch {
     // Preserve PostgreSQL syntax beyond the parser's coverage.
-    return collated(sql, inferPostgresTypeKind(baseType)) ?? sql.trim()
+    return key(collated(sql, kind) ?? sql.trim())
   }
 }
 

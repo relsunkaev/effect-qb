@@ -15,6 +15,7 @@ import type {
   InsertSourceState,
   QueryPlan,
   Plan,
+  StatementOfPlan,
   SelectionShape,
   QueryState
 } from "./plan-types.js"
@@ -88,6 +89,20 @@ export const makePlan = <
 
 /** Typed construction inputs; public DSL signatures supply phantom result types. */
 export const makeRuntimePlan: (...args: Parameters<typeof makePlan>) => any = makePlan
+
+/**
+ * Acknowledge an intentional full-table UPDATE, DELETE or TRUNCATE for
+ * Executor.requireMutationFilter. Nested writes need their own acknowledgment.
+ */
+export const allowAllRows = <P extends Plan.Any>(
+  plan: P & (StatementOfPlan<P> extends "update" | "delete" | "truncate" ? unknown : never)
+): P => {
+  const ast = plan?.[QueryAst.TypeId]
+  if (!ast || (ast.kind !== "update" && ast.kind !== "delete" && ast.kind !== "truncate")) {
+    throw new TypeError("allowAllRows requires an UPDATE, DELETE or TRUNCATE statement")
+  }
+  return makeRuntimePlan(plan[RowSet.TypeId], { ...ast, allowAllRows: true }, getQueryState(plan))
+}
 
 /** Updates selection/grouping, merging source requirements and retaining query metadata. */
 export const updatePlan = (

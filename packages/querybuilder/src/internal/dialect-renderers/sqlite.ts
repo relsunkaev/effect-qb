@@ -856,7 +856,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
 
   switch (ast.kind) {
     case "select": {
-      const rendered = renderSelectionList(ast.select as Record<string, unknown>, state, dialect)
+      const rendered = renderSelectionList(ast, state, dialect)
       projections = rendered.projections
       const clauses = [
         ast.distinctOn && ast.distinctOn.length > 0
@@ -900,7 +900,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
           sql += ` on duplicate key update ${updateValues}`
         }
       }
-      const returning = renderSelectionList(insertAst.select as Record<string, unknown>, state, dialect)
+      const returning = renderSelectionList(insertAst, state, dialect)
       projections = returning.projections
       if (returning.sql.length > 0) {
         sql += ` returning ${returning.sql}`
@@ -960,7 +960,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (dialect.name === "mysql" && updateAst.limit) {
         sql += ` limit ${renderSqliteMutationLimit(updateAst.limit, state, dialect)}`
       }
-      const returning = renderSelectionList(updateAst.select as Record<string, unknown>, state, dialect)
+      const returning = renderSelectionList(updateAst, state, dialect)
       projections = returning.projections
       if (returning.sql.length > 0) {
         sql += ` returning ${returning.sql}`
@@ -1016,7 +1016,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (dialect.name === "mysql" && deleteAst.limit) {
         sql += ` limit ${renderSqliteMutationLimit(deleteAst.limit, state, dialect)}`
       }
-      const returning = renderSelectionList(deleteAst.select as Record<string, unknown>, state, dialect)
+      const returning = renderSelectionList(deleteAst, state, dialect)
       projections = returning.projections
       if (returning.sql.length > 0) {
         sql += ` returning ${returning.sql}`

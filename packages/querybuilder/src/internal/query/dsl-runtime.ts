@@ -236,13 +236,20 @@ export const toMutationValueExpression = <Value>(
     if (ast.kind !== "literal") return expression
     candidate = ast.value
   }
-  const normalizedValue = normalizeMutationValue(candidate)
+  // Normalize once, but surface failures at the same rendering boundary as
+  // UNNEST inputs and driver mappings. Effect executors capture that boundary.
+  let literal: ExpressionAst.LiteralNode
+  try {
+    literal = { kind: "literal", value: normalizeMutationValue(candidate) }
+  } catch (cause) {
+    literal = { kind: "literal", value: undefined, encodingFailure: { cause } }
+  }
   // A non-nullable JSON codec can accept null as the document itself.
   // For a nullable target, null always means SQL NULL, as in Statement.bind.
-  const sqlNull = normalizedValue === null &&
+  const sqlNull = literal.value === null &&
     (columnState.nullability !== "never" || !isJsonDbType(columnState.dbType))
   return CoreQuery.makeExpression({
-    runtime: normalizedValue,
+    runtime: literal.value,
     dbType: columnState.dbType,
     runtimeSchema: columnState.runtimeSchema,
     driverValueMapping: columnState.driverValueMapping,
@@ -250,10 +257,7 @@ export const toMutationValueExpression = <Value>(
     dialect: columnState.dialect,
     kind: "scalar",
     dependencies: {}
-  }, {
-    kind: "literal",
-    value: normalizedValue
-  })
+  }, literal)
 }
 
 export const renderComparisonOperator = (operator: QuantifiedComparisonOperator): "=" | "<>" | "<" | "<=" | ">" | ">=" =>

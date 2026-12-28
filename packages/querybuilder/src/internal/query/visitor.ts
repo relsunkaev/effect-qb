@@ -84,7 +84,7 @@ const isExpression = (value: unknown): value is Expression.Any =>
   typeof value === "object" && value !== null && Expression.TypeId in value
 
 /** Traverse expressions by their grammar. Literal payloads, codecs and driver metadata are opaque. */
-const children = (
+export const expressionChildren = (
   node: ExpressionAst.Any,
   expression: (value: Expression.Any | undefined) => void,
   subquery: (query: ExpressionAst.Subquery) => void
@@ -133,7 +133,7 @@ export const expressionWalker = (
     const node = expressionNode(value)
     if (!node) return
     visit(value, node)
-    children(node, walk, subquery)
+    expressionChildren(node, walk, subquery)
   }
   return walk
 }
@@ -159,8 +159,7 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
     if (plan === root) rootScope = scope
     const definitions: { cte: Cte, owner: QueryScope }[] = []
     const entries: Cte[] = []
-    eachSource(ast, ({ tableName, source }) => {
-      aliases.add(tableName)
+    eachSource(ast, ({ source }) => {
       const entry = structuredSource(source)
       if (entry?.kind !== "cte") return
       if (isRecursiveReference(entry) && !recursive.has(entry[Ast.RecursiveId])) {
@@ -219,6 +218,10 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
         case "tableFunction":
           source.args.forEach(expression)
       }
+      // A lateral body can correlate to preceding sources. Its own alias
+      // first becomes visible in ON. Later joins cannot satisfy that ON.
+      if (aliases.has(clause.tableName)) throw new Error(`Duplicate source '${clause.tableName}' in the same SQL scope`)
+      aliases.add(clause.tableName)
       if ("on" in clause) expression(clause.on)
     })
 
@@ -275,8 +278,11 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
       expression(ast.merge.on)
       expression(ast.merge.whenMatched?.predicate)
       if (ast.merge.whenMatched?.kind === "update") assignments(ast.merge.whenMatched.values)
+      // The unmatched branch inserts a new row. There is no target row to read.
+      if (ast.target) aliases.delete(ast.target.tableName)
       expression(ast.merge.whenNotMatched?.predicate)
       assignments(ast.merge.whenNotMatched?.values)
+      if (ast.target) aliases.add(ast.target.tableName)
     }
     for (const clause of ast.where) expression(clause.predicate)
     ast.groupBy.forEach(expression)

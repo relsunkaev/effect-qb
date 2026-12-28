@@ -114,6 +114,60 @@ describe("SQL feature requirements", () => {
     })).toThrow(/generated column 'derived'/)
   })
 
+  test("an empty update cannot produce a blank SET or silently become DO NOTHING", () => {
+    const row = { id: 1, title: "a" }
+    const incoming = Table.alias(items, "incoming")
+    const empty = {} as never
+    expect(() => Q.update(items, empty)).toThrow(/at least one assignment/)
+    expect(() => Q.upsert(items, row, "id", empty)).toThrow(/at least one assignment/)
+    expect(() => Q.insert(items, row).pipe(Q.onConflict("id", { update: empty }))).toThrow(/at least one assignment/)
+    expect(() => Q.merge(items, incoming, Q.eq(items.id, incoming.id), {
+      whenMatched: { update: empty }
+    })).toThrow(/at least one assignment/)
+    expect(() => My.Query.update([items, incoming], { items: empty } as never)).toThrow(/at least one assignment/)
+    expect(() => My.Query.update([items, incoming], { items: { title: "b" }, typo: { title: "b" } } as never))
+      .toThrow(/unknown update target 'typo'/)
+    expect(Pg.Renderer.make().render(Q.insert(items, row).pipe(Q.onConflict("id"))).sql).toContain("do nothing")
+  })
+
+  test("untyped MERGE actions must be unambiguous and have distinct sources", () => {
+    const incoming = Table.alias(items, "incoming")
+    const on = Q.eq(items.id, incoming.id)
+    expect(() => Q.merge(items, items as never, on, { whenMatched: { delete: true } })).toThrow(/different names/)
+    expect(() => Q.merge(items, incoming, on, {} as never)).toThrow(/at least one action/)
+    for (const value of [true, "false", false, null]) {
+      expect(() => Q.merge(items, incoming, on, {
+        whenMatched: { update: { title: "b" }, delete: value } as never
+      })).toThrow(/one UPDATE or DELETE/)
+    }
+    for (const update of [null, false, "invalid", []] as never[]) {
+      expect(() => Q.merge(items, incoming, on, { whenMatched: { update } })).toThrow(/update values/)
+      expect(() => Q.upsert(items, { id: 1, title: "a" }, "id", update)).toThrow(/update values/)
+      expect(() => Q.insert(items, { id: 1, title: "a" }).pipe(Q.onConflict("id", { update })))
+        .toThrow(/update values/)
+    }
+    expect(Pg.Renderer.make().render(Q.merge(items, incoming, on, { whenMatched: { delete: true } })).sql)
+      .toContain("when matched then delete")
+    expect(() => Q.merge(items, incoming, on, { whenNotMatched: { values: {} as never } }))
+      .toThrow(/at least one insert value/)
+  })
+
+  test("MERGE only sees the source in a WHEN NOT MATCHED action", () => {
+    const incoming = Table.alias(items, "incoming")
+    const on = Q.eq(items.id, incoming.id)
+    const values = { id: incoming.id, title: incoming.title }
+    const pg = Pg.Renderer.make()
+    for (const whenNotMatched of [
+      { values, predicate: Q.isNull(items.title) },
+      { values: { ...values, title: items.title } }
+    ]) {
+      const invalid = Q.merge(items, incoming, on, { whenNotMatched })
+      expect(() => pg.render(invalid as never)).toThrow("Unbound source 'items'")
+    }
+    const valid = Q.merge(items, incoming, on, { whenNotMatched: { values, predicate: Q.gt(incoming.id, 0) } })
+    expect(pg.render(valid).sql).toContain("when not matched and")
+  })
+
   test("insert validation distinguishes overridable and generated identity columns", () => {
     const log = Table.make("log", {
       id: Column.int().pipe(Pg.Column.identityAlways, Column.primaryKey),

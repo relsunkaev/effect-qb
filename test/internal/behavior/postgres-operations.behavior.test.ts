@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { SchemaExpression } from "effect-qb/postgres"
+import { Column, Table } from "effect-qb"
+import { Column as PgColumn, enum as enumType, Metadata, SchemaExpression } from "effect-qb/postgres"
 import type { ColumnModel, SchemaModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 
 import { comparePostgresSchemas, planPostgresSchemaDiff as diff } from "../../../packages/database/src/internal/postgres-schema-diff.js"
@@ -7,6 +8,7 @@ import { scheduleChanges } from "../../../packages/database/src/internal/postgre
 import { renderPlan } from "../../../packages/database/src/internal/postgres-operation-sql.js"
 import { selectedPostgresSchemaChanges, skippedPostgresSchemaChanges, withoutManagedMigrationTable } from "../../../packages/database/src/postgres/push.js"
 import { renderMigrationFile } from "../../../packages/database/src/postgres/migrate.js"
+import { decode, fromModel } from "../../../packages/database/src/postgres/catalog.js"
 
 const col = (name: string, fields: Partial<ColumnModel> = {}): ColumnModel => ({
   name, ddlType: "integer", dbTypeKind: "int4", nullable: false, hasDefault: false, generated: false, ...fields
@@ -122,6 +124,74 @@ test("column changes carry exact before and after values, risk and inverse SQL",
   const noDefault = model(table('a."b', [], [col('c"d')]))
   expect(diff(noDefault, db).safeChanges[0]!.sql).toBe(alter + " drop default")
   expect(diff(db, noDefault).safeChanges[0]!.rollbackSql).toBe(alter + " drop default")
+})
+
+test("a quoted enum is never mistaken for a varchar widening or a similarly named type", () => {
+  const mixed = enumType("VaRcHaR", ["ok"])
+  const source = Metadata.fromDiscoveredValues([mixed, Table.make("t", { id: mixed.column() })])
+  const database = Metadata.fromDiscoveredValues([mixed, Table.make("t", { id: Column.varchar(10) })])
+  const change = diff(source, database)
+  expect(change.safeChanges).toEqual([])
+  expect(change.manualChanges.map(c => c.kind)).toEqual(["manual"])
+  const type = (ddlType: string) => model(table("t", [], [col("id", { ddlType, dbTypeKind: "state" })]))
+  for (const [source, db] of [
+    ['"State"', "state"], ['"State"[]', 'state[]'], ['"a  b"', '"a b"'],
+    ['"status""A"', '"status""a"'], ['"integer"', "integer"], ['"Audit"."State"[]', 'audit.state[]'],
+    ['_app."State"[]', '_app.state[]'], ['"VaRcHaR"(20)', 'varchar(10)']
+  ] as const) expect(diff(type(source), type(db)).manualChanges).toHaveLength(1)
+  for (const [source, db] of [
+    ['"state"', "state"], ['"Audit"."State"[]', '"Audit"."State"[]'], ["int[]", "integer[]"]
+  ] as const) expect(diff(type(source), type(db)).changes).toEqual([])
+})
+
+test("public enum arrays retain their identity through qualified catalog names", () => {
+  const state = enumType("State", ["ok"])
+  const source = Metadata.fromDiscoveredValues([Table.make("t", {
+    values: state.column().pipe(PgColumn.array(), Column.nullable)
+  })])
+  const stored = (schema: string, nullable: boolean, name = "values") => ({
+    ...model(table("t", [], [col(name, {
+      ddlType: `${schema}."State"[]`, dbTypeKind: "State[]", typeKind: "b", typeSchema: schema, nullable
+    })])),
+    enums: source.enums
+  })
+  expect(diff(source, stored("public", true)).changes).toEqual([])
+  expect(diff(source, stored("public", false)).safeChanges.map(c => c.kind)).toEqual(["dropNotNull"])
+  expect(diff(source, stored("other", true)).manualChanges.map(c => c.kind)).toEqual(["manual"])
+  expect(diff(source, stored("public", true, "old")).changes.map(c => c.kind)).toEqual(["renameColumn"])
+  expect(diff(source, stored("other", true, "old")).changes.some(c => c.kind === "renameColumn")).toBe(false)
+})
+
+test("equivalent numeric modifiers permit ordinary in-place changes while different scales need review", () => {
+  const fields = (ddlType: string, nullable = false) =>
+    model(table("t", [], [col("amount", { ddlType, dbTypeKind: "numeric", nullable })]))
+  for (const [source, db] of [
+    ["numeric(10)", "numeric(10,0)"], ["decimal(12, 2)", "numeric(12,2)"], ["numeric(12, -2)[]", "numeric(12,-2)[]"]
+  ] as const) {
+    const plan = diff(fields(source, true), fields(db))
+    expect(plan.safeChanges.map(c => c.kind)).toEqual(["dropNotNull"])
+    expect(plan.safeChanges[0]?.rollbackSql).toContain("set not null")
+  }
+  expect(diff(fields("numeric(10,1)"), fields("numeric(10)")).manualChanges).toHaveLength(1)
+})
+
+test("nullable identity and primary key columns are rejected before planning or restoring an invalid snapshot", () => {
+  const identity = col("id", { generated: true, identity: { generation: "always" } })
+  const byDefault = col("id", { hasDefault: true, identity: { generation: "byDefault" } })
+  for (const [id, options] of [
+    [identity, []], [byDefault, []], [col("id"), [{ kind: "primaryKey", columns: ["ref", "id"] }]]
+  ] as const) {
+    const fields = (nullable: boolean) => model(table("t", [...options], [{ ...id, nullable }, col("ref")]))
+    const before = fields(false)
+    const invalid = fields(true)
+    const snapshot = fromModel(before)
+    const altered = { ...snapshot, tables: snapshot.tables.map(t => ({ ...t,
+      columns: t.columns.map(c => c.name === "id" ? { ...c, nullable: true } : c)
+    })) }
+    expect(() => diff(invalid, before)).toThrow(/id.*nullable/)
+    expect(() => diff(invalid, model())).toThrow(/id.*nullable/)
+    expect(() => decode(JSON.stringify(altered))).toThrow(/id.*nullable/)
+  }
 })
 
 test("a blocked prerequisite is never silently omitted even when selecting destructive changes", () => {
@@ -258,6 +328,51 @@ test("removing an enum from declarations cannot drop a type still used by a defa
   expect(diff(released, database).executableChanges.map(c => c.kind)).toEqual(["dropDefault", "dropEnum"])
 })
 
+test("collated casts retain dependencies when changing a default or dropping its type", () => {
+  const state = { kind: "enum", name: "state", values: ["draft"] } as const
+  const withDefault = (sql?: string) => model(table("t", [], [
+    col("s", { dbTypeKind: "text", ddlType: "text", hasDefault: sql !== undefined, defaultSql: sql })
+  ]))
+  for (const sql of [
+    `'sent'::public.state::text COLLATE "C"`,
+    `cast /* cast */ ('sent' as public.state)::text COLLATE"C"`,
+    `'sent'::public.state::text COLLATE /* outer /* inner */ comment */ pg_catalog /*schema*/ . "C"`,
+    `'sent'::public.state::text COLLATE -- comment\n"C"`,
+    `'sent'::public.state::text COLLATE"C" || 'it''s COLLATE "C"' COLLATE"C"`,
+    `$tag$sent$tag$::public.state::text COLLATE"C"`,
+    `cast(($$sent$$) as "public"."state")::text COLLATE "C"`,
+    `length('sent'::public.state::text COLLATE "pg_catalog"."C")::text`
+  ]) {
+    const current = { ...withDefault(), enums: [state] }
+    const final = { ...withDefault(sql), enums: [{ ...state, values: ["draft", "sent"] }] }
+    const adding = diff(final, current)
+    expect(adding.safeChanges.map(c => c.kind)).toEqual(["alterEnumAddValue"])
+    expect(adding.manualChanges.map(c => c.kind)).toEqual(["setDefault"])
+    expect(diff(withDefault(sql), final).manualChanges.map(c => c.kind)).toEqual(["dropEnum"])
+    expect(diff(withDefault(), final).executableChanges.map(c => c.kind)).toEqual(["dropDefault", "dropEnum"])
+  }
+  for (const sql of [
+    `'public.state COLLATE "C"'::text COLLATE "C"`,
+    `'it''s ::public.state COLLATE"C"'::text COLLATE/* ::public.state */"C"`,
+    `$tag$::public.state COLLATE"C"$tag$::text COLLATE "C"`,
+    `E'it\\'s ::public.state'::text COLLATE "C"`
+  ]) {
+    const text = withDefault(sql)
+    expect(diff(text, { ...text, enums: [state] }).executableChanges.map(c => c.kind)).toEqual(["dropEnum"])
+  }
+})
+
+test("decimal scale inside an expression can change a default or a generated value", () => {
+  const fields = (literal: string) => model(table("t", [], [
+    col("amount", { hasDefault: true, defaultSql: `scale(${literal})` }),
+    col("size", { generated: true, generatedSql: `length((${literal})::text)` })
+  ]))
+  const changes = diff(fields("1.00"), fields("1.0"))
+  expect(changes.safeChanges.map(c => c.kind)).toEqual(["setDefault"])
+  expect(changes.manualChanges.map(c => c.member)).toEqual(["size"])
+  expect(diff(fields("1.00"), fields("(1.00)")).changes).toEqual([])
+})
+
 test("migration table filtering distinguishes periods inside quoted identifiers", () => {
   const other = { ...table("c"), schemaName: "a.b" }
   const own = { ...table("b.c"), schemaName: "a" }
@@ -273,6 +388,22 @@ test("default comparisons allow equivalent literal casts without normalizing ins
     const database = text(ddlType, ddlType === "text" ? "('a  b')::text" : "('a  b')::varchar")
     expect(diff(source, database).changes).toEqual([])
     expect(diff(text(ddlType, "'a b'"), database).safeChanges.map(c => c.kind)).toEqual(["setDefault"])
+  }
+})
+
+test("default casts match the column's exact quoted and qualified type", () => {
+  const fields = (ddlType: string, defaultSql: string) => model(table("t", [], [
+    col("label", { ddlType, dbTypeKind: ddlType, defaultSql, hasDefault: true })
+  ]))
+  for (const type of ['"State"', '"Biz"."State"', 'biz."Custom""State"', 'biz.state', '"integer"']) {
+    expect(diff(fields(type, "'draft'"), fields(type, "'draft'::" + type)).changes).toEqual([])
+  }
+  for (const [type, cast] of [
+    ["text", '"Text"'], ["integer", '"integer"'], ['biz."State"', 'other."State"'],
+    ['"Biz"."State"', 'biz."State"'], ['"State"', 'state']
+  ] as const) {
+    const plan = diff(fields(type, "'1'"), fields(type, "'1'::" + cast))
+    expect(plan.safeChanges.map(c => c.kind)).toEqual(["setDefault"])
   }
 })
 
@@ -392,6 +523,8 @@ test("PostgreSQL deparsed collated defaults and generated values compare structu
   const stored = fields(`('foo'::text COLLATE "C")`, `email COLLATE "C"`)
   const desired = fields(`(cast('foo' as text) collate "C")`, `("email" collate "C")`)
   expect(diff(desired, stored).changes).toEqual([])
+  const commented = fields(`cast('foo' as text)COLLATE/* comment */"C"`, '"email"COLLATE"C"')
+  expect(diff(commented, stored).changes).toEqual([])
   const changed = fields(`(cast('foo' as text) collate "c")`, `("email" collate "custom"."C")`)
   expect(diff(changed, stored).changes.map(c => c.kind).sort()).toEqual(["manual", "setDefault"])
   const literal = fields(`(cast('foo collate "C"' as text) collate "C")`, `("email" collate "C")`)

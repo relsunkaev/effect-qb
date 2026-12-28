@@ -130,7 +130,7 @@ export {
   type WindowOrderTerm
 } from "../internal/analytics.js"
 
-export { union_query_capabilities } from "../internal/query/plan.js"
+export { allowAllRows, union_query_capabilities } from "../internal/query/plan.js"
 export { resultSchema } from "../internal/row-decoder.js"
 export {
   analyze,

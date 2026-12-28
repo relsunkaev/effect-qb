@@ -273,9 +273,9 @@ type MembershipPatch = Table.UpdateOf<typeof memberships>
 ```
 
 `PrimaryKey.make`, `Unique.make`, and `ForeignKey.make` support composite keys.
-In mixed, standalone, or long pipes, pass the table first to infer each selector,
-as in `table => PrimaryKey.make(table, row => row.id)`. The table-first form
-also works for `Index.make` and `Check.make`.
+Primary keys require non-nullable columns. To infer selectors in mixed or
+long pipes, use `table => PrimaryKey.make(table, row => row.id)`.
+The table-first form also works for `Index.make` and `Check.make`.
 
 These examples use the portable root API. Postgres also offers
 `Pg.Column.foreignKey(...)` for inline reference options and `Pg.Column.index(...)`
@@ -1254,13 +1254,13 @@ const bound = compiled.bind({ id: 30 })
 const third = reader.execute(bound)
 ```
 
-You can also compile a fixed query and call `bind()` without arguments.
-Use `compileEffect` and `bindEffect` to handle failures in Effect. The executor
-already handles these failures in its error channel. Execution still requires
-a driver or a SQL client.
+For fixed queries, call `bind()` without arguments. Use `compileEffect` and
+`bindEffect` to handle failures in Effect. Executors report them in the error
+channel and require a driver or SQL client.
 
-See [Query compilation](docs/query-compilation.md) for inspection, result
-schemas, deployment requirements, tracing, and policies.
+Use [`Executor.requireMutationFilter`](docs/query-compilation.md) to guard updates,
+deletes and truncations. Use `query.pipe(Query.allowAllRows)` on each statement
+that intentionally writes every row, including nested writes.
 
 ### Executing Queries
 
@@ -2887,11 +2887,11 @@ batches per revision, each with five runs. Times are medians within each batch
 and across batches. [First comparison](https://github.com/relsunkaev/effect-qb/compare/a2e3981c...e65a1439)
 · [Second comparison](https://github.com/relsunkaev/effect-qb/compare/e65a1439...199676a1)
 
-`bun run test:budgets` checks the original workloads and an additional
-query that combines a CTE, conditional filtering, JSON, a named statement
-and bound execution. It limits type instantiations and declaration size,
-then compares rendering and row decoding with a direct Effect codec.
-The packed tests check runtime bundle sizes and excluded imports.
+`bun run test:budgets` checks 15 compiler workloads. Alongside the original
+five, it measures query composition, nesting, MySQL error narrowing, wide
+schemas, deep JSON paths, bulk inserts, complex mutations, nested CTEs,
+public imports and consumer declaration generation. It also checks package
+declaration sizes, runtime bundles, rendering and row decoding.
 
 To reproduce from a checkout with dependencies installed, run:
 

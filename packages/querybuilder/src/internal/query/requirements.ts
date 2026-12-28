@@ -14,6 +14,7 @@ const allEngines = { postgres: true, mysql: true, sqlite: true } as const
 export const sqlFeatures = {
   returning: exceptMysql,
   rowLocking: servers,
+  extendedRowLocking: mysqlOnly,
   fullJoin: exceptMysql,
   rightJoin: allEngines,
   setIntersection: allEngines,
@@ -86,6 +87,7 @@ export type UnsupportedFeatures<Dialect extends string> =
 const labels: Record<SqlFeature, string> = {
   returning: "returning",
   rowLocking: "row locking",
+  extendedRowLocking: "row locking on this SELECT or set operand",
   fullJoin: "full join",
   rightJoin: "right join",
   setIntersection: "set operator",

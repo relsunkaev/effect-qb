@@ -176,9 +176,22 @@ parameter values or row contents. A tracing span covers each execution.
 
 `readOnly` rejects known writes, transaction control, row locks and opaque SQL.
 `requireMutationFilter` guards UPDATE, DELETE and TRUNCATE, including nested
-statements. It detects missing filters and some tautologies. A predicate can
-still match every row. Custom routines and SQL fragments can conceal behavior.
-Use database permissions for enforcement.
+statements. It detects missing filters and some tautologies. For an intentional
+full-table write, mark that statement with `Query.allowAllRows`.
+
+```ts
+const purge = Query.delete(products)
+const blocked = writer.execute(purge)
+const approved = writer.execute(purge.pipe(Query.allowAllRows))
+```
+
+The original plan stays guarded. The marker changes no SQL, so any existing
+filter still applies. Each nested write needs its own approval. Read-only
+and custom policies still run, and `Query.analyze` keeps the approved write in
+`unboundedMutations` with `allowAllRows: true`.
+
+A predicate can still match every row. Custom routines and SQL fragments can
+conceal behavior. Use database permissions for enforcement.
 
 ## Check a deployment
 

@@ -84,15 +84,40 @@ describe("table behavior", () => {
     })
   })
 
-  test("nullable columns in composite primary keys trust type-level constraints", () => {
-    const memberships = Table.primaryKey((table) => [table.orgId, table.slug])(
-      unsafeNever(StdRoot.Table.make("memberships", {
-        orgId: StdRoot.Column.uuid(),
-        slug: StdRoot.Column.text().pipe(StdRoot.Column.nullable)
-      }))
-    )
+  test("primary keys reject nullable columns even when callers erase types", () => {
+    const { Column, PrimaryKey } = StdRoot
+    const optional = Column.text().pipe(Column.nullable)
+    const key = Column.text().pipe(Column.primaryKey)
+    expect(() => Column.primaryKey(unsafeNever(optional))).toThrow("A primary key column cannot be nullable")
+    expect(() => Column.nullable(unsafeNever(key))).toThrow("A primary key column cannot be nullable")
 
-    expect(unsafeAny(memberships)[StdRoot.Table.TypeId].primaryKey).toEqual(["orgId", "slug"])
+    const memberships = Table.make("memberships", { orgId: Column.uuid(), slug: optional })
+    const error = "Primary key column 'memberships.slug' cannot be nullable"
+    expect(() => Table.primaryKey(memberships, unsafeNever(memberships.slug))).toThrow(error)
+    expect(() => PrimaryKey.make((table) => [table.orgId, table.slug])(unsafeNever(memberships))).toThrow(error)
+    expect(memberships[Table.TypeId].primaryKey).toEqual([])
+    expect(Table.primaryKey(memberships, memberships.orgId)[Table.TypeId].primaryKey).toEqual(["orgId"])
+  })
+
+  test("table options reject captured columns from another table with the same field names", () => {
+    const fields = { id: StdRoot.Column.int(), tenant: StdRoot.Column.text() }
+    const entries = Table.make("entries", fields)
+    const others = Table.make("others", fields)
+    const key = Table.primaryKey(() => entries.id)
+    expect(entries.pipe(key)[Table.TypeId].primaryKey).toEqual(["id"])
+    expect(() => others.pipe(unsafeAny(key))).toThrow("does not belong to table 'others'")
+    for (const option of [
+      Table.primaryKey(() => [entries.tenant, others.id] as const),
+      Table.index(() => others.id),
+      Table.unique(() => others.id),
+      Table.foreignKey(() => others.id, () => entries.id)
+    ]) {
+      expect(() => entries.pipe(unsafeAny(option))).toThrow("does not belong to table 'entries'")
+    }
+    const archived = Postgres.Schema.make("archive").table("entries", fields)
+    expect(() => archived.pipe(key)).toThrow("does not belong to table 'entries'")
+    const reusable = Table.primaryKey(t => t.id)
+    expect(others.pipe(reusable)[Table.TypeId].primaryKey).toEqual(["id"])
   })
 
   test("aliasing an alias preserves the physical base table and normalized options", () => {

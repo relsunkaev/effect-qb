@@ -15,6 +15,62 @@ const people = Table.make("people", {
 const ids = Q.select({ id: people.id }).pipe(Q.from(people))
 
 describe("query analysis", () => {
+  test("each source alias occurs once per scope, including UPDATE FROM", () => {
+    const update = Q.update(people, { name: "x" })
+    for (const query of [ids.pipe(Q.crossJoin(people) as never), update.pipe(Q.from(people) as never)]) {
+      expect(() => Pg.Renderer.make().render(query as never)).toThrow("Duplicate source 'people'")
+    }
+    expect(Pg.Renderer.make().render(ids.pipe(Q.where(Q.exists(ids)))).sql).toContain("exists")
+  })
+
+  test("grouped ORDER BY and HAVING validate columns at the final SQL scope", () => {
+    const count = Q.count(people.id)
+    const totals = Q.select({ count }).pipe(Q.from(people))
+    const renderer = Pg.Renderer.make()
+    for (const invalid of [
+      totals.pipe(Q.orderBy(people.name)),
+      totals.pipe(Q.having(Q.eq(people.name, "a"))),
+      totals.pipe(Q.having(Q.gt(count, people.id))),
+      Q.select({ above: Q.gt(count, people.id) }).pipe(Q.from(people)),
+      ids.pipe(Q.orderBy(count)),
+      ids.pipe(Q.having(Q.gt(count, 1)))
+    ]) expect(() => renderer.render(invalid as never)).toThrow(/GROUP BY/)
+    expect(renderer.render(totals.pipe(Q.having(Q.eq(people.name, "a")), Q.groupBy(people.name))).params)
+      .toEqual(["a"])
+    expect(renderer.render(ids.pipe(Q.orderBy(count), Q.groupBy(people.id))).sql).toContain("order by count")
+  })
+
+  test("grouping follows the SQL scope that owns each correlated column", () => {
+    const outer = Table.alias(people, "person")
+    const pg = Pg.Renderer.make()
+    const count = Q.count(people.id)
+    const totals = Q.select({ count }).pipe(Q.from(people))
+    const nested = totals.pipe(Q.having(Q.gt(outer.id, 0)))
+    expect(pg.render(Q.select({ id: outer.id }).pipe(Q.from(outer), Q.where(Q.exists(nested)))).sql)
+      .toContain('having ("person"."id" >')
+    expect(() => pg.render(totals.pipe(Pg.Query.distinctOn(people.id)) as never)).toThrow(/GROUP BY/)
+    expect(() => pg.render(ids.pipe(Pg.Query.distinctOn(count)) as never)).toThrow(/GROUP BY/)
+    const filtered = Q.select({ id: outer.id }).pipe(Q.from(outer), Q.where(Q.eq(people.id, outer.id)))
+    expect(() => pg.render(totals.pipe(Q.having(Q.exists(filtered))) as never)).toThrow(/GROUP BY/)
+    expect(pg.render(totals.pipe(Q.groupBy(people.id), Q.having(Q.exists(filtered)))).sql).toContain("having exists")
+    const current = Q.exists(Q.select({ id: people.id }))
+    expect(() => pg.render(totals.pipe(Q.having(current)) as never)).toThrow(/GROUP BY/)
+    expect(pg.render(totals.pipe(Q.having(current), Q.groupBy(people.id))).sql).toContain("having exists")
+    expect(pg.render(totals.pipe(Q.having(Q.exists(ids)))).sql).toContain("having exists")
+    const order = Q.orderBy(Pg.Function.call("coalesce", count, people.id))
+    expect(() => pg.render(totals.pipe(order) as never)).toThrow(/GROUP BY/)
+    expect(pg.render(totals.pipe(order, Q.groupBy(people.id))).sql).toContain("order by")
+  })
+
+  test("DISTINCT ON compares independent windows by function and specification", () => {
+    const rank = () => Q.rowNumber({ orderBy: [{ value: people.id }] })
+    const plan = ids.pipe(Pg.Query.distinctOn(rank()))
+    const pg = Pg.Renderer.make()
+    expect(pg.render(plan.pipe(Q.orderBy(rank()))).sql).toContain("distinct on (row_number()")
+    const other = Q.rowNumber({ orderBy: [{ value: people.name }] })
+    expect(() => pg.render(plan.pipe(Q.orderBy(other)))).toThrow(/leftmost/)
+  })
+
   test("ordering requires a complete key of a single table, including when aliased", () => {
     const links = Table.make("links", { ownerId: Column.int(), itemId: Column.int() }).pipe(
       Table.primaryKey((t) => [t.ownerId, t.itemId])
@@ -87,6 +143,26 @@ describe("query analysis", () => {
     expect(Analysis.dependencies(child).at(-1)?.sourceScope).toBeUndefined()
     expect(Analysis.tables(plan).map(({ alias }) => alias)).toEqual(["outer_person", "inner_person"])
     expect(Q.analyze(plan).reads).toEqual(["people"])
+  })
+
+  test("JOIN predicates see the current and preceding sources, including through subqueries", () => {
+    const earlier = Table.alias(people, "earlier")
+    const later = Table.alias(people, "later")
+    const match = Q.eq(people.id, earlier.id)
+    const forward = Q.eq(people.id, later.id)
+    const exists = Q.exists(Q.select({ id: later.id }))
+    for (const on of [forward, exists]) {
+      const invalid = ids.pipe(Q.leftJoin(earlier, on), Q.innerJoin(later, match))
+      expect(Analysis.dependencies(invalid)).toContainEqual(expect.objectContaining({
+        source: "later", column: "id", sourceScope: undefined
+      }))
+      for (const renderer of [Pg.Renderer.make(), Mysql.Renderer.make(), Sqlite.Renderer.make()]) {
+        expect(() => renderer.render(invalid as never)).toThrow("Unbound source 'later'")
+      }
+    }
+    const valid = ids.pipe(Q.leftJoin(earlier, match), Q.innerJoin(later, Q.eq(earlier.id, later.id)))
+    expect(Analysis.dependencies(valid).every(d => d.sourceScope === 0)).toBe(true)
+    expect(Pg.Renderer.make().render(valid).sql).toContain('inner join "people" as "later"')
   })
 
   test("records each CTE definition once per owner, including recursive and sibling scopes", () => {

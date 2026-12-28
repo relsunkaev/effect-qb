@@ -243,15 +243,16 @@ Q.select({
   }
 })
 
+const duplicateAliases = {
+  id: Q.as(users.id, "duplicate_alias"),
+  email: Q.as(users.email, "duplicate_alias")
+}
 Q.insert(users, {
   id: "user-id",
   email: "alice@example.com"
 }).pipe(
   // @ts-expect-error returning projection aliases must be unique
-  Q.returning({
-    id: Q.as(users.id, "duplicate_alias"),
-    email: Q.as(users.email, "duplicate_alias")
-  })
+  Q.returning(duplicateAliases)
 )
 
 const postgresDistinctOnPlan = StdRoot.Query.select({

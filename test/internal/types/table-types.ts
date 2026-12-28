@@ -63,6 +63,7 @@ const badSchemaTablePrimaryKeyNullableBase = analytics.table("bad_schema_table_p
 const badSchemaTablePrimaryKeyNullable = badSchemaTablePrimaryKeyNullableBase.pipe(
   Std.Table.primaryKey<
     typeof badSchemaTablePrimaryKeyNullableBase,
+    // @ts-expect-error a schema-scoped primary key cannot include a nullable column
     typeof badSchemaTablePrimaryKeyNullableBase.slug
   >((table) => table.slug)
 )
@@ -541,6 +542,7 @@ const badRichPrimaryKeyNullableBase = Std.Table.make("bad_rich_primary_key_nulla
 const badRichPrimaryKeyNullable = badRichPrimaryKeyNullableBase.pipe(
   Std.Table.primaryKey<
     typeof badRichPrimaryKeyNullableBase,
+    // @ts-expect-error a primary key cannot include a nullable column
     typeof badRichPrimaryKeyNullableBase.slug
   >((table) => table.slug)
 )
@@ -604,6 +606,7 @@ const badCompositePrimaryKeyBase = Std.Table.make("bad_pk", {
 const badCompositePrimaryKey = badCompositePrimaryKeyBase.pipe(
   Std.Table.primaryKey<
     typeof badCompositePrimaryKeyBase,
+    // @ts-expect-error each part of a composite primary key must be non-nullable
     readonly [typeof badCompositePrimaryKeyBase.id, typeof badCompositePrimaryKeyBase.slug]
   >((table) => [table.id, table.slug] as const)
 )
