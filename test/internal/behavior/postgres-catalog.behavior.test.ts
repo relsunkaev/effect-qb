@@ -257,3 +257,33 @@ export const extra = Query.literal("preserved")
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("pull merges terminal exports and remains stable with partial and aliased imports", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-exports-"))
+  try {
+    const file = join(directory, "schema.ts")
+    const source = { include: [relative(process.cwd(), file)] }
+    await Bun.write(file, `
+import { Column as C } from "effect-qb"
+import { Table, Query as Q } from "effect-qb"
+const logs = Table.make("logs", { id: C.int() })
+const marker = Q.literal("kept")
+export { logs, marker as value, } // application API
+`)
+    const original = await discoverSourceSchema(process.cwd(), source)
+    const database = {
+      ...original.model,
+      tables: [...original.model.tables, toTableModel(Table.make("items", { id: Column.int() }))]
+    }
+    const plan = await planPostgresPull(process.cwd(), source, original, database)
+    const updated = plan.updates[0]!.after
+    expect(updated).toContain("export { logs, marker as value, items, } // application API")
+    await Bun.write(file, updated)
+    const generated = await discoverSourceSchema(process.cwd(), source)
+    expect(generated.model.tables.map((t) => t.name)).toEqual(["logs", "items"])
+    const again = await planPostgresPull(process.cwd(), source, generated, database)
+    expect(again.updates).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

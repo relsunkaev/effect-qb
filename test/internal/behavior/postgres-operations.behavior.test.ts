@@ -292,3 +292,18 @@ test("self references with a redundant unique index avoid cycles in both directi
   expect(diff(source, model()).safeChanges.map(c => c.kind)).toEqual(["createSchema", "createTable", "createIndex", "addConstraint"])
   expect(diff(model(), source).executableChanges.map(c => c.kind)).toEqual(["dropConstraint", "dropIndex", "dropTable"])
 })
+
+test("PostgreSQL deparsed collated defaults and generated values compare structurally", () => {
+  const fields = (defaultSql: string, generatedSql: string) => model(table("users", [], [
+    col("email", { ddlType: "text", dbTypeKind: "text" }),
+    col("nickname", { ddlType: "text", dbTypeKind: "text", hasDefault: true, defaultSql }),
+    col("email_c", { ddlType: "text", dbTypeKind: "text", generated: true, generatedSql })
+  ]))
+  const stored = fields(`('foo'::text COLLATE "C")`, `email COLLATE "C"`)
+  const desired = fields(`(cast('foo' as text) collate "C")`, `("email" collate "C")`)
+  expect(diff(desired, stored).changes).toEqual([])
+  const changed = fields(`(cast('foo' as text) collate "c")`, `("email" collate "custom"."C")`)
+  expect(diff(changed, stored).changes.map(c => c.kind).sort()).toEqual(["manual", "setDefault"])
+  const literal = fields(`(cast('foo collate "C"' as text) collate "C")`, `("email" collate "C")`)
+  expect(diff(literal, stored).safeChanges[0]?.sql).toContain(`'foo collate "C"'`)
+})

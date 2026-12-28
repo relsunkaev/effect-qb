@@ -13,6 +13,26 @@ const assignmentLiteral = (expression: Expr, kind: string): Expr => {
   return expression
 }
 
+// pgsql-ast-parser has no COLLATE expression node. Parse a trailing collation
+// and its operand independently. Both must parse, so words inside literals
+// cannot act as a clause. Preserve schema qualification and quoted case.
+const collated = (sql: string, kind: string): string | undefined => {
+  for (const clause of sql.matchAll(/\s+collate\s+/gi)) {
+    const tail = sql.slice(clause.index + clause[0].length).trim()
+    const name = tail.replace(/[)\s]+$/, "")
+    try {
+      const collation = parse(name, "expr")
+      if (collation.type !== "ref") continue
+      const operand = parse(sql.slice(0, clause.index) + tail.slice(name.length), "expr")
+      if (operand.type === "binary" || operand.type === "unary") continue
+      return `${toSql.expr(assignmentLiteral(operand, kind))} COLLATE ${toSql.expr(collation)}`
+    } catch {
+      // A literal or quoted identifier may itself contain the word COLLATE.
+    }
+  }
+  return undefined
+}
+
 // Compare deparsed defaults and checks without ever using this representation for executable DDL.
 const comparable = (sql: string | undefined, baseType: string, check: boolean): string | undefined => {
   if (sql === undefined) return undefined
@@ -30,7 +50,7 @@ const comparable = (sql: string | undefined, baseType: string, check: boolean): 
     return toSql.expr(expression)
   } catch {
     // Preserve PostgreSQL syntax beyond the parser's coverage.
-    return sql.trim()
+    return collated(sql, inferPostgresTypeKind(baseType)) ?? sql.trim()
   }
 }
 

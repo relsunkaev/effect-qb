@@ -2264,6 +2264,7 @@ const ensureImports = (contents: string): string => {
   const file = ts.createSourceFile("schema.ts", contents, ts.ScriptTarget.Latest)
   const missing = new Map(namespaces)
   const required = new Set(standardImports)
+  const canonical: Array<{ statement: ts.ImportDeclaration; names: readonly string[] }> = []
   let cleaned = contents
   for (const item of [...file.statements].reverse()) {
     if (!ts.isImportDeclaration(item) || !ts.isStringLiteral(item.moduleSpecifier) || item.importClause?.isTypeOnly) continue
@@ -2274,15 +2275,22 @@ const ensureImports = (contents: string): string => {
     } else if (item.moduleSpecifier.text === "effect-qb") {
       const generated = bindings.elements.filter((entry) =>
         !entry.propertyName && !entry.isTypeOnly && standardImports.includes(entry.name.text))
-      if (!item.importClause?.name && generated.length === bindings.elements.length && generated.length < standardImports.length) {
-        cleaned = cleaned.slice(0, item.getStart(file)) + cleaned.slice(item.end)
-      } else {
-        for (const entry of generated) required.delete(entry.name.text)
+      for (const entry of generated) required.delete(entry.name.text)
+      if (!item.importClause?.name && generated.length && generated.length === bindings.elements.length) {
+        canonical.push({ statement: item, names: generated.map((entry) => entry.name.text) })
       }
     }
   }
   const lines = Array.from(missing, ([alias, module]) => `import * as ${alias} from "${module}"`)
-  if (required.size) lines.push(`import { ${[...required].join(", ")} } from "effect-qb"`)
+  // Consolidate only when adding missing imports. Moving an already complete set
+  // of partial imports on every pull would change ordering and leave blank lines.
+  if (required.size) {
+    for (const { statement, names } of canonical) {
+      cleaned = cleaned.slice(0, statement.getStart(file)) + cleaned.slice(statement.end)
+      for (const name of names) required.add(name)
+    }
+    lines.push(`import { ${standardImports.filter((name) => required.has(name)).join(", ")} } from "effect-qb"`)
+  }
   return lines.length === 0 ? cleaned : `${lines.join("\n")}\n${cleaned.trimStart()}`
 }
 
@@ -2498,6 +2506,18 @@ const renderDeclaredModule = (
   declarations: readonly string[],
   exportNames: readonly string[]
 ): string => {
+  const file = ts.createSourceFile("schema.ts", original, ts.ScriptTarget.Latest)
+  const last = file.statements.at(-1)
+  if (last && ts.isExportDeclaration(last) && !last.isTypeOnly && !last.moduleSpecifier &&
+      last.exportClause && ts.isNamedExports(last.exportClause) && exportNames.length) {
+    // Merge into a terminal local export list while preserving aliases, comments
+    // and any trailing comma. Never replace intervening application statements.
+    const previous = last.exportClause.elements.at(-1)
+    const end = previous?.end ?? last.exportClause.getStart(file) + 1
+    const start = last.getStart(file)
+    const exports = original.slice(start, end) + (previous ? ", " : " ") + exportNames.join(", ") + original.slice(end)
+    return [original.slice(0, start).trimEnd(), ...declarations, exports].filter(Boolean).join("\n\n")
+  }
   const block = [...declarations, exportNames.length ? `export { ${exportNames.join(", ")} }` : ""]
   return [original.trimEnd(), ...block].filter(Boolean).join("\n\n") + "\n"
 }
