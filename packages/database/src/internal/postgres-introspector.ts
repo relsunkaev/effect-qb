@@ -15,6 +15,7 @@ import { readExtensions } from "./postgres-extensions.js"
 import { introspectSequences } from "./postgres-sequences.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "./postgres-type-utils.js"
 import { readViews } from "./postgres-view.js"
+import { textFunctions } from "./postgres-default.js"
 
 type TableRow = {
   readonly schema_name: string
@@ -492,6 +493,20 @@ export const introspectPostgresSchema = (
       `, [oidArray(request.tableOids)])
       })({ tableOids })
 
+      // A visible overload such as lower(varchar) makes lower(label::text)
+      // observably different from lower(label). Keep that fact in snapshots.
+      const overloads = columns.some(c => c.db_type_kind === "varchar" && c.type_schema === "pg_catalog")
+        ? yield* sql.unsafe<{ readonly name: string }>(`
+            select distinct p.proname::text as name
+            from pg_catalog.pg_proc p
+            where p.proname = any($1::text[])
+              and p.pronamespace <> 'pg_catalog'::regnamespace
+              and p.pronargs - p.pronargdefaults <= case when p.provariadic = 0 then 1 else 2 end
+              and pg_catalog.pg_function_is_visible(p.oid)
+            order by name
+          `, [textFunctions])
+        : []
+
       const constraints = yield* SqlSchema.findAll({
         Request: TableOidsRequest,
         Result: ConstraintRowSchema,
@@ -793,6 +808,7 @@ export const introspectPostgresSchema = (
       return {
         dialect: "postgres",
         ...objects,
+        ...(overloads.length ? { textFunctionOverloads: overloads.map(row => row.name) } : {}),
         enums,
         tables: tableModels.map(withExtensions)
       } satisfies CatalogModel

@@ -427,6 +427,44 @@ test("deleting generated columns precedes deleting columns they may read", () =>
   expect(diff(desired, db).changes.map(c => c.member)).toEqual(["z", "a"])
 })
 
+test("generated text functions compare varchar references without PostgreSQL's implicit casts", () => {
+  const input = col('a"b', { ddlType: "character varying(40)", dbTypeKind: "varchar" })
+  const schema = (generatedSql: string, name = "folded", owner = "items") => model(table(owner, [], [
+    input, col(name, { ddlType: "text", dbTypeKind: "text", generated: true, generatedSql })
+  ]))
+  const stored = schema('upper(lower(("a""b")::text))')
+  const source = 'upper(lower("a""b"))'
+  expect(diff(schema(source), stored).changes).toEqual([])
+  expect(diff(schema(source + ' COLLATE "C"'), schema('upper(lower("a""b"::text)) COLLATE "C"')).changes).toEqual([])
+  expect(diff(schema(source, "new_name"), stored).changes.map(c => c.kind)).toEqual(["renameColumn"])
+  expect(diff(schema(source, "folded", "renamed"), stored).changes.map(c => c.kind)).toEqual(["renameTable"])
+  const changed = diff(schema('upper("a""b")'), stored).manualChanges
+  expect(changed).toMatchObject([{ kind: "manual", before: { generatedSql: 'upper(lower(("a""b")::text))' } }])
+})
+
+test("generated casts that can change resolution, values or precision still require review", () => {
+  const label = col("label", { ddlType: "varchar(40)", dbTypeKind: "varchar" })
+  const schema = (generatedSql: string, input = label) => model(table("items", [], [
+    input, col("folded", { ddlType: "text", dbTypeKind: "text", generated: true, generatedSql })
+  ]))
+  for (const expression of [
+    "lower(label::varchar(3)::text)", "lower(label::custom.text)", "lower(other::text)",
+    "lower(label::text) COLLATE \"C\"", "upper(label::text)"
+  ]) {
+    expect(diff(schema(expression), schema("lower(label)")).manualChanges).toHaveLength(1)
+  }
+  for (const fn of ["app.lower", "pg_typeof", "custom_fn", '"Lower"']) {
+    expect(diff(schema(`${fn}(label::text)`), schema(`${fn}(label)`)).manualChanges).toHaveLength(1)
+  }
+  for (const input of [
+    col("label"), { ...label, typeKind: "d" }, { ...label, typeSchema: "custom" },
+    { ...label, ddlType: "varchar[]", dbTypeKind: "varchar[]" }
+  ]) {
+    expect(diff(schema("lower(label::text)", input), schema("lower(label)", input)).manualChanges).toHaveLength(1)
+  }
+  expect(diff(schema("lower(label) || scale(1.0)"), schema("lower(label::text) || scale(1.00)")).manualChanges).toHaveLength(1)
+})
+
 test("generated columns block changes to their inputs until explicitly dropped", () => {
   const label = col("Label", { ddlType: "varchar(10)", dbTypeKind: "varchar" })
   const extra = { ...label, name: "extra" }

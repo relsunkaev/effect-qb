@@ -142,6 +142,12 @@ It omits table data, current sequence counters and the configured migration
 ledger. Treat snapshots as trusted project inputs. Omit `--out` for stdout.
 Existing files are never overwritten.
 
+PostgreSQL can report `lower(label)` as `lower(label::text)` for a
+`varchar` column. The planner treats these forms as equivalent for built-in
+text functions. If your search path exposes a custom overload such as
+`lower(varchar)`, take a fresh database snapshot. It records the overload
+so the offline comparison keeps the cast significant.
+
 `diff` plans the transition from the first snapshot to the second.
 `migrate generate --from` compares the saved baseline with **current local
 declarations**. Remove `--dry-run` to write the migration. Neither `--source`

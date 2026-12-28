@@ -1362,6 +1362,49 @@ export const audits = db.table("audits", {
   }
 }, 30000)
 
+test("postgres cli ignores implicit text casts on varchar inputs after push", async () => {
+  const { workspace, schemaName } = await makeSourceWorkspace(`
+import { Check, Column, Index, Query, Type } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const label = Query.column("label", Type.text())
+const lower = Pg.Function.lower(label)
+export const items = Pg.Schema.make("__SCHEMA__").table("items", {
+  label: Column.varchar(40),
+  folded: Column.text().pipe(Column.generated(lower))
+}).pipe(
+  Check.make("label_check", Query.isNotNull(Pg.Function.upper(label))),
+  Index.make(t => t.label).pipe(
+    Index.named("label_idx"),
+    Pg.Index.keys(() => [{ expression: lower }]),
+    Pg.Index.where(Query.isNotNull(lower))
+  )
+)
+`)
+  try {
+    const args = ["--config", configFile(workspace), "--format", "json"] as const
+    const push = await runCli("push", ...args)
+    expect(push.exitCode, push.stdout + push.stderr).toBe(0)
+    const check = await runCli("check", ...args)
+    expect(check.exitCode, check.stdout + check.stderr).toBe(0)
+    expect(JSON.parse(check.stdout)).toMatchObject({ drift: false, changes: [] })
+    const dry = await runCli("push", "--dry-run", ...args)
+    expect(dry.exitCode, dry.stdout + dry.stderr).toBe(0)
+    expect(JSON.parse(dry.stdout).changes).toEqual([])
+
+    const source = await readSchema(workspace)
+    await writeFile(schemaFile(workspace), source.replace("generated(lower)", "generated(Pg.Function.upper(label))"))
+    const changed = await runCli("check", ...args)
+    expect(changed.exitCode, changed.stdout + changed.stderr).toBe(2)
+    expect(JSON.parse(changed.stdout)).toMatchObject({
+      drift: true, changes: [{ kind: "manual", member: "folded" }]
+    })
+  } finally {
+    await dropSchema(schemaName).catch(() => undefined)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
 test("postgres cli round-trips enum, foreign-key, generated, identity, and rich index metadata", async () => {
   const { workspace, schemaName } = await makeSourceWorkspace(`
 import * as Schema from "effect/Schema"

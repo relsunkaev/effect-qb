@@ -1,4 +1,4 @@
-import type { ColumnModel, EnumModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
+import type { ColumnModel, DdlExpressionLike, EnumModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { enumKey, tableKey, normalizeDdlExpressionSql } from "effect-qb/postgres/metadata"
 import { canonicalizePostgresTypeName, comparableTypeName } from "./postgres-type-utils.js"
 import { indexKeysOf, isKnownConstraintOption, qualify } from "./postgres-schema-sql.js"
@@ -14,7 +14,7 @@ import {
 } from "../postgres/catalog.js"
 import { optionName, type CatalogModel } from "./postgres-catalog-graph.js"
 import { restoreTable } from "./postgres-catalog-snapshot.js"
-import { comparableDefault } from "./postgres-default.js"
+import { comparableDefault, tableExpressions, type TableExpressions } from "./postgres-default.js"
 import { diffDomains } from "./postgres-domain.js"
 import { diffExtensions } from "./postgres-extensions.js"
 import { diffSequences } from "./postgres-sequences.js"
@@ -45,7 +45,7 @@ const columnType = (column: ColumnModel): string => {
   return comparableTypeName(ddlType)
 }
 
-const columnSignature = (column: ColumnModel): string =>
+const columnSignature = (column: ColumnModel, keys: TableExpressions): string =>
   JSON.stringify({
     ddlType: columnType(column),
     dbTypeKind: namedType(column) ? undefined : canonicalizePostgresTypeName(column.dbTypeKind),
@@ -53,26 +53,17 @@ const columnSignature = (column: ColumnModel): string =>
     hasDefault: column.hasDefault,
     generated: column.generated,
     defaultSql: comparableDefault(column.defaultSql, column.ddlType) ?? null,
-    generatedSql: comparableDefault(column.generatedSql, column.ddlType) ?? null,
+    generatedSql: keys.generated(column) ?? null,
     identity: column.identity ?? null
   })
 
-const normalizedPredicateSql = (predicate: unknown): string | null => {
-  if (predicate === undefined) {
-    return null
-  }
+const isIndexExpression = (expression: DdlExpressionLike | undefined): boolean => {
+  if (expression === undefined) return false
   try {
-    return normalizeDdlExpressionSql(predicate as never)
+    normalizeDdlExpressionSql(expression)
+    return true
   } catch {
-    return null
-  }
-}
-
-const normalizedIndexExpressionSql = (expression: unknown): string | null => {
-  try {
-    return normalizeDdlExpressionSql(expression as never)
-  } catch {
-    return null
+    return false
   }
 }
 
@@ -80,7 +71,8 @@ const normalizeReferentialAction = (action: string | null | undefined): string |
   action === undefined || action === null || action === "noAction" ? null : action
 
 const constraintShapeSignature = (
-  option: Exclude<TableOptionSpec, { readonly kind: "index" }>
+  option: Exclude<TableOptionSpec, { readonly kind: "index" }>,
+  keys: TableExpressions
 ): string => {
   switch (option.kind) {
     case "primaryKey":
@@ -115,59 +107,44 @@ const constraintShapeSignature = (
     case "check":
       return JSON.stringify({
         kind: option.kind,
-        predicate: normalizeDdlExpressionSql(option.predicate),
+        predicate: keys.expression(option.predicate),
         noInherit: option.noInherit ?? false
       })
   }
 }
 
 const indexShapeSignature = (
-  option: Extract<TableOptionSpec, { readonly kind: "index" }>
+  option: Extract<TableOptionSpec, { readonly kind: "index" }>,
+  keys: TableExpressions
 ): string =>
   JSON.stringify({
     kind: option.kind,
     unique: option.unique ?? false,
     method: option.method ?? "btree",
     include: option.include ?? [],
-    predicate: normalizedPredicateSql(option.predicate),
-    keys: indexKeysOf(option)
-      .map((key) => {
-        if (key.kind === "column") {
-          return {
-            kind: key.kind,
-            column: key.column,
-            order: key.order ?? "asc",
-            nulls: key.nulls ?? (key.order === "desc" ? "first" : "last"),
-            operatorClass: key.operatorClass ?? null,
-            collation: key.collation ?? null
-          }
-        }
-        const expression = normalizedIndexExpressionSql(key.expression)
-        if (expression === null) {
-          return null
-        }
-        return {
-          kind: key.kind,
-          expression,
-          order: key.order ?? "asc",
-          nulls: key.nulls ?? (key.order === "desc" ? "first" : "last"),
-          operatorClass: key.operatorClass ?? null,
-          collation: key.collation ?? null
-        }
-      })
-      .filter((key): key is NonNullable<typeof key> => key !== null)
+    predicate: option.predicate && keys.expression(option.predicate),
+    keys: indexKeysOf(option).map(key => ({
+      kind: key.kind,
+      ...(key.kind === "column" ? { column: key.column } : { expression: keys.expression(key.expression) }),
+      order: key.order ?? "asc",
+      nulls: key.nulls ?? (key.order === "desc" ? "first" : "last"),
+      operatorClass: key.operatorClass ?? null,
+      collation: key.collation ?? null
+    }))
   })
 
-const optionSignature = (option: TableOptionSpec) =>
-  option.kind === "index" ? indexShapeSignature(option) : constraintShapeSignature(option)
+const optionSignature = (option: TableOptionSpec, keys: TableExpressions) =>
+  option.kind === "index" ? indexShapeSignature(option, keys) : constraintShapeSignature(option, keys)
 
-const tableShapeSignature = (table: TableModel): string =>
-  JSON.stringify({
+const tableShapeSignature = (table: TableModel, overloads: ReadonlySet<string>): string => {
+  const keys = tableExpressions(table, overloads)
+  return JSON.stringify({
     schemaName: table.schemaName ?? "public",
     // A series of matching SQL types alone cannot distinguish unrelated tables.
-    columns: table.columns.map((column) => [column.name, columnSignature(column)]),
-    options: table.options.map(optionSignature).sort()
+    columns: table.columns.map((column) => [column.name, columnSignature(column, keys)]),
+    options: table.options.map(option => optionSignature(option, keys)).sort()
   })
+}
 
 const isSafeColumnAddition = (column: ColumnModel): boolean =>
   column.nullable || column.hasDefault || column.generated || column.identity !== undefined
@@ -264,13 +241,13 @@ const detachCatalog = ({ tables, ...metadata }: CatalogModel): CatalogModel => (
     options: table.options.flatMap((option): TableOptionSpec[] => {
       if (option?.kind !== "index") return isKnownConstraintOption(option) ? [option] : []
       const keys = indexKeysOf(option).filter(key =>
-        key.kind === "column" || normalizedIndexExpressionSql(key.expression) !== null)
+        key.kind === "column" || isIndexExpression(key.expression))
       if (keys.length === 0) return []
       return [{
         ...option,
         keys: [keys[0]!, ...keys.slice(1)],
         include: Array.isArray(option.include) ? option.include.filter(c => typeof c === "string") : [],
-        predicate: normalizedPredicateSql(option.predicate) === null ? undefined : option.predicate
+        predicate: isIndexExpression(option.predicate) ? option.predicate : undefined
       }]
     })
   })))
@@ -279,7 +256,8 @@ const detachCatalog = ({ tables, ...metadata }: CatalogModel): CatalogModel => (
 const alterColumn = (
   table: TableModel,
   db: ColumnModel,
-  source: ColumnModel
+  source: ColumnModel,
+  generationChanged: boolean
 ): PendingChange[] => {
   const key = `${tableKey(table.schemaName, table.name)}.${source.name}`
   const target = { key, object: objectId(table), member: source.name }
@@ -293,7 +271,7 @@ const alterColumn = (
   const widening = limit(from) !== undefined && (to === "varchar" || Number(limit(to)) > Number(limit(from))) &&
     [db, source].every(c => (!c.typeKind || c.typeKind === "b") && (!c.typeSchema || c.typeSchema === "pg_catalog"))
   if ((from !== to && !widening) ||
-    db.generated !== source.generated || comparableDefault(db.generatedSql, db.ddlType) !== comparableDefault(source.generatedSql, source.ddlType) ||
+    db.generated !== source.generated || generationChanged ||
     db.identity?.generation !== source.identity?.generation ||
     (db.hasDefault !== source.hasDefault && db.defaultSql === source.defaultSql)) {
     return [{
@@ -409,8 +387,11 @@ const tableChanges = (tables: readonly TableModel[], direction: "create" | "drop
 
 const diffExistingTable = (
   sourceTable: TableModel,
-  dbTable: TableModel
+  dbTable: TableModel,
+  overloads: ReadonlySet<string>
 ): readonly PendingChange[] => {
+  const desired = tableExpressions(sourceTable, overloads)
+  const observed = tableExpressions(dbTable, overloads)
   const changes: PendingChange[] = []
   const key = tableKey(sourceTable.schemaName, sourceTable.name)
 
@@ -422,8 +403,8 @@ const diffExistingTable = (
   for (const { source, db } of pairUniqueBySignature(
     sourceTable.columns.filter((column) => !dbColumns.has(column.name)),
     dbTable.columns.filter((column) => !sourceColumns.has(column.name)),
-    columnSignature,
-    columnSignature
+    column => columnSignature(column, desired),
+    column => columnSignature(column, observed)
   )) {
     matchedDbColumns.add(db.name)
     matchedSourceColumns.add(source.name)
@@ -460,8 +441,9 @@ const diffExistingTable = (
       continue
     }
     const sourceColumn = sourceColumns.get(column.name)!
-    if (columnSignature(sourceColumn) !== columnSignature(column)) {
-      changes.push(...alterColumn(sourceTable, column, sourceColumn))
+    if (columnSignature(sourceColumn, desired) !== columnSignature(column, observed)) {
+      const generationChanged = observed.generated(column) !== desired.generated(sourceColumn)
+      changes.push(...alterColumn(sourceTable, column, sourceColumn, generationChanged))
     }
   }
 
@@ -484,20 +466,22 @@ const diffExistingTable = (
     }
   }
 
-  return [...changes, ...diffOptions(sourceTable, dbTable)]
+  return [...changes, ...diffOptions(sourceTable, namedOptions(sourceTable, desired), namedOptions(dbTable, observed))]
 }
 
 // Index and constraint names occupy distinct namespaces. A check constraint
 // and an unrelated index can share a name even on the same table.
-const namedOptions = (table: TableModel) => new Map(table.options.map(option => {
+const namedOptions = (table: TableModel, keys: TableExpressions) => new Map(table.options.map(option => {
   const name = optionName(table, option)
   const id = option.kind === "index" ? `index:${name}` : `constraint:${name}`
-  return [id, { id, name, option, signature: optionSignature(option) }] as const
+  return [id, { id, name, option, signature: optionSignature(option, keys) }] as const
 }))
 
-const diffOptions = (table: TableModel, db: TableModel): PendingChange[] => {
-  const desired = namedOptions(table)
-  const observed = namedOptions(db)
+const diffOptions = (
+  table: TableModel,
+  desired: ReturnType<typeof namedOptions>,
+  observed: ReturnType<typeof namedOptions>
+): PendingChange[] => {
   const changes: PendingChange[] = []
   const owner = (name: string) => ({
     object: objectId(table), member: name, key: `${tableKey(table.schemaName, table.name)}.${name}`
@@ -672,6 +656,8 @@ export const comparePostgresSchemas = (
   changes.push(...diffExtensions(source, database), ...diffDomains(source, database),
     ...diffSequences(source, database), ...diffViews(source, database))
 
+  const overloads = new Set([...(database.textFunctionOverloads ?? []), ...(source.textFunctionOverloads ?? [])])
+  const shape = (table: TableModel) => tableShapeSignature(table, overloads)
   const dbTables = new Map(database.tables.map((table) => [modelIdentityKey(table.schemaName, table.name), table]))
   const sourceTables = new Map(source.tables.map((table) => [modelIdentityKey(table.schemaName, table.name), table]))
   const matchedDbTableKeys = new Set<string>()
@@ -683,15 +669,14 @@ export const comparePostgresSchemas = (
     if (dbTable !== undefined) {
       matchedDbTableKeys.add(identityKey)
       matchedSourceTableKeys.add(identityKey)
-      changes.push(...diffExistingTable(table, dbTable))
+      changes.push(...diffExistingTable(table, dbTable, overloads))
     }
   }
 
   for (const { source: sourceTable, db: dbTable } of pairUniqueBySignature(
     source.tables.filter((table) => !dbTables.has(modelIdentityKey(table.schemaName, table.name))),
     database.tables.filter((table) => !sourceTables.has(modelIdentityKey(table.schemaName, table.name))),
-    tableShapeSignature,
-    tableShapeSignature
+    shape, shape
   )) {
     const sourceKey = tableKey(sourceTable.schemaName, sourceTable.name)
     const dbKey = tableKey(dbTable.schemaName, dbTable.name)
@@ -707,7 +692,7 @@ export const comparePostgresSchemas = (
       safe: true,
       destructive: false
     })
-    changes.push(...diffExistingTable(sourceTable, dbTable))
+    changes.push(...diffExistingTable(sourceTable, dbTable, overloads))
   }
 
   const added = source.tables.filter(table => !matchedSourceTableKeys.has(modelIdentityKey(table.schemaName, table.name)))
