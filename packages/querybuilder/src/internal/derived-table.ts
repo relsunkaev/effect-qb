@@ -1,11 +1,19 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
+import { RecursiveId } from "./query/ast.js"
+import type { SupportedDialect } from "./query/requirements.js"
+import type { SetOperationResult } from "./query/dsl-selection-types.js"
+import type { LiteralStringInput } from "./table-options.js"
 import * as RowSet from "./row-set.js"
 import {
   type CompletePlan,
   type CteSource,
   type DerivedSelectionOf,
   type DerivedSource,
+  type DerivedSourceCompatiblePlan,
+  type NormalizeDialect,
+  type PlanDialectOf,
+  type SetCompatiblePlan,
   type LateralSource,
   type Plan,
   makeExpression,
@@ -98,6 +106,54 @@ export const makeCteSource = <
     required: undefined,
     columns
   } as unknown as CteSource<PlanValue, Alias>
+}
+
+// A seed literal describes the first row. Later iterations can produce other
+// values of the same shape, including inside nested selections.
+type RecursiveRow<Value> = Value extends number ? number
+  : Value extends string ? string
+  : Value extends boolean ? boolean
+  : Value extends bigint ? bigint
+  : Value extends object ? { readonly [K in keyof Value]: RecursiveRow<Value[K]> }
+  : Value
+
+type CompatibleStep<Seed extends Plan.Any, Step extends Plan.Any> =
+  NormalizeDialect<PlanDialectOf<Seed> | PlanDialectOf<Step>> extends SupportedDialect | "standard"
+    ? RecursiveRow<ResultRow<Step>> extends RecursiveRow<ResultRow<Seed>>
+      ? RecursiveRow<ResultRow<Seed>> extends RecursiveRow<ResultRow<Step>> ? unknown : never
+      : never
+    : never
+
+export interface RecursiveCteApi<Dialect extends string> {
+  <Alias extends string>(alias: LiteralStringInput<Alias>):
+    <P extends Plan.Any>(plan: DerivedSourceCompatiblePlan<P>) => CteSource<P, Alias>
+  <P extends Plan.Any, Alias extends string>(plan: DerivedSourceCompatiblePlan<P>, alias: LiteralStringInput<Alias>):
+    CteSource<P, Alias>
+  /** The step may reference the recursive result only inside this definition. */
+  <Seed extends Plan.Any, Alias extends string, Step extends Plan.Any>(
+    seed: SetCompatiblePlan<Seed, Dialect>,
+    alias: LiteralStringInput<Alias>,
+    step: (self: CteSource<Seed, Alias, RecursiveRow<ResultRow<Seed>>>) =>
+      Step & SetCompatiblePlan<Step, Dialect> & CompatibleStep<Seed, Step>
+  ): CteSource<SetOperationResult<Seed, Step>, Alias>
+}
+
+export const recursiveCte = <Dialect extends string>(
+  buildSet: (kind: "union", all: boolean, left: Plan.Any, right: Plan.Any) => CompletePlan<Plan.Any>
+): RecursiveCteApi<Dialect> => {
+  const define = (
+    plan: CompletePlan<Plan.Any> | string,
+    alias?: string,
+    step?: (self: CteSource<Plan.Any, string>) => Plan.Any
+  ) => {
+    if (typeof plan === "string") return (value: CompletePlan<Plan.Any>) => makeCteSource(value, plan, true)
+    if (!step) return makeCteSource(plan, alias!, true)
+    const token = Symbol(alias)
+    const self = Object.assign(makeCteSource(plan, alias!), { [RecursiveId]: token })
+    const combined = buildSet("union", true, plan, step(self))
+    return Object.assign(makeCteSource(combined, alias!, true), { [RecursiveId]: token })
+  }
+  return define as unknown as RecursiveCteApi<Dialect>
 }
 
 export const makeLateralSource = <

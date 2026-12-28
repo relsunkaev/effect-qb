@@ -48,14 +48,40 @@ const workloads = {
   twentyFourQueries: [...schema, ...queries]
 }
 
-// Deterministic compiler work is a gate. Timing is diagnostic and machine dependent.
-const maxInstantiations: Record<string, number> = {
-  postgres: 500,
-  mysql: 500,
-  schema: 16000,
-  sixQueries: 122000,
-  twentyFourQueries: 360000,
-  composition: 180000
+// Measure correlated subqueries that read the same CTE in a predicate and a projection.
+// The inferred schema must retain scalar-subquery nullability through a set operation.
+const nested = [...schema, `
+const owned = Query.select({ id: table1.id, ownerId: table1.ownerId }).pipe(
+  Query.from(table1), Query.with("owned")
+)
+const matches = Query.select({ id: owned.id }).pipe(
+  Query.from(owned), Query.where(Query.eq(owned.ownerId, table0.id))
+)
+const branch = Query.select({
+  id: table0.id,
+  found: Query.exists(matches),
+  first: Query.scalar(matches.pipe(Query.orderBy(owned.id), Query.limit(1)))
+}).pipe(Query.from(table0))
+const combined = Query.unionAll(branch, branch.pipe(Query.where(Query.eq(table0.active, true))))
+const schema = Query.resultSchema(combined)
+declare const row: typeof schema.Type
+const found: boolean = row.found
+const first: number | null = row.first
+// @ts-expect-error a scalar subquery may return no rows
+const required: number = row.first
+`]
+
+// Gate both the number of types created and generic instantiations. The type
+// ceilings allow roughly 20–35% over the pinned compiler's measured counts.
+// Keep timing diagnostic because it depends on the host.
+const budgets: Record<string, { types: number; instantiations: number }> = {
+  postgres: { types: 2000, instantiations: 500 },
+  mysql: { types: 2000, instantiations: 500 },
+  schema: { types: 6500, instantiations: 16000 },
+  sixQueries: { types: 23000, instantiations: 122000 },
+  twentyFourQueries: { types: 41000, instantiations: 360000 },
+  composition: { types: 43000, instantiations: 180000 },
+  nested: { types: 26000, instantiations: 105000 }
 }
 
 const checkBudget = (name: string, value: number, maximum: number) => {
@@ -71,21 +97,26 @@ const runCompiler = async (command: string[]) => {
   return output
 }
 
-const metrics = ["Instantiations", "Memory used", "Check time", "Total time"]
+const metrics = ["Types", "Instantiations", "Memory used", "Check time", "Total time"]
 
 try {
   await symlink(resolve("node_modules"), join(benchDir, "node_modules"), "dir")
   await Bun.write(join(benchDir, "package.json"), '{"type":"module"}\n')
   console.log((await runCompiler([compiler, "--version"])).trim())
   const entries = Object.entries(workloads)
-  if (values.extended) entries.push(["composition", [await Bun.file("scripts/fixtures/query-composition-benchmark.ts").text()]])
+  if (values.extended) {
+    entries.push(["composition", [await Bun.file("scripts/fixtures/query-composition-benchmark.ts").text()]])
+    entries.push(["nested", nested])
+  }
   if (values.check) {
-    const cwd = resolve("packages/querybuilder/dist")
-    let bytes = 0
-    for (const file of new Bun.Glob("**/*.d.ts").scanSync({ cwd })) bytes += Bun.file(join(cwd, file)).size
-    if (!bytes) throw new Error("Build the package before benchmarking")
-    console.log("Declaration bytes", bytes)
-    checkBudget("Declaration bytes", bytes, 3000000)
+    for (const [name, maximum] of Object.entries({ querybuilder: 3000000, database: 64000 })) {
+      const cwd = resolve("packages", name, "dist")
+      let bytes = 0
+      for (const file of new Bun.Glob("**/*.d.ts").scanSync({ cwd })) bytes += Bun.file(join(cwd, file)).size
+      if (!bytes) throw new Error(`Build ${name} before benchmarking`)
+      console.log(`${name} declaration bytes`, bytes)
+      checkBudget(`${name} declaration bytes`, bytes, maximum)
+    }
   }
   for (const [name, source] of entries) {
     const project = `${name}.json`
@@ -114,8 +145,14 @@ try {
     const median = Object.fromEntries(metrics.map((metric, index) =>
       [metric, samples.map((sample) => sample[index]!).sort((a, b) => a - b)[2]!]))
     console.log(name, median)
-    checkBudget(`${name} instantiations`, median.Instantiations!, maxInstantiations[name]!)
+    const budget = budgets[name]
+    if (!budget) throw new Error(`Missing benchmark budget for ${name}`)
+    checkBudget(`${name} types`, median.Types!, budget.types)
+    checkBudget(`${name} instantiations`, median.Instantiations!, budget.instantiations)
     checkBudget(`${name} memory (KiB)`, median["Memory used"]!, 256 * 1024)
+    // Structural counts catch small changes. A separate time limit catches
+    // compiler slowdowns even when the same number of types are instantiated.
+    checkBudget(`${name} median check time (s)`, median["Check time"]!, 1)
   }
   if (traceDir !== undefined) {
     // The native compiler supplies the timed samples. TypeScript's JS compiler supplies the trace.

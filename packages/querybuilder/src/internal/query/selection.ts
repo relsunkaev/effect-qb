@@ -26,10 +26,13 @@ export const groupBy = (...values: readonly Expression.Any[]) =>
   })
 
 export const returning = (selection: Query.SelectionShape) =>
-  (plan: Query.Plan.Any) => updatePlan(plan, {
-    ast: { select: selection },
-    additionalRequired: selectionMetadata(selection).required
-  })
+  (plan: Query.Plan.Any) => {
+    const snapshot = selectionMetadata(selection)
+    return updatePlan(plan, {
+      ast: { select: snapshot.selection },
+      additionalRequired: snapshot.required
+    })
+  }
 
 const assertStandalone = (value: Expression.Any) => {
   const { kind, dependencies } = value[Expression.TypeId]
@@ -144,13 +147,13 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
   }
 
   const select = (selection: any = {}) => {
+    const snapshot = selectionMetadata(selection, ctx.profile.dialect)
     return makeRuntimePlan({
-      selection,
-      ...selectionMetadata(selection, ctx.profile.dialect),
+      ...snapshot,
       available: {}
     }, {
       kind: "select",
-      select: selection
+      select: snapshot.selection
     }, {
       capabilities: "read",
       statement: "select"

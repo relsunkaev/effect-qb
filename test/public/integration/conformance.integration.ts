@@ -10,18 +10,27 @@ import { runMysql, runPostgres, withPostgresLock } from "./helpers.ts"
 
 test("PostgreSQL decodes the supported query scenarios", () => {
   const executor = Pg.Executor.make()
-  const run = exercise("postgres", ({ plan }) => executor.execute(plan), executor.prepare(lookup).execute)
+  const run = exercise("postgres", ({ plan }) => ({
+    direct: executor.execute(plan),
+    prepared: executor.prepare(plan).execute
+  }), executor.prepare(lookup).execute)
   return withPostgresLock(() => runPostgres(run))
 })
 
 test("MySQL decodes the supported query scenarios", () => {
   const executor = My.Executor.make()
-  return runMysql(exercise("mysql", ({ plan }) => executor.execute(plan), executor.prepare(lookup).execute))
+  return runMysql(exercise("mysql", ({ plan }) => ({
+    direct: executor.execute(plan),
+    prepared: executor.prepare(plan).execute
+  }), executor.prepare(lookup).execute))
 })
 
 test("SQLite decodes the supported query scenarios", () => {
   const executor = Sq.Executor.make()
-  const run = exercise("sqlite", ({ plan }) => executor.execute(plan), executor.prepare(lookup).execute)
+  const run = exercise("sqlite", ({ plan }) => ({
+    direct: executor.execute(plan),
+    prepared: executor.prepare(plan).execute
+  }), executor.prepare(lookup).execute)
   return Effect.runPromise(run.pipe(
     Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))
   ))

@@ -12,7 +12,8 @@ const runPackedSmoke = async () => {
   const proc = Bun.spawn(["bun", "run", "test:pack"], {
     env: {
       ...process.env,
-      EFFECT_DB_SMOKE_POSTGRES_URL: postgresUrl
+      EFFECT_DB_SMOKE_POSTGRES_URL: postgresUrl,
+      EFFECT_QB_COMPOSE_FIXTURES: "1"
     },
     stdout: "inherit",
     stderr: "inherit"

@@ -6,7 +6,9 @@ import type { Plan, SourceLike } from "./plan.js"
 
 type QueryAst = Ast.Ast<Record<string, unknown>, string, Ast.QueryStatement>
 type Source = Extract<SourceLike, { readonly kind: string }>
-type Cte = Extract<Source, { readonly kind: "cte" }>
+type Cte = Extract<Source, { readonly kind: "cte" }> & { readonly [Ast.RecursiveId]?: symbol }
+export const isRecursiveReference = (entry: Cte): entry is Cte & { readonly [Ast.RecursiveId]: symbol } =>
+  !entry.recursive && entry[Ast.RecursiveId] !== undefined
 type SourceClause = Ast.FromClause | Ast.JoinClause
 type SourceRole = "target" | "source"
 
@@ -37,6 +39,26 @@ export const directCtes = (ast: QueryAst): readonly Cte[] => {
   return [...definitions]
 }
 
+/**
+ * A CTE's own FROM dependencies share its WITH list. Register the entire list
+ * before visiting nested expressions so they can refer to any sibling. An
+ * already registered plan terminates the walk, including recursive references.
+ */
+export const registerCtes = <Scope>(
+  entries: readonly Cte[],
+  local: Scope,
+  root: Scope,
+  register: (entry: Cte, owner: Scope, writes: boolean) => boolean
+): void => {
+  for (const entry of entries) {
+    if (isRecursiveReference(entry)) continue
+    const ast = entry.plan[Ast.TypeId]
+    const writes = ast.kind !== "select" && ast.kind !== "set"
+    const owner = writes ? root : local
+    if (register(entry, owner, writes)) registerCtes(directCtes(ast), owner, root, register)
+  }
+}
+
 export interface QueryScope {
   readonly id: number
   readonly ast: QueryAst
@@ -65,12 +87,12 @@ const isExpression = (value: unknown): value is Expression.Any =>
 const children = (
   node: ExpressionAst.Any,
   expression: (value: Expression.Any | undefined) => void,
-  subquery: (plan: Plan.Any) => void
+  subquery: (query: ExpressionAst.Subquery) => void
 ): void => {
   if (node.kind === "literal" || node.kind === "parameter") return
   if ("left" in node) expression(node.left)
   if ("right" in node) expression(node.right)
-  if ("plan" in node) subquery(node.plan)
+  if ("plan" in node) subquery(node)
   if ("base" in node) expression(node.base)
   if ("value" in node) expression(node.value)
   if ("values" in node && node.values) {
@@ -101,9 +123,25 @@ const children = (
   }
 }
 
+/** Walk standalone expressions and query clauses with the same subquery boundaries. */
+export const expressionWalker = (
+  visit: (value: Expression.Any, node: ExpressionAst.Any) => void,
+  subquery: (query: ExpressionAst.Subquery) => void
+) => {
+  const walk = (value: Expression.Any | undefined): void => {
+    if (value === undefined) return
+    const node = expressionNode(value)
+    if (!node) return
+    visit(value, node)
+    children(node, walk, subquery)
+  }
+  return walk
+}
+
 /** Visit every occurrence, sharing CTE definitions only within their lexical scope. */
 export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
   const active = new Set<Plan.Any>()
+  const recursive = new Set<symbol>()
   const rootCtes = new Map<string, Plan.Any>()
   let rootScope: QueryScope
   let nextScope = 0
@@ -120,29 +158,29 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
     const scope = { id: nextScope++, ast, parent, aliases }
     if (plan === root) rootScope = scope
     const definitions: { cte: Cte, owner: QueryScope }[] = []
+    const entries: Cte[] = []
     eachSource(ast, ({ tableName, source }) => {
       aliases.add(tableName)
       const entry = structuredSource(source)
       if (entry?.kind !== "cte") return
-      const kind = entry.plan[Ast.TypeId].kind
-      // A modifying CTE is emitted once at the top level, including when several
-      // sibling subqueries refer to the same mutation.
-      const owner = kind === "select" || kind === "set" ? scope : rootScope
+      if (isRecursiveReference(entry) && !recursive.has(entry[Ast.RecursiveId])) {
+        throw new Error(`Recursive reference used outside its definition: ${entry.name}`)
+      }
+      entries.push(entry)
+    })
+    registerCtes(entries, scope, rootScope, (cte, owner) => {
       const bindings = owner === rootScope ? rootCtes : visibleCtes
-      if ((bindings.get(entry.name) ?? rootCtes.get(entry.name)) === entry.plan) return
-      bindings.set(entry.name, entry.plan)
-      definitions.push({ cte: entry, owner })
+      if ((bindings.get(cte.name) ?? rootCtes.get(cte.name)) === cte.plan) return false
+      bindings.set(cte.name, cte.plan)
+      definitions.push({ cte, owner })
+      return true
     })
     const nested = (child: Plan.Any) => walk(child, scope, new Map(visibleCtes))
-    const expression = (value: Expression.Any | undefined): void => {
-      if (value === undefined) return
-      const node = expressionNode(value)
-      if (!node) return
+    const expression = expressionWalker((value, node) => {
       visitor.expression?.(scope, value, node)
       if (node.kind === "literal" && !ast.ddl) visitor.parameter?.(scope)
       if (node.kind === "parameter") visitor.parameter?.(scope, node.value.name)
-      children(node, expression, nested)
-    }
+    }, (query) => nested(query.plan))
     const selection = (fields: Record<string, unknown>): void => {
       for (const field of Object.values(fields)) {
         if (isExpression(field)) expression(field)
@@ -157,7 +195,10 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
     for (const { cte, owner } of definitions) {
       visitor.cte?.(owner, cte)
       // CTE bodies see peer definitions, but not the containing SELECT's row aliases.
+      const token = cte[Ast.RecursiveId]
+      if (token) recursive.add(token)
       walk(cte.plan, owner.parent, owner === rootScope ? rootCtes : visibleCtes)
+      if (token) recursive.delete(token)
     }
     eachSource(ast, (clause, role) => {
       const source = structuredSource(clause.source)
@@ -204,6 +245,9 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
     else selection(ast.select)
     for (const operation of ast.setOperations ?? []) nested(operation.query as Plan.Any)
     ast.distinctOn?.forEach(expression)
+    // The destination is visible to RETURNING and ON CONFLICT, but not to
+    // VALUES expressions, INSERT SELECT or their correlated subqueries.
+    if (ast.into) aliases.delete(ast.into.tableName)
     assignments(ast.values)
     assignments(ast.set)
     switch (ast.insertSource?.kind) {
@@ -221,6 +265,7 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
       case "query":
         nested(ast.insertSource.query as Plan.Any)
     }
+    if (ast.into) aliases.add(ast.into.tableName)
     if (ast.conflict) {
       if (ast.conflict.target?.kind === "columns") expression(ast.conflict.target.where)
       assignments(ast.conflict.values)

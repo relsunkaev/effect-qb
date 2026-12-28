@@ -9,7 +9,7 @@ type Read = Effect.Effect<readonly unknown[], unknown, SqlClient.SqlClient>
 // Use independent SQL fixtures. Exercise the same cases under Bun and packed Node.
 export const exercise = <D extends Engine>(
   engine: D,
-  execute: (scenario: Supported<D>) => Read,
+  executions: (scenario: Supported<D>) => { readonly direct: Read; readonly prepared: Read },
   find: (input: Statement.InputOf<typeof lookup>) => Read
 ) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
@@ -22,10 +22,13 @@ export const exercise = <D extends Engine>(
 
       for (const [name, scenario] of Object.entries(scenarios)) {
         if (!isSupported(scenario, engine)) continue
-        yield* sql.unsafe("delete from qb_checks")
-        yield* sql.unsafe(seed)
-        const rows = yield* execute(scenario)
-        deepStrictEqual(rows, scenario.rows, `${engine}: ${name}`)
+        // Always restore the fixtures so both modes see the same inputs, even for writes.
+        for (const [mode, execute] of Object.entries(executions(scenario))) {
+          yield* sql.unsafe("delete from qb_checks")
+          yield* sql.unsafe(seed)
+          const rows = yield* execute
+          deepStrictEqual(rows, scenario.rows, `${engine}: ${name} (${mode})`)
+        }
       }
     }),
     () => sql.unsafe("drop table qb_checks").pipe(Effect.orDie)

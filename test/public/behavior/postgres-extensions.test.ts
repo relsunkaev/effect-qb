@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
-import { Cast, Column, Query, Scalar, Table, Type } from "#standard"
+import { Cast, Column, Query, Scalar, Statement, Table, Type } from "#standard"
 import * as Pg from "#postgres"
+import * as Sq from "#sqlite"
 import * as Trigram from "../../../packages/querybuilder/src/postgres/trigram.ts"
 
 const docs = Table.make("docs", {
@@ -41,6 +42,28 @@ test("routine result schemas track left joins and non-null filters", () => {
   expect(Schema.is(Query.resultSchema(joined))({ id: 1, score: null })).toBe(true)
   expect(Schema.is(Query.resultSchema(withAuthor))({ id: 1, score: null })).toBe(false)
   expect(Schema.is(Query.resultSchema(withAuthor))({ id: 1, score: 0.5 })).toBe(true)
+})
+
+test("trigram inspection and reversed word operators preserve argument order and qualification", () => {
+  const trgm = Trigram.make("extensions")
+  const query = Query.select({
+    tokens: trgm.showTrigrams(docs.title),
+    match: trgm.wordMatchedBy(docs.title, "a"),
+    strict: trgm.strictWordMatchedBy(docs.title, "b"),
+    distance: trgm.reverseWordDistance(docs.title, "c"),
+    strictDistance: trgm.reverseStrictWordDistance(docs.title, "d")
+  }).pipe(Query.from(docs))
+  const { sql, params } = renderer.render(query)
+  expect(sql).toContain('"extensions"."show_trgm"("docs"."title")')
+  for (const [index, op] of ["%>", "%>>", "<->>", "<->>>"].entries()) {
+    expect(sql).toContain(`("docs"."title" operator("extensions".${op}) cast($${index + 1} as text))`)
+  }
+  expect(params).toEqual(["a", "b", "c", "d"])
+  expect(Query.analyze(query)).toMatchObject({ reads: ["docs"], extensions: ["pg_trgm"], opaque: false })
+  const valid = Schema.is(Query.resultSchema(query))
+  const row = { tokens: ["  c", " ca", "cat", "at "], match: true, strict: true, distance: 0, strictDistance: 0 }
+  expect(valid(row)).toBe(true)
+  expect(valid({ ...row, tokens: [1] })).toBe(false)
 })
 
 test("read-only executors require an explicit assertion for every custom routine", () => {
@@ -106,6 +129,15 @@ test("routine casts translate array element types to PostgreSQL", () => {
   expect(renderer.render(Query.select({ size: cardinality([]) })).sql).toContain('cast($1 as bytea[])')
 })
 
+test("PostgreSQL descriptors reject nested foreign dialects before rendering", () => {
+  const foreign = Sq.Type.clob() as never
+  expect(() => Pg.Type.array(foreign)).toThrow("PostgreSQL")
+  expect(() => Pg.Type.domain("bad", foreign)).toThrow("PostgreSQL")
+  expect(() => Pg.Type.record("bad", { label: Type.text(), mixed: foreign })).toThrow("PostgreSQL")
+  expect(() => Pg.Type.range("bad", foreign)).toThrow("PostgreSQL")
+  expect(() => Pg.Type.multirange("bad", foreign)).toThrow("PostgreSQL")
+})
+
 test("routine signatures accept quoted domain witnesses and preserve literal length", () => {
   const ref = Pg.Schema.make("MixedCase").domain("Order ID", Column.int()).type()
   const typed = Pg.Function.define({
@@ -137,6 +169,33 @@ test("defined PostgreSQL types encode literals and decode columns, casts, and fu
   expect(renderer.render(Query.insert(mappedRows, { id: 12 })).params).toEqual(["key-12"])
 })
 
+test("prepared operators and functions retain a custom array codec and its extension", () => {
+  const embedding = Pg.Type.define({
+    name: "app.embedding", schema: Schema.fromJsonString(Schema.Array(Schema.Number)), extension: "embeddings"
+  })
+  const items = Table.make("items", { value: embedding.column() })
+  const distance = Pg.Operator.binary({
+    operator: "<=>", left: embedding, right: embedding, result: Pg.Type.float8(), nullability: "propagate"
+  })
+  const normalize = Pg.Function.define({
+    name: "normalize", parameters: [embedding], returns: embedding, nullability: "propagate"
+  })
+  const nearest = Statement.make({ target: items.value }, ({ target }) => Query.select({
+    score: distance(items.value, target), vector: normalize(items.value)
+  }).pipe(Query.from(items)))
+  const compiled = Pg.Compiler.compile(nearest)
+  expect(Query.analyze(compiled.plan)).toMatchObject({ reads: ["items"], extensions: ["embeddings"] })
+  expect(compiled.bind({ target: [1, 2] }).params).toEqual(["[1,2]"])
+  expect(compiled.bind({ target: [3, 4] }).params).toEqual(["[3,4]"])
+  const literal = Query.select({ score: distance(items.value, [1, 2]) }).pipe(Query.from(items))
+  expect(renderer.render(literal).params).toEqual(["[1,2]"])
+  const executor = Pg.Executor.make({
+    driver: Pg.Executor.driver(() => Effect.succeed([{ score: 0.1, vector: "[1,2]" }]))
+  })
+  expect(Effect.runSync(executor.prepare(compiled).execute({ target: [1, 2] })))
+    .toEqual([{ score: 0.1, vector: [1, 2] }])
+})
+
 test("aggregate metadata and star syntax compose through scalar functions", () => {
   const count = Pg.Function.defineAggregate({ name: "count", parameters: [], returns: Pg.Type.int8(), nullability: "never" })
   const best = Pg.Function.defineAggregate({ name: "max", parameters: [Type.text()], returns: Type.text() })
@@ -156,6 +215,9 @@ test("invalid type names, operator tokens, argument types and arity are rejected
     expect(() => Pg.Type.define({ name, schema: Schema.String })).toThrow("type name")
   }
   expect(() => Trigram.make("")).toThrow("identifier")
+  expect(() => Trigram.make("é".repeat(32))).toThrow("identifier")
+  expect(() => Pg.Function.define({ name: "a".repeat(64), parameters: [], returns: Type.text() })).toThrow("identifier")
+  expect(() => Pg.Type.define({ name: "app." + "a".repeat(64), schema: Schema.String })).toThrow("identifier")
   expect(() => Trigram.matches("a", 4 as never)).toThrow("text")
   expect(() => Trigram.matches(docs.id as never, "a")).toThrow("text")
   expect(() => Reflect.apply(Trigram.distance, null, [])).toThrow("2 arguments")

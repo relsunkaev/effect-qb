@@ -81,6 +81,37 @@ export const verifyRuntimeBundles = async (packageDir: string) => {
   return measurements
 }
 
+// effect-db publishes separate, already bundled Node entry points. Check the
+// actual files consumers load, allowing 30–50% over the measured build sizes.
+const databaseBudgets = {
+  ".": 14000,
+  "effectdb": 400000,
+  "./postgres/catalog": 65000,
+  "./postgres/migrate": 48000,
+  "./postgres/pull": 200000,
+  "./postgres/push": 220000
+}
+
+export const verifyDatabaseBundles = async (packageDir: string) => {
+  const { exports, bin } = await Bun.file(join(packageDir, "package.json")).json() as {
+    exports: Record<string, { import?: string }>
+    bin: { effectdb?: string }
+  }
+  const measurements: Array<{ name: string; bytes: number }> = []
+  for (const [name, maximum] of Object.entries(databaseBudgets)) {
+    const target = name === "effectdb" ? bin.effectdb : exports[name]?.import
+    if (!target) throw new Error(`Missing effect-db entry: ${name}`)
+    const file = Bun.file(join(packageDir, target))
+    if (!await file.exists() || !file.size) throw new Error(`Missing effect-db bundle: ${target}`)
+    if (file.size > maximum) {
+      throw new Error(`effect-db ${target} exceeds its runtime bundle budget: ${file.size} > ${maximum}`)
+    }
+    measurements.push({ name, bytes: file.size })
+  }
+  return measurements
+}
+
 if (import.meta.main) {
   console.log(await verifyRuntimeBundles(resolve("packages/querybuilder")))
+  console.log(await verifyDatabaseBundles(resolve("packages/database")))
 }

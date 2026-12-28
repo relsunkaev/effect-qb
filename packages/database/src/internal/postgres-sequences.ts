@@ -10,7 +10,6 @@ import { dependencies } from "./postgres-catalog-graph.js"
 import { objectKey } from "./postgres-catalog-refs.js"
 import type { FilterConfig } from "./postgres-config.js"
 import type { PendingChange } from "./postgres-operation.js"
-import { qualify } from "./postgres-schema-sql.js"
 
 const textArray = (values?: readonly string[]) =>
   Result.getOrThrow(PgTypes.array(values?.length ? values : null, PgTypes.OID.text))
@@ -75,9 +74,16 @@ export const introspectSequences = (
     rows.map((row): SequenceModel => ({ kind: "sequence", ...row, managed: false }))))
 }
 
-const optionsSql = (sequence: SequenceModel): string => {
+export const renderSequenceOptions = (sequence: SequenceModel): string => {
   const { dataType, increment, min, max, start, cache, cycle } = normalizeSequenceOptions(sequence)
   return `as ${dataType} increment by ${increment} minvalue ${min} maxvalue ${max} start with ${start} cache ${cache} ${cycle ? "cycle" : "no cycle"}`
+}
+
+const sameOptions = (before: SequenceModel, after: SequenceModel): boolean => {
+  const left = normalizeSequenceOptions(before)
+  const right = normalizeSequenceOptions(after)
+  return left.dataType === right.dataType && left.increment === right.increment && left.min === right.min &&
+    left.max === right.max && left.start === right.start && left.cache === right.cache && left.cycle === right.cycle
 }
 
 const identity = (sequence: SequenceModel) => {
@@ -85,8 +91,7 @@ const identity = (sequence: SequenceModel) => {
   const name = sequence.name
   return {
     object: { kind: "sequence" as const, schema, name },
-    key: `${schema}.${name}`,
-    qualified: qualify(schema, name)
+    key: `${schema}.${name}`
   }
 }
 
@@ -97,33 +102,28 @@ export const diffSequences = (source: SchemaModel, database: SchemaModel): reado
   const changes: PendingChange[] = []
   for (const [id, after] of desired) {
     if (!after.managed) continue
-    const { object, key, qualified } = identity(after)
+    const { object, key } = identity(after)
     const before = existing.get(id)
     if (!before) {
       changes.push({
         kind: "createSequence", object, key, after, summary: `create sequence ${key}`,
-        sql: `create sequence ${qualified} ${optionsSql(after)}`,
-        rollbackSql: `drop sequence ${qualified}`,
         safe: true, destructive: false
       })
-    } else if (optionsSql(before) !== optionsSql(after)) {
+    } else if (!sameOptions(before, after)) {
       // Changing direction, enabling wraparound or shrinking bounds can invalidate live IDs.
       const safe = before.increment === after.increment && before.dataType === after.dataType &&
         (before.cycle || !after.cycle) && BigInt(after.min) <= BigInt(before.min) && BigInt(after.max) >= BigInt(before.max)
       changes.push({
         kind: "alterSequence", object, key, before, after, summary: `alter sequence ${key}`,
-        sql: `alter sequence ${qualified} ${optionsSql(after)}`,
-        rollbackSql: `alter sequence ${qualified} ${optionsSql(before)}`,
         safe, destructive: false
       })
     }
   }
   for (const [id, before] of existing) {
     if (desired.has(id) || !before.managed) continue
-    const { object, key, qualified } = identity(before)
+    const { object, key } = identity(before)
     changes.push({
       kind: "dropSequence", object, key, before, summary: `drop sequence ${key}`,
-      sql: `drop sequence ${qualified}`,
       safe: false, destructive: true
     })
   }

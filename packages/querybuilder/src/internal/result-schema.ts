@@ -4,7 +4,7 @@ import { valueKeyOfLiteral, type RuntimeContext } from "./predicate/runtime.js"
 import { isJsonDbType } from "./runtime/driver-value-mapping.js"
 import { hasTransformedJsonField } from "./runtime/schema.js"
 import { setProjectionPath } from "./projections.js"
-import type { ProjectionColumn } from "./projection-model.js"
+import type { ExpressionMetadata, ProjectionColumn } from "./projection-model.js"
 
 const nestedStruct = (fields: Record<string, unknown>): Schema.Top =>
   Schema.Struct(Object.fromEntries(Object.entries(fields).map(([name, value]) =>
@@ -36,7 +36,7 @@ const jsonMatches = (value: unknown, path: readonly string[], allowed: ReadonlyS
 }
 
 export const columnResultSchema = (
-  column: ProjectionColumn,
+  column: ExpressionMetadata,
   key: string | undefined,
   facts: RuntimeContext,
   inherited?: Schema.Top

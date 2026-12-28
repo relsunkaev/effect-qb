@@ -4,6 +4,9 @@ import * as Pg from "effect-qb/postgres"
 const users = Table.make("users", { id: Column.int(), email: Column.text() })
 const plan = Query.select({ email: users.email }).pipe(Query.from(users), Query.where(Query.eq(users.id, 9)))
 const report: Query.QueryAnalysis = Query.analyze(plan)
+const ordered: boolean = report.deterministicOrdering
+// @ts-expect-error inspection results cannot be overwritten
+report.deterministicOrdering = false
 const tables: readonly Query.TableAccess[] = Analysis.tables(plan)
 const dependencies: readonly Query.SourceDependency[] = Analysis.dependencies(plan)
 const features: readonly Query.SqlFeature[] = report.requirements

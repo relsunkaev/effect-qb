@@ -28,6 +28,8 @@ export * as RowSet from "./internal/row-set.js"
 /** Standard SQL query-construction DSL. */
 export * as Query from "./standard/query.js"
 // Inferred plans exported by composite projects must be nameable via the public package.
+export type { BinaryResult as NumericBinaryResult, UnaryResult as NumericUnaryResult } from "./internal/numeric.js"
+export type { WindowResult } from "./internal/analytics.js"
 export type { Source } from "./internal/row-set.js"
 export type {
   AsCurriedInput, AsCurriedResult, ClauseTable, FromPlan, InsertFromConstraint, InsertFromResult,

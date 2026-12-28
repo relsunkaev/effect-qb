@@ -1,3 +1,5 @@
+import type { QueryAnalysis } from "./query/analysis.js"
+
 const ParameterId: unique symbol = Symbol.for("effect-qb/Parameter")
 const TemplateId: unique symbol = Symbol("effect-qb/Template")
 
@@ -23,9 +25,12 @@ export const isParameter = (value: unknown): value is ParameterMarker =>
 export const sameParameter = (left: ParameterMarker, right: ParameterMarker): boolean =>
   left[ParameterId] === right[ParameterId]
 
-/** Only the compiler may receive unresolved bind slots from a renderer. */
-export const template = <P extends object>(plan: P): P =>
-  Object.create(plan, { [TemplateId]: { value: true } })
+/** Only the compiler may receive unresolved slots. Keep its analysis local to this render. */
+export const template = <P extends object>(plan: P, analysis: QueryAnalysis): P =>
+  Object.create(plan, { [TemplateId]: { value: analysis } })
+
+export const templateAnalysis = (plan: object): QueryAnalysis | undefined =>
+  (plan as { readonly [TemplateId]?: QueryAnalysis })[TemplateId]
 
 export const assertBound = (plan: object, params: readonly unknown[] | undefined): void => {
   if (TemplateId in plan) return

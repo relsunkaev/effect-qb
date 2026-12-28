@@ -11,10 +11,9 @@ import type * as ProjectionAlias from "../projection-alias.js"
 import type { JsonNode } from "../json/ast.js"
 import type { IsJsonNullConversion, JsonConversionInput, JsonMergeDialect, JsonMergeNode, JsonMergeValue } from "../json/merge.js"
 import type * as JsonPath from "../json/path.js"
-import type { QueryCapability, QueryRequirement, SqlFeature, SupportedDialect, UnsupportedFeatures } from "./requirements.js"
+import type { MysqlMutationConflicts, QueryCapability, QueryRequirement, SqlFeature, SupportedDialect, UnsupportedFeatures } from "./requirements.js"
 import type { CaseBranchAssumeFalse, CaseBranchAssumeTrue, CaseBranchDecision } from "../case-analysis.js"
 import type {
-  ContradictsFormula,
   EmptyFacts,
   FactsOfFormula,
   GuaranteedLiteralSetInFacts,
@@ -534,8 +533,9 @@ export type DerivedSource<
 /** Wrapper returned by `with(subquery, alias)` for common table expression composition. */
 export type CteSource<
   PlanValue extends Plan.Any,
-  Alias extends string
-> = SourceWithColumns<SourceProjection<PlanValue, Alias>, {
+  Alias extends string,
+  Output = ResultRow<PlanValue>
+> = SourceWithColumns<DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], Output>, {
   readonly kind: "cte"
   readonly name: Alias
   readonly baseName: Alias
@@ -1790,17 +1790,16 @@ type DirectlyAbsentSourceNames<
   Facts extends PredicateContext
 > = Extract<{
   readonly [K in Extract<keyof Available, string>]:
-    Available[K] extends RowSet.Source<any, infer Mode extends RowSet.SourceMode, any, any>
-      ? Mode extends "required"
-        ? never
-        : PresenceWitnessesOfSource<Available[K]> extends infer Witnesses extends string
-          ? Extract<Witnesses, KnownGuaranteedNullKeys<Facts>> extends never
-            ? ContradictsFormula<Assumptions, PresentFormulaOfSource<Available[K]>> extends true
-              ? K
-              : never
-            : K
-          : never
-      : never
+    Available[K]["mode"] extends "required"
+      ? never
+      : PresenceWitnessesOfSource<Available[K]> extends infer Witnesses extends string
+        ? Extract<Witnesses, KnownGuaranteedNullKeys<Facts>> extends never
+          // Analyze the shared assumptions once, then apply each source's ON condition.
+          ? AssumeFactsTrue<FactsOfFormula<Assumptions>, PresentFormulaOfSource<Available[K]>>["contradiction"] extends true
+            ? K
+            : never
+          : K
+        : never
 }[Extract<keyof Available, string>], string>
 
 type ImpliedAbsentSourceNames<
@@ -1816,7 +1815,7 @@ type ImpliedAbsentSourceNames<
 type ExpandAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
   Current extends string
-> = ExpandAbsentSourceNamesStep<
+> = [Current] extends [never] ? never : ExpandAbsentSourceNamesStep<
   Available,
   Current,
   Current | ImpliedAbsentSourceNames<Available, Current>
@@ -2437,7 +2436,10 @@ type IsDialectCompatible<
     : false
 
 type MissingFeatures<PlanValue extends Plan.Any, Dialect extends string> =
-  Extract<PlanRequirements<PlanValue>, UnsupportedFeatures<Dialect>>
+  | Extract<PlanRequirements<PlanValue>, UnsupportedFeatures<Dialect>>
+  // Check each possible plan separately. A legal union can include both ordered
+  // single-table writes and unordered joined writes.
+  | (Dialect extends "mysql" ? PlanValue extends unknown ? MysqlMutationConflicts<PlanRequirements<PlanValue>> : never : never)
 
 /** Engines supporting every possible branch of a query. */
 export type DialectsOf<PlanValue extends Plan.Any> = {

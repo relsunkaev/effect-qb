@@ -96,6 +96,7 @@ const define = <Name extends string, Plan extends Query.Plan.Any>(
     [RowSet.TypeId]: { selection, required: undefined, available: {}, dialect: "postgres" },
     [ViewTypeId]: {
       kind: "view", name: physicalName, schemaName, sql,
+      ...(analysis.extensions.length ? { extensions: [...analysis.extensions].sort() } : {}),
       dependencies: [...dependencies.values()], materialized: options.materialized ?? false
     } satisfies ViewModel
   } as unknown as View<Name, ShapeOf<Plan>>

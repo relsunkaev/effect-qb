@@ -272,6 +272,22 @@ void absentAcrossDependentBadPostId
 void absentAcrossDependentBadCommentId
 void absentAcrossDependentBadCommentBody
 
+// The first ON can contradict a WHERE fact even without an explicit IS NULL.
+const restrictedPosts = Q.select({ userId: users.id, postId: posts.id, commentId: comments.id }).pipe(
+  Q.from(users),
+  Q.leftJoin(posts, Q.and(Q.eq(posts.userId, users.id), Q.eq(users.email, "author@example.org"))),
+  Q.leftJoin(comments, Q.eq(comments.postId, posts.id))
+)
+const readers = restrictedPosts.pipe(Q.where(Q.eq(users.email, "reader@example.org")))
+const authors = restrictedPosts.pipe(Q.where(Q.eq(users.email, "author@example.org")))
+declare const reader: Q.ResultRow<typeof readers>
+const missingReaderPost: null = reader.postId
+const missingReaderComment: null = reader.commentId
+// @ts-expect-error excluding the parent also rules out the dependent comment
+const impossibleComment: Q.ResultRow<typeof readers> = { userId: "user", postId: null, commentId: "comment" }
+const withComments: Q.ResultRow<typeof authors> = { userId: "user", postId: "post", commentId: "comment" }
+const withoutPosts: Q.ResultRow<typeof authors> = { userId: "user", postId: null, commentId: null }
+
 const normalizedTitleExpr = Q.case()
   .when(Q.isNotNull(posts.title), PgFunction.upper(posts.title))
   .else("missing")

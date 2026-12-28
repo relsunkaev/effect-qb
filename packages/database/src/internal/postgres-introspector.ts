@@ -6,10 +6,12 @@ import * as SqlSchema from "effect/sql/SqlSchema"
 import * as Schema from "effect/Schema"
 
 import { SchemaExpression } from "effect-qb/postgres"
-import type { ColumnModel, DomainModel, EnumModel, SchemaModel, TableModel, ReferentialAction, TableOptionSpec } from "effect-qb/postgres/metadata"
+import type { ColumnModel, DomainModel, EnumModel, TableModel, ReferentialAction, TableOptionSpec } from "effect-qb/postgres/metadata"
+import type { CatalogModel } from "./postgres-catalog-graph.js"
 import type { FilterConfig } from "./postgres-config.js"
 import { objectKey as schemaObjectKey } from "./postgres-catalog-refs.js"
 import { qualify } from "./postgres-schema-sql.js"
+import { readExtensions } from "./postgres-extensions.js"
 import { introspectSequences } from "./postgres-sequences.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "./postgres-type-utils.js"
 import { readViews } from "./postgres-view.js"
@@ -43,6 +45,7 @@ type ConstraintRow = {
   readonly table_name: string
   readonly constraint_name: string
   readonly constraint_type: "p" | "u" | "f" | "c"
+  readonly validated: boolean
   readonly local_attnums: readonly number[] | null
   readonly referenced_columns: readonly string[]
   readonly referenced_schema_name: string | null
@@ -131,6 +134,7 @@ const TypeRowSchema = Schema.Struct({
   nullable: Schema.Boolean,
   default_sql: Schema.NullOr(Schema.String),
   check_name: Schema.NullOr(Schema.String),
+  validated: Schema.NullOr(Schema.Boolean),
   check_sql: Schema.NullOr(Schema.String)
 })
 
@@ -157,6 +161,7 @@ const ConstraintRowSchema = Schema.Struct({
   table_name: Schema.String,
   constraint_name: Schema.String,
   constraint_type: Schema.Literals(["p", "u", "f", "c"]),
+  validated: Schema.Boolean,
   local_attnums: Schema.NullOr(Schema.Array(Schema.Number)),
   referenced_columns: Schema.Array(Schema.String),
   referenced_schema_name: Schema.NullOr(Schema.String),
@@ -352,7 +357,7 @@ const readTypes = (
            when b.oid is not null then format('%I.%I', bn.nspname, b.typname) end as base_type,
       not t.typnotnull as nullable,
       pg_get_expr(t.typdefaultbin, 0, true) as default_sql,
-      con.conname as check_name, pg_get_expr(con.conbin, 0, true) as check_sql
+      con.conname as check_name, con.convalidated as validated, pg_get_expr(con.conbin, 0, true) as check_sql
     from pg_catalog.pg_type t
     join pg_namespace n on n.oid = t.typnamespace
     join selected_types s on s.oid = t.oid
@@ -384,7 +389,7 @@ const readTypes = (
     const checks = [...(domains.get(key)?.checks ?? [])]
     if (row.check_name !== null) {
       if (row.check_sql === null) throw new Error(`Missing check SQL for domain constraint '${row.check_name}'`)
-      checks.push({ name: row.check_name, sql: row.check_sql })
+      checks.push({ name: row.check_name, sql: row.check_sql, ...(row.validated === false ? { validated: false } : {}) })
     }
     domains.set(key, {
       kind: "domain", managed: false, name: row.type_name, schemaName: row.schema_name, baseType: row.base_type,
@@ -397,7 +402,7 @@ const readTypes = (
 
 export const introspectPostgresSchema = (
   filter?: FilterConfig
-): Effect.Effect<SchemaModel, unknown, SqlClient.SqlClient> =>
+): Effect.Effect<CatalogModel, unknown, SqlClient.SqlClient> =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
     Effect.gen(function*() {
       const normalizedFilter = normalizeFilter(filter)
@@ -412,7 +417,9 @@ export const introspectPostgresSchema = (
         from pg_class c
         join pg_namespace n on n.oid = c.relnamespace
         where c.relkind = 'r'
-          and n.nspname not in ('pg_catalog', 'information_schema')
+          and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+          and not exists (select 1 from pg_catalog.pg_depend d
+            where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
           and ($1::text[] is null or n.nspname = any($1))
           and ($2::text[] is null or c.relname = any($2))
         order by n.nspname, c.relname
@@ -420,12 +427,24 @@ export const introspectPostgresSchema = (
       })(normalizedFilter)
 
       const tableOids = tables.map((table) => table.table_oid)
+      const schemas = normalizedFilter.tables ? [] : yield* SqlSchema.findAll({
+        Request: EmptyRequest,
+        Result: Schema.Struct({ name: Schema.String }),
+        execute: () => sql.unsafe(`
+          select nspname as name from pg_catalog.pg_namespace
+          where nspname !~ '^pg_' and nspname <> 'information_schema'
+            and ($1::text[] is null or nspname = any($1)) order by nspname
+        `, [textArray(normalizedFilter.schemas)])
+      })({})
+      const { extensions, withExtensions } = yield* readExtensions(sql)
       const { domains, enums } = yield* readTypes(sql, normalizedFilter, tableOids)
       const views = yield* readViews(filter)
       const sequences = yield* introspectSequences(sql, filter, domains, views)
       const objects = {
-        ...(domains.length ? { domains } : {}),
-        ...(views.length ? { views } : {}),
+        extensions,
+        ...(schemas.length ? { schemas: schemas.map(schema => schema.name) } : {}),
+        ...(domains.length ? { domains: domains.map(withExtensions) } : {}),
+        ...(views.length ? { views: views.map(withExtensions) } : {}),
         ...(sequences.length ? { sequences } : {})
       }
       if (tableOids.length === 0) {
@@ -434,7 +453,7 @@ export const introspectPostgresSchema = (
           ...objects,
           enums,
           tables: []
-        } satisfies SchemaModel
+        } satisfies CatalogModel
       }
 
       const columns = yield* SqlSchema.findAll({
@@ -482,6 +501,7 @@ export const introspectPostgresSchema = (
           c.relname as table_name,
           con.conname as constraint_name,
           con.contype::text as constraint_type,
+          con.convalidated as validated,
           con.conkey as local_attnums,
           array(
             select a.attname::text from unnest(con.confkey) with ordinality as k(attnum, pos)
@@ -647,6 +667,7 @@ export const introspectPostgresSchema = (
           case "f": {
             list.push({
               kind: "foreignKey",
+              ...(!constraint.validated ? { validated: false } : {}),
               name: constraint.constraint_name,
               columns: localColumns as [string, ...string[]],
               references: () => ({
@@ -667,6 +688,7 @@ export const introspectPostgresSchema = (
             }
             list.push({
               kind: "check",
+              ...(!constraint.validated ? { validated: false } : {}),
               name: constraint.constraint_name,
               predicate: SchemaExpression.fromSql(constraint.check_sql),
               noInherit: constraint.no_inherit
@@ -772,6 +794,6 @@ export const introspectPostgresSchema = (
         dialect: "postgres",
         ...objects,
         enums,
-        tables: tableModels
-      } satisfies SchemaModel
+        tables: tableModels.map(withExtensions)
+      } satisfies CatalogModel
     }))

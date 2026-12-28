@@ -21,7 +21,7 @@
     "@effect/platform-node-shared": "4.1.5"
   },
   "scripts": {
-    "test:budgets": "bun scripts/benchmark-query-types.ts --check --extended && bun scripts/benchmark-schema-compiler.ts --check",
+    "test:budgets": "bun scripts/benchmark-query-types.ts --check --extended && bun scripts/benchmark-schema-compiler.ts --check && bun scripts/check-runtime-bundles.ts",
     "build": "bun scripts/build-package.ts",
     "generate:readme-types": "bun scripts/generate-readme-type-tests.ts",
     "release": "bun scripts/release.ts",

@@ -796,18 +796,6 @@ const renderJsonExpression = (
   return undefined
 }
 
-const renderMutationAssignment = (
-  entry: QueryAst.AssignmentClause,
-  state: RenderState,
-  dialect: SqlDialect,
-  targetTableName?: string
-): string => {
-  const column = entry.tableName && dialect.name === "mysql"
-    ? `${dialect.quoteIdentifier(casedTableReferenceName(entry.tableName, state))}.${quoteColumn(entry.columnName, state, dialect, entry.tableName)}`
-    : quoteColumn(entry.columnName, state, dialect, targetTableName)
-  return `${column} = ${renderExpression(entry.value, state, dialect)}`
-}
-
 const renderJoinSourcesForMutation = (
   joins: readonly QueryAst.JoinClause[],
   state: RenderState,
@@ -958,8 +946,16 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
       const targets = updateAst.targets ?? [targetSource]
       const fromSources = updateAst.fromSources ?? []
-      const assignments = updateAst.set!.map((entry) =>
-        renderMutationAssignment(entry, state, dialect, targetSource.tableName)).join(", ")
+      const joined = updateAst.joins.length > 0 || fromSources.length > 0
+      const assignments = updateAst.set!.map((entry) => {
+        // MySQL resolves SET names against all sources, including read-only joins.
+        const table = entry.tableName ?? targetSource.tableName
+        const prefix = dialect.name === "mysql" && (joined || entry.tableName)
+          ? dialect.quoteIdentifier(casedTableReferenceName(table, state)) + "."
+          : ""
+        const column = quoteColumn(entry.columnName, state, dialect, table)
+        return `${prefix}${column} = ${renderExpression(entry.value, state, dialect)}`
+      }).join(", ")
       if (dialect.name === "mysql") {
         const modifiers = renderMysqlMutationLock(updateAst.lock, "update")
         const extraSources = renderFromSources(fromSources, state, dialect)

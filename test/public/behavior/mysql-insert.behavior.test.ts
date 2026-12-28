@@ -84,7 +84,7 @@ describe("mysql insert behavior", () => {
     )
 
     expect(render(updateFromValuesPlan).sql).toBe(
-      "update `users`, (select ? as `id`, ? as `email`, null as `bio` union all select ? as `id`, ? as `email`, ? as `bio`) as `seed`(`id`, `email`, `bio`) set `email` = `seed`.`email` where (`users`.`id` = `seed`.`id`)"
+      "update `users`, (select ? as `id`, ? as `email`, null as `bio` union all select ? as `id`, ? as `email`, ? as `bio`) as `seed`(`id`, `email`, `bio`) set `users`.`email` = `seed`.`email` where (`users`.`id` = `seed`.`id`)"
     )
     expect(render(updateFromValuesPlan).params).toEqual([
       userId,

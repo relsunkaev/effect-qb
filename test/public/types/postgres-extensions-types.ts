@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { Cast, Column, Query, Scalar, Table, Type } from "effect-qb"
+import { Cast, Column, Query, Scalar, Statement, Table, Type } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import * as Trigram from "effect-qb/postgres/trigram"
 import * as My from "effect-qb/mysql"
@@ -79,6 +79,16 @@ best(maxScore)
 parse(docs.id)
 // @ts-expect-error Foreign dialect types cannot define the return type.
 Pg.Function.define({ name: "bad", parameters: [], returns: My.Type.tinytext() })
+// @ts-expect-error Nested type descriptors cannot smuggle SQLite types into a PostgreSQL signature.
+Pg.Function.define({ name: "bad", parameters: [Pg.Type.array(Sq.Type.clob())], returns: Type.int() })
+// @ts-expect-error Domain bases must be PostgreSQL-compatible.
+Pg.Type.domain("bad", My.Type.tinytext())
+// @ts-expect-error Each field of a record must be PostgreSQL-compatible.
+Pg.Type.record("bad", { label: Type.text(), mixed: Sq.Type.clob() })
+// @ts-expect-error Ranges require PostgreSQL-compatible subtypes.
+Pg.Type.range("bad", Sq.Type.clob())
+// @ts-expect-error Multiranges require PostgreSQL-compatible subtypes.
+Pg.Type.multirange("bad", My.Type.tinytext())
 // @ts-expect-error Empty type names are invalid.
 Pg.Type.define({ name: "", schema: Schema.String })
 // @ts-expect-error Empty function names are invalid.
@@ -111,3 +121,49 @@ const empty: Query.ResultRow<typeof optionalTitle> = { score: null }
 // @ts-expect-error the column branch still needs its source
 Pg.Renderer.make().render(Query.select({ score: Trigram.similarity(titleOrNull, "test") }))
 void [scored, empty]
+
+const tokens = Trigram.showTrigrams(docs.title)
+const wordSearch = Query.select({
+  tokens, optional: Trigram.showTrigrams(docs.tags),
+  match: Trigram.wordMatchedBy(docs.title, "a"),
+  strict: Trigram.strictWordMatchedBy(docs.tags, "b"),
+  distance: Trigram.reverseWordDistance(docs.title, "c"),
+  strictDistance: Trigram.reverseStrictWordDistance(docs.tags, "d")
+}).pipe(Query.from(docs))
+const words: Query.ResultRow<typeof wordSearch> = {
+  tokens: ["cat"], optional: null, match: true, strict: null, distance: 1, strictDistance: null
+}
+const allTokens: readonly string[] = words.tokens
+// @ts-expect-error show_trgm returns an array of strings.
+const invalidTokens: typeof words.tokens = [1]
+// @ts-expect-error Nullable operands make the array itself nullable.
+const absentTokens: readonly string[] = words.optional
+// @ts-expect-error A scalar text argument is required.
+Trigram.showTrigrams(docs.id)
+// @ts-expect-error Array-valued expressions still require their source.
+Pg.Renderer.make().render(Query.select({ tokens }))
+void [allTokens, invalidTokens, absentTokens]
+
+const embedding = Pg.Type.define({ name: "app.embedding", schema: Schema.fromJsonString(Schema.Array(Schema.Number)) })
+const items = Table.make("items", { value: embedding.column() })
+const distance = Pg.Operator.binary({
+  operator: "<=>", left: embedding, right: embedding, result: Pg.Type.float8(), nullability: "propagate"
+})
+const normalize = Pg.Function.define({
+  name: "normalize", parameters: [embedding], returns: embedding, nullability: "propagate"
+})
+const nearest = Statement.make({ target: items.value }, ({ target }) => Query.select({
+  score: distance(items.value, target), vector: normalize(items.value)
+}).pipe(Query.from(items)))
+const compiled = Pg.Compiler.compile(nearest)
+compiled.bind({ target: [1, 2] })
+// @ts-expect-error Prepared inputs use the decoded array, not the wire representation.
+compiled.bind({ target: "[1,2]" })
+// @ts-expect-error Operator literals must also use the decoded representation.
+distance(items.value, "[1,2]")
+// @ts-expect-error PostgreSQL extension types do not mix with standard text even when encoded to strings.
+normalize(docs.title)
+const nearestRow: Query.ResultRow<typeof nearest.plan> = { score: 0.1, vector: [1, 2] }
+// @ts-expect-error Function results are decoded through the declared type.
+const rawVector: typeof nearestRow.vector = "[1,2]"
+void [nearestRow, rawVector]

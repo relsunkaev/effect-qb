@@ -5,37 +5,55 @@ import * as ExpressionAst from "./expression-ast.js"
 import { resolveImplicationScope, type ImplicationScope } from "./implication-runtime.js"
 import { jsonMergeOperandNullability } from "./json/merge.js"
 import { isExpression } from "./json/path-operation.js"
+import type { StoredOf } from "./json/storage.js"
 import type { PredicateFormula } from "./predicate/formula.js"
-import { analyzeFormula, caseResults, predicateKeyOfExpression, type RuntimeContext } from "./predicate/runtime.js"
+import { analyzeFormula, caseResults, predicateKeyOfExpression, trueFormula, type RuntimeContext } from "./predicate/runtime.js"
 import { columnResultSchema } from "./result-schema.js"
-import { flattenSelection, validateProjections, type FlattenedProjection, type Projection } from "./projections.js"
+import { flattenSelection, validateProjections, type Projection } from "./projections.js"
+import { inspectExpression } from "./query/inspect-expression.js"
 import * as Query from "./query/plan.js"
+import type { SqlFeature } from "./query/requirements.js"
 import * as RowSet from "./row-set.js"
-import { expressionRuntimeSchema } from "./runtime/schema.js"
+import { expressionRuntimeSchema, runtimeSchemaForDbType } from "./runtime/schema.js"
 
 /** Logical source of a result column. Column references retain their SQL binding name. */
 export type ProjectionOrigin =
   | { readonly kind: "column"; readonly tableName: string; readonly columnName: string }
   | { readonly kind: "expression"; readonly operation: string }
 
-/** Resolved once per plan. The codec maps normalized database values to application values. */
-export interface ProjectionColumn extends Projection {
+/** SQL bindings and features of the selected expressions, excluding unrelated clauses. */
+export interface ProjectionMetadata {
+  readonly dependencies: readonly string[]
+  readonly requirements: readonly SqlFeature[]
+  readonly extensions: readonly string[]
+}
+
+/** Stored value before decoding, including any SQL nullability on the expression. */
+export type EncodedOf<Value extends Expression.Any> = StoredOf<Value>
+/** Application value before narrowing or null extension by an enclosing query. */
+export type DecodedOf<Value extends Expression.Any> = Query.ExpressionOutput<Value, {}>
+
+/** The codec maps normalized database values to application values. */
+export interface ExpressionMetadata<Value extends Expression.Any = Expression.Any> extends ProjectionMetadata {
   readonly codec: Schema.Top
   /** Type-side validation, including the predicates that narrowed this projection. */
-  readonly resultSchema: Schema.Top
-  readonly dbType: Expression.DbType.Any
+  readonly resultSchema: Expression.Any extends Value ? Schema.Top : Schema.Codec<DecodedOf<Value>>
+  readonly dbType: Expression.DbTypeOf<Value>
   readonly driverValueMapping?: Expression.DriverValueMapping | undefined
-  readonly nullability: Expression.Nullability
-  readonly dialect: string
-  readonly kind: Expression.ScalarKind
-  readonly dependencies: readonly string[]
+  readonly nullability: Expression.Any extends Value ? Expression.Nullability : Query.EffectiveNullability<Value, {}>
+  readonly dialect: Value[typeof Expression.TypeId]["dialect"]
+  readonly kind: Expression.KindOf<Value>
   readonly origin: ProjectionOrigin
 }
+
+/** A bound selection leaf after resolving this plan's join and predicate facts. */
+export interface ProjectionColumn extends Projection, ExpressionMetadata {}
 
 const astOf = (expression: Expression.Any): ExpressionAst.Any =>
   (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
 
 export interface ProjectionScope extends ImplicationScope {
+  readonly facts: RuntimeContext
   readonly nullabilityOf: (value: Expression.Any) => Expression.Nullability
   readonly branches: (ast: ExpressionAst.CaseNode) => readonly CaseResult[]
   readonly scalar: (plan: Query.Plan.Any) => ProjectionColumn
@@ -51,9 +69,11 @@ const projectionScope = (
   available: Readonly<Record<string, RowSet.Source>>,
   assumptions: PredicateFormula
 ): ProjectionScope => {
+  let facts: RuntimeContext | undefined
   let cases: Map<ExpressionAst.CaseNode, readonly CaseResult[]> | undefined
   const scope: ProjectionScope = {
     ...resolveImplicationScope(available, assumptions),
+    get facts() { return facts ??= analyzeFormula(scope.assumptions) },
     nullabilityOf: (value) => effectiveNullability(value, scope),
     scalar: (plan) => projectionColumns(plan)[0]!,
     branches: (ast) => {
@@ -216,6 +236,15 @@ export const unionSchema = (schemas: readonly Schema.Top[]): Schema.Top => {
   return options.length === 1 ? options[0]! : Schema.Union(options)
 }
 
+const unique = <A>(values: readonly A[]): readonly A[] => Object.freeze([...new Set(values)])
+
+export const projectionMetadata = (columns: readonly ProjectionColumn[]): ProjectionMetadata =>
+  Object.freeze({
+    dependencies: unique(columns.flatMap((column) => column.dependencies)),
+    requirements: unique(columns.flatMap((column) => column.requirements)),
+    extensions: unique(columns.flatMap((column) => column.extensions))
+  })
+
 const setColumns = (operands: readonly Query.Plan.Any[]): readonly ProjectionColumn[] => {
   const branches = operands.map(projectionColumns)
   if (branches.length === 1) return branches[0]!
@@ -224,6 +253,7 @@ const setColumns = (operands: readonly Query.Plan.Any[]): readonly ProjectionCol
     const nullability = members.every((part) => part.nullability === first.nullability)
       ? first.nullability : "maybe"
     let schema: Schema.Top | undefined
+    let metadata: ProjectionMetadata | undefined
     return Object.freeze({
       alias: first.alias,
       path: first.path,
@@ -234,10 +264,67 @@ const setColumns = (operands: readonly Query.Plan.Any[]): readonly ProjectionCol
       nullability,
       dialect: first.dialect,
       kind: first.kind,
-      dependencies: Object.freeze([...new Set(members.flatMap((column) => column.dependencies))]),
+      get dependencies() { return (metadata ??= projectionMetadata(members)).dependencies },
+      get requirements() { return (metadata ??= projectionMetadata(members)).requirements },
+      get extensions() { return (metadata ??= projectionMetadata(members)).extensions },
       origin: first.origin
     })
   }))
+}
+
+const describe = <Binding extends object>(
+  expression: Expression.Any,
+  scope: ProjectionScope,
+  binding: Binding
+): Binding & ExpressionMetadata => {
+  const state = expression[Expression.TypeId]
+  // Unbound column definitions carry scalar state, but have no SQL reference yet.
+  const ast = astOf(expression)
+  let schema: Schema.Top | undefined
+  let inspection: ReturnType<typeof inspectExpression> | undefined
+  const codec = ast ? expressionRuntimeSchema(expression, scope) : state.runtimeSchema ?? runtimeSchemaForDbType(state.dbType)
+  const column: Binding & ExpressionMetadata = {
+    ...binding,
+    codec: codec ?? Schema.Unknown,
+    get resultSchema(): Schema.Top {
+      if (ast?.kind === "case") {
+        return schema ??= unionSchema(scope.branches(ast).map((branch) =>
+          describe(branch.expression, branch.context, {}).resultSchema
+        ))
+      }
+      return schema ??= columnResultSchema(
+        column,
+        ast && predicateKeyOfExpression(expression),
+        scope.facts,
+        ast?.kind === "scalarSubquery" ? scope.scalar(ast.plan).resultSchema : inherited.get(state)?.resultSchema
+      )
+    },
+    dbType: state.dbType,
+    driverValueMapping: state.driverValueMapping,
+    nullability: ast ? scope.nullabilityOf(expression) : state.nullability,
+    dialect: state.dialect,
+    kind: state.kind,
+    dependencies: Object.freeze(Object.keys(state.dependencies)),
+    get requirements() { return (inspection ??= inspectExpression(expression)).requirements },
+    get extensions() { return (inspection ??= inspectExpression(expression)).extensions },
+    origin: Object.freeze(ast?.kind === "column"
+      ? { kind: "column", tableName: ast.tableName, columnName: ast.columnName }
+      : { kind: "expression", operation: ast?.kind ?? "unboundColumn" })
+  }
+  return Object.freeze(column)
+}
+
+const descriptions = new WeakMap<Expression.Any, ExpressionMetadata>()
+
+/** Describe a scalar on its own. Use compile(plan).columns for context-sensitive facts. */
+export function describeExpression<Value extends Expression.Any>(expression: Value): ExpressionMetadata<Value>
+export function describeExpression(expression: Expression.Any): ExpressionMetadata {
+  let metadata = descriptions.get(expression)
+  if (!metadata) {
+    metadata = describe(expression, projectionScope({}, trueFormula()), {})
+    descriptions.set(expression, metadata)
+  }
+  return metadata
 }
 
 /** Used by both derived sources and executors. Never retains rendered SQL or invocation params. */
@@ -253,44 +340,9 @@ export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColu
   const projections = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
   validateProjections(projections)
   const scope = projectionScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions)
-  let facts: RuntimeContext | undefined
-  const describe = (
-    { path, alias, expression }: FlattenedProjection,
-    current: ProjectionScope
-  ): ProjectionColumn => {
-    const state = expression[Expression.TypeId]
-    const ast = astOf(expression)
-    let schema: Schema.Top | undefined
-    const column: ProjectionColumn = {
-      alias,
-      path: Object.freeze(path),
-      codec: expressionRuntimeSchema(expression, current) ?? Schema.Unknown,
-      get resultSchema() {
-        if (ast.kind === "case") {
-          return schema ??= unionSchema(current.branches(ast).map((branch) =>
-            describe({ path, alias, expression: branch.expression }, branch.context).resultSchema
-          ))
-        }
-        return schema ??= columnResultSchema(
-          column,
-          predicateKeyOfExpression(expression),
-          current === scope ? facts ??= analyzeFormula(scope.assumptions) : analyzeFormula(current.assumptions),
-          ast.kind === "scalarSubquery" ? current.scalar(ast.plan).resultSchema : inherited.get(state)?.resultSchema
-        )
-      },
-      dbType: state.dbType,
-      driverValueMapping: state.driverValueMapping,
-      nullability: effectiveNullability(expression, current),
-      dialect: state.dialect,
-      kind: state.kind,
-      dependencies: Object.freeze(Object.keys(state.dependencies)),
-      origin: ast.kind === "column"
-        ? { kind: "column", tableName: ast.tableName, columnName: ast.columnName }
-        : { kind: "expression", operation: ast.kind }
-    }
-    return Object.freeze(column)
-  }
-  const columns = projections.map((projection) => describe(projection, scope))
+  const columns = projections.map(({ path, alias, expression }) =>
+    describe(expression, scope, { alias, path: Object.freeze(path) })
+  )
   columnsByPlan.set(plan, Object.freeze(columns))
   return columns
 }

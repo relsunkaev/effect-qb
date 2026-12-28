@@ -3,12 +3,22 @@ import * as Option from "effect/Option"
 import * as SqlClient from "effect/sql/SqlClient"
 import type * as SqlError from "effect/sql/SqlError"
 import * as Stream from "effect/Stream"
+import { isBoundQuery } from "../compiler.js"
 import type { Driver, DriverResult } from "../executor.js"
 import type { RenderedQuery } from "../renderer.js"
 import type { FlatRow } from "../row-decoder.js"
 
+// MySQL rejects transaction control over the binary prepared-statement protocol.
+// These compiler-generated statements have no values to interpolate.
+const transactionControl = (query: RenderedQuery<unknown>) =>
+  query.dialect === "mysql" && query.params.length === 0 && isBoundQuery(query) &&
+  query.analysis.capabilities.includes("transaction")
+
 const execute = (query: RenderedQuery<unknown>) =>
-  Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe<FlatRow>(query.sql, [...query.params]))
+  Effect.flatMap(SqlClient.SqlClient, (sql) => {
+    const statement = sql.unsafe<FlatRow>(query.sql, [...query.params])
+    return transactionControl(query) ? statement.unprepared : statement
+  })
 
 export const streamFromSqlClient = <Dialect extends string>(
   query: RenderedQuery<unknown, Dialect>
@@ -33,7 +43,9 @@ export const sqlClientDriver = <Dialect extends string>(
   stream: streamFromSqlClient,
   ...(toResult && {
     executeResult: (query: RenderedQuery<unknown, Dialect>) =>
-      Effect.flatMap(SqlClient.SqlClient, (sql) =>
-        Effect.map(sql.unsafe<FlatRow>(query.sql, [...query.params]).raw, toResult))
+      transactionControl(query)
+        ? Effect.map(execute(query), toResult)
+        : Effect.flatMap(SqlClient.SqlClient, (sql) =>
+          Effect.map(sql.unsafe<FlatRow>(query.sql, [...query.params]).raw, toResult))
   })
 })

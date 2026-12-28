@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect"
-import type { SchemaModel } from "effect-qb/postgres/metadata"
+import type { CatalogModel } from "./postgres-catalog-graph.js"
 
 import { objectKey } from "./postgres-catalog-refs.js"
 import type { EffectDbConfig } from "./postgres-config.js"
@@ -16,9 +16,9 @@ export const managedMigrationTableKey = (tableName: string): string => {
 }
 
 export const withoutManagedMigrationTable = (
-  model: SchemaModel,
+  model: CatalogModel,
   migrationTableName: string
-): SchemaModel => {
+): CatalogModel => {
   const ignoredKey = managedMigrationTableKey(migrationTableName)
   return {
     ...model,

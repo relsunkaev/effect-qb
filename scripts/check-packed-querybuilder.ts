@@ -1,4 +1,4 @@
-import { verifyRuntimeBundles } from "./check-runtime-bundles.js"
+import { verifyDatabaseBundles, verifyRuntimeBundles } from "./check-runtime-bundles.js"
 import { build } from "esbuild"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -103,12 +103,17 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   for (const name of consumers) {
     await Bun.write(join(consumerDir, `use-${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}-consumer.ts`)))
   }
-  for (const fixture of ["conformance/scenarios.ts", "types/conformance-types.ts"]) {
+  const conformanceTypes = [
+    "types/conformance-types.ts", "types/ddl-conformance-types.ts", "types/write-conformance-types.ts",
+    "types/recursive-cte-types.ts", "types/projection-metadata-types.ts", "types/compiled-execution-types.ts",
+    "types/window-defaults-types.ts", "types/json-mutation-schema-types.ts"
+  ]
+  for (const fixture of ["conformance/scenarios.ts", "conformance/ddl.ts", "conformance/writes.ts", ...conformanceTypes]) {
     await Bun.write(join(consumerDir, fixture), Bun.file(join(cwd, "test", "public", fixture)))
   }
   await Bun.write(join(consumerDir, "tsconfig.schema-consumer.json"), JSON.stringify({
     compilerOptions: { ...compilerOptions, noEmit: true },
-    files: [...consumers.map((name) => `use-${name}.ts`), "types/conformance-types.ts"]
+    files: [...consumers.map((name) => `use-${name}.ts`), ...conformanceTypes]
   }))
   await run([tsgo, "-p", "tsconfig.schema-consumer.json"], consumerDir)
 }
@@ -235,6 +240,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
       dependencies: {
         "effect": effectVersion,
         "@effect/sql-sqlite-node": effectVersion,
+        "@effect/sql-mysql2": effectVersion,
         "@effect/sql-pg": effectVersion,
         "@effect/platform-node": effectVersion,
         "@effect/platform-node-shared": effectVersion,
@@ -418,8 +424,9 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
     const installedQuerybuilder = join(consumerDir, "node_modules", "effect-qb")
     await verifyDeclarations(consumerDir, true)
     console.log(await verifyRuntimeBundles(installedQuerybuilder))
+    console.log(await verifyDatabaseBundles(join(consumerDir, "node_modules", "effect-db")))
     await verifyCompositeConsumer(consumerDir)
-    for (const fixture of ["live.ts", "node.ts"]) {
+    for (const fixture of ["live.ts", "live-write.ts", "live-ddl.ts", "node.ts"]) {
       await Bun.write(join(consumerDir, "conformance", fixture), Bun.file(join(cwd, "test", "public", "conformance", fixture)))
     }
     await run([tsgo, "-p", "tsconfig.json"], consumerDir)

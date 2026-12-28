@@ -11,6 +11,7 @@ import type {
 } from "./dsl-expression-types.js"
 import type { QueryDialectProfile } from "./literal.js"
 import * as Q from "./plan.js"
+import { visitQuery } from "./visitor.js"
 
 // Only references to the outer scope escape a subquery.
 const dependencies = (plan: Q.Plan.Any) => Object.fromEntries(
@@ -45,7 +46,7 @@ export const bindSubqueries = <
     dialect: dialectOf<P, Dialect>(plan, profile.dialect),
     kind: "scalar",
     dependencies: dependencies(plan)
-  }, { kind: "exists", plan })
+  }, { kind: "exists", plan, visitQuery })
 
   const scalar = <P extends Q.Plan.Any>(
     plan: ScalarSubqueryInput<P, Dialect>
@@ -66,7 +67,7 @@ export const bindSubqueries = <
       dialect: dialectOf<P, Dialect>(plan, profile.dialect),
       kind: "scalar",
       dependencies: dependencies(plan)
-    }, { kind: "scalarSubquery", plan })
+    }, { kind: "scalarSubquery", plan, visitQuery })
   }
 
   type Input<L extends Q.ExpressionInput> = DialectAsExpression<L, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
@@ -98,7 +99,7 @@ export const bindSubqueries = <
     value: L, plan: Operand<L, P, "in">
   ) => {
     const left = toExpression(value)
-    return predicate<Input<L>, P, Ast.InSubqueryNode<Input<L>, P>>(left, plan, { kind: "inSubquery", left, plan })
+    return predicate<Input<L>, P, Ast.InSubqueryNode<Input<L>, P>>(left, plan, { kind: "inSubquery", left, plan, visitQuery })
   }
 
   const quantified = <Kind extends "comparisonAny" | "comparisonAll">(kind: Kind) =>
@@ -107,7 +108,7 @@ export const bindSubqueries = <
     ) => {
       const left = toExpression(value)
       return predicate<Input<L>, P, Ast.QuantifiedComparisonNode<Kind, Op, Input<L>, P>>(
-        left, plan, { kind, operator, left, plan }
+        left, plan, { kind, operator, left, plan, visitQuery }
       )
     }
 

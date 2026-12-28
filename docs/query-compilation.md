@@ -60,6 +60,7 @@ type Engines = Query.DialectsOf<typeof bySku.plan>
 type Syntax = Query.RequirementsOf<typeof bySku.plan>
 
 const info = Query.analyze(bySku.plan)
+const reused = lookup.analysis === a.analysis // true
 const fields = Analysis.projections(bySku.plan)
 const sources = new Set<string>()
 Query.visit(bySku.plan, { table: ({ physicalName }) => { sources.add(physicalName) } })
@@ -69,13 +70,44 @@ The visitor follows derived sources, CTEs, expressions and nested statements.
 A scope identifies a statement during that traversal. Use `tables` to
 distinguish logical names, aliases and physical names. `parameters` counts
 logical occurrences and can differ from `lookup.parameterCount`, the final
-number of driver values.
+number of driver values. Compiled statements and their bound calls share
+an immutable analysis. Execution policies run on every call.
+
+`info.deterministicOrdering` is a conservative check. It recognizes a
+single table ordered by plain columns including its full, immediate primary
+key. A result of `false` means the analyzer cannot prove a total order.
+Joins, grouping, set operations and computed order expressions need separate
+reasoning.
 
 Read and write capabilities describe what a query does. Requirements
 describe syntax such as `returning` or `rowLocking`. The type checker keeps
 possible requirements of dynamic branches, while analysis reports the chosen
 branch. The renderer checks engine support again for untyped callers.
 `effect-qb/query` also exposes the builders as direct named imports.
+
+## Refer to a recursive query
+
+Give `Query.withRecursive` an initial selection, a name and a function that
+builds the next step. The callback receives the current result as a typed
+source. The compiler combines the two selections with `UNION ALL`. Keep the
+reference inside the step and supply a stopping condition.
+
+```ts
+import { Function as F } from "effect-qb"
+
+const sequence = Query.withRecursive(Query.select({ n: Query.literal(1) }), "seq", self =>
+  Query.select({ n: F.add(self.n, 1) }).pipe(
+    Query.from(self),
+    Query.where(Query.lt(self.n, 3))
+  )
+)
+const numbers = Query.select({ n: sequence.n }).pipe(
+  Query.from(sequence),
+  Query.orderBy(sequence.n)
+)
+```
+
+This query returns 1, 2 and 3 on PostgreSQL, MySQL and SQLite.
 
 ## Reuse a result schema
 
@@ -84,11 +116,17 @@ const rowSchema = Query.resultSchema(bySku.plan)
 const valid = Schema.is(rowSchema)({ sku: "a", details: { stock: 12 } })
 const projection = Projection.compile(bySku.plan)
 const columns = projection.columns
+const metadata = projection.metadata
+const details = Projection.describe(products.details)
 ```
 
 The schema describes a **decoded** row. Whole JSON columns retain their Effect
 transforms, so stock is a number here. Selecting a JSON path returns the stored
 shape. Validation of a decoded row does not decode it a second time.
+If a database collation considers `Open` equal to `open`, an equality
+predicate can produce rows outside an inferred literal type. The decoder
+reports a `RowDecodeError` for these rows. Use a comparison with matching
+case sensitivity when relying on literal narrowing.
 
 Key and path existence checks return SQL `NULL` for a SQL `NULL` document.
 An absent key in a present document returns `false`. For mutations, a lone
@@ -101,7 +139,9 @@ For a custom driver, `projection.decode(bound, flatRow, options)` and
 `projection.decodeRows(bound, flatRows, options)` take the current rendered
 layout and invocation. Built-in executors already handle this step.
 Per-plan metadata includes aliases, nested paths, codecs, origins and
-nullability. Invocation parameters and stream offsets belong to individual
+nullability. Use `Projection.describe(expression)` for an individual
+expression. Its SQL requirements and extensions include nested operations.
+Invocation parameters and stream offsets belong to individual
 runs. A stream can fail after earlier rows have been delivered.
 
 Some native driver types need a mapping at the result boundary. For example,
@@ -168,6 +208,7 @@ The query builder has no dependency on the migration CLI. PostgreSQL object
 discovery, snapshots, planning and replay live in
 [effect-db](../packages/database/README.md).
 
+See the [foundation acceptance criteria](foundations.md) for the release checks.
 When adding a feature, include a representative public call and independent
 expected results in the [conformance suite](../test/public/conformance/).
 Check its inferred output, unsupported calls, rendered SQL, driver result and

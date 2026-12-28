@@ -2,10 +2,20 @@ import { Query, Scalar } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import * as My from "effect-qb/mysql"
 import {
-  allIds, arrays, byTitle, docs, fromDocs, fromView, grouped, insertDoc, joined, maybeFirst, nestedPages, onlyFirst, pageSize,
+  analysis, description, metadata, sequence, magnitudes, allIds, arrays, byTitle, docs, fromDocs, fromView, grouped, insertDoc, joined, maybeFirst, nestedPages, onlyFirst, pageSize,
   read, readIds, readWhere, returnId, rows, score, token, updateDoc, withExtra
 } from "./dist/query.js"
 
+const title: typeof description.resultSchema.Type = "page"
+// @ts-expect-error The public declaration retains the column application type.
+const invalidTitle: typeof description.resultSchema.Type = 2
+const required: readonly Query.SqlFeature[] = metadata.requirements
+const deterministic: boolean = analysis.deterministicOrdering
+const magnitude: number = ({} as Query.ResultRow<typeof magnitudes>).magnitude
+const numbers = Query.select({ n: sequence.n }).pipe(Query.from(sequence))
+const third: Query.ResultRow<typeof numbers> = { n: 3 }
+// @ts-expect-error recursive steps preserve the numeric column
+const wrongNumber: Query.ResultRow<typeof numbers> = { n: "3" }
 const id: number = ({} as Query.ResultRow<typeof readIds>).id
 const body: string | null = ({} as Query.ResultRow<typeof joined>).body
 const rank: Scalar.RuntimeOf<typeof score> = 0.5

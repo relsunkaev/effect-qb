@@ -30,6 +30,7 @@ current public API.
 
 ## Maintaining the repository
 
+- [SQL foundation acceptance criteria](foundations.md) and release evidence.
 - Implementation owners: [query DSL](dsl-ownership.md),
   [renderers](renderer-ownership.md), and [datatypes](datatype-ownership.md).
 - [Release workflow](releases.md): preparation versus publication.

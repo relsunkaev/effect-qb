@@ -20,6 +20,7 @@ import { isSchemaExpression, type SchemaExpression } from "../internal/schema-ex
 import { containsCheckSubquery, type CheckSubqueryGuard } from "../internal/table.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { type as postgresType } from "./type.js"
+import type { PgType } from "./internal/routine.js"
 import { validateIdentifier } from "./internal/schema-identifier.js"
 
 export const DomainTypeId: unique symbol = Symbol.for("effect-qb/SchemaManagement/Domain")
@@ -115,7 +116,7 @@ const DomainProto = {
     const kind = `${quoteDoubleQuotedIdentifier(this.schemaName)}.${quoteDoubleQuotedIdentifier(this.name)}`
     const base = this.base.metadata.dbType
     return {
-      ...postgresType.domain(kind, base),
+      ...postgresType.domain(kind, base as PgType),
       codec: this.schema,
       driverValueMapping: this.base.metadata.driverValueMapping ?? base.driverValueMapping,
       domainNotNull: this.notNull || ("domainNotNull" in base && base.domainNotNull === true),

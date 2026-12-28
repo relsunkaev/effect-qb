@@ -6,7 +6,7 @@ export {
 } from "../internal/postgres-catalog-snapshot.js"
 export {
   dependencies, graph, cyclicForeignKeys, identity, schemasOf,
-  type CatalogModel, type ObjectId, type CatalogId, type Dependency, type EdgeKind
+  type CatalogModel, type Extension, type ObjectId, type CatalogId, type Dependency, type EdgeKind
 } from "../internal/postgres-catalog-graph.js"
 export { objectKey } from "../internal/postgres-catalog-refs.js"
 export { decodeEffect } from "../internal/postgres-catalog-sql.js"

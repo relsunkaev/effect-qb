@@ -2,37 +2,46 @@ import type { ColumnModel, DomainModel, SchemaModel } from "effect-qb/postgres/m
 
 import { objectKey, parseQualifiedNameLiteral } from "./postgres-catalog-refs.js"
 import { comparableDefault, comparableDomainCheck } from "./postgres-default.js"
-import type { PendingChange } from "./postgres-operation.js"
+import { validateConstraint, type PendingChange } from "./postgres-operation.js"
 import { qualify, quote } from "./postgres-schema-sql.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "./postgres-type-utils.js"
 
 type Check = DomainModel["checks"][number]
-const constraint = ({ name, sql }: Check) => `constraint ${quote(name)} check (${sql})`
+const constraint = ({ name, sql, validated }: Check) =>
+  `constraint ${quote(name)} check (${sql})${validated === false ? " not valid" : ""}`
 const qualified = (domain: DomainModel) => qualify(domain.schemaName, domain.name)
 
-const createDomain = (domain: DomainModel): string => [
-  `create domain ${qualified(domain)} as ${domain.baseType}`,
-  ...(domain.defaultSql !== undefined ? [`default ${domain.defaultSql}`] : []),
-  ...(domain.nullable ? [] : ["not null"]),
-  ...domain.checks.map(constraint)
-].join(" ")
+export const renderCreateDomain = (domain: DomainModel): string => {
+  const create = [
+    `create domain ${qualified(domain)} as ${domain.baseType}`,
+    ...(domain.defaultSql !== undefined ? [`default ${domain.defaultSql}`] : []),
+    ...(domain.nullable ? [] : ["not null"]),
+    ...domain.checks.filter(c => c.validated !== false).map(constraint)
+  ].join(" ")
+  const staged = domain.checks.filter(c => c.validated === false)
+  return [create, ...staged.map(check => `alter domain ${qualified(domain)} add ${constraint(check)}`)].join(";\n")
+}
 
-const alterDomain = (before: DomainModel, after: DomainModel): string => {
+const sameCheck = (check: Check, domain: DomainModel) =>
+  comparableDomainCheck(domain.checks.find(current => current.name === check.name)?.sql, domain.baseType) ===
+    comparableDomainCheck(check.sql, domain.baseType)
+
+const domainChanges = (before: DomainModel, after: DomainModel) => ({
+  added: after.checks.filter(check => !sameCheck(check, before)),
+  removed: before.checks.filter(check => !sameCheck(check, after)),
+  defaultChanged: comparableDefault(before.defaultSql, after.baseType) !== comparableDefault(after.defaultSql, after.baseType),
+  nullableChanged: before.nullable !== after.nullable
+})
+
+export const renderAlterDomain = (before: DomainModel, after: DomainModel): string => {
+  const { added, removed, defaultChanged, nullableChanged } = domainChanges(before, after)
   const commands: string[] = []
-  const normalize = (sql?: string) => comparableDefault(sql, after.baseType)
-  const changed = (check: Check, other: DomainModel) =>
-    comparableDomainCheck(other.checks.find(current => current.name === check.name)?.sql, after.baseType) !==
-      comparableDomainCheck(check.sql, after.baseType)
-  for (const check of before.checks) {
-    if (changed(check, after)) commands.push(`drop constraint ${quote(check.name)}`)
-  }
-  if (normalize(before.defaultSql) !== normalize(after.defaultSql)) {
+  for (const check of removed) commands.push(`drop constraint ${quote(check.name)}`)
+  if (defaultChanged) {
     commands.push(after.defaultSql === undefined ? "drop default" : `set default ${after.defaultSql}`)
   }
-  if (before.nullable !== after.nullable) commands.push(after.nullable ? "drop not null" : "set not null")
-  for (const check of after.checks) {
-    if (changed(check, before)) commands.push(`add ${constraint(check)}`)
-  }
+  if (nullableChanged) commands.push(after.nullable ? "drop not null" : "set not null")
+  for (const check of added) commands.push(`add ${constraint(check)}`)
   return commands.map(command => `alter domain ${qualified(after)} ${command}`).join(";\n")
 }
 
@@ -57,7 +66,6 @@ export const diffDomains = (source: SchemaModel, database: SchemaModel): readonl
     if (!before) {
       changes.push({
         kind: "createDomain", object, key, after, summary: `create domain ${key}`,
-        sql: createDomain(after), rollbackSql: `drop domain ${qualified(after)}`,
         safe: true, destructive: false
       })
     } else if (canonicalizePostgresTypeName(before.baseType) !== canonicalizePostgresTypeName(after.baseType)) {
@@ -66,10 +74,20 @@ export const diffDomains = (source: SchemaModel, database: SchemaModel): readonl
         safe: false, destructive: false
       })
     } else {
-      const sql = alterDomain(before, after)
-      if (sql) changes.push({
-        kind: "alterDomain", object, key, before, after, summary: `alter domain ${key}`,
-        sql, rollbackSql: alterDomain(after, before), safe: false, destructive: false
+      // ALTER only replaces changed checks. Unchanged checks retain their
+      // current state until a separate VALIDATE scans existing values.
+      const checks = after.checks.map(check => {
+        const current = before.checks.find(previous => previous.name === check.name)
+        if (!current || !sameCheck(current, after)) return check
+        if (current.validated === false && check.validated !== false) {
+          changes.push(validateConstraint(object, current.name, { ...current, kind: "domainCheck" }))
+        }
+        return current
+      })
+      const { added, removed, defaultChanged, nullableChanged } = domainChanges(before, after)
+      if (added.length || removed.length || defaultChanged || nullableChanged) changes.push({
+        kind: "alterDomain", object, key, before, after: { ...after, checks }, summary: `alter domain ${key}`,
+        safe: false, destructive: false
       })
     }
   }
@@ -78,7 +96,6 @@ export const diffDomains = (source: SchemaModel, database: SchemaModel): readonl
     const { object, key } = identity(before)
     changes.push({
       kind: "dropDomain", object, key, before, summary: `drop domain ${key}`,
-      sql: `drop domain ${qualified(before)}`, rollbackSql: createDomain(before),
       safe: false, destructive: true
     })
   }

@@ -15,6 +15,32 @@ const people = Table.make("people", {
 const ids = Q.select({ id: people.id }).pipe(Q.from(people))
 
 describe("query analysis", () => {
+  test("ordering requires a complete key of a single table, including when aliased", () => {
+    const links = Table.make("links", { ownerId: Column.int(), itemId: Column.int() }).pipe(
+      Table.primaryKey((t) => [t.ownerId, t.itemId])
+    )
+    const alias = Table.alias(links, "mine")
+    const partial = Q.select(alias.columns).pipe(Q.from(alias), Q.orderBy(alias.ownerId))
+    expect(Q.analyze(ids).deterministicOrdering).toBe(false)
+    expect(Q.analyze(ids.pipe(Q.orderBy(people.id))).deterministicOrdering).toBe(true)
+    expect(Q.analyze(ids.pipe(Q.orderBy(people.name))).deterministicOrdering).toBe(false)
+    expect(Q.analyze(partial).deterministicOrdering).toBe(false)
+    expect(Q.analyze(partial.pipe(Q.orderBy(alias.itemId, "desc"))).deterministicOrdering).toBe(true)
+    const joined = ids.pipe(Q.leftJoin(links, Q.eq(links.ownerId, people.id)), Q.orderBy(people.id))
+    expect(Q.analyze(joined).deterministicOrdering).toBe(false)
+  })
+
+  test("exposes immutable analysis snapshots without freezing the input plan", () => {
+    const report = Q.analyze(ids)
+    expect(Object.isFrozen(report)).toBe(true)
+    expect(Object.isFrozen(report.tables)).toBe(true)
+    expect(Object.isFrozen(report.tables[0])).toBe(true)
+    expect(Object.isFrozen(report.dependencies[0])).toBe(true)
+    const deletion = Q.analyze(Q.delete(people))
+    expect(Object.isFrozen(deletion.unboundedMutations[0]!.tables)).toBe(true)
+    expect(ids.pipe(Q.orderBy(people.id))).toBeDefined()
+  })
+
   test("detects writes inside predicate subqueries without exposing values", () => {
     const changed = Q.insert(people, { id: 7, name: "private payload" }).pipe(
       Q.returning({ id: people.id }),

@@ -3,6 +3,7 @@ import { validateIdentifier } from "./schema-identifier.js"
 /** A view in the normalized catalog. SQL contains only its defining query. */
 export interface ViewModel {
   readonly kind: "view"
+  readonly extensions?: readonly string[]
   readonly name: string
   readonly schemaName?: string | undefined
   readonly sql: string

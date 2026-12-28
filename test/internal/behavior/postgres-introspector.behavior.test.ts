@@ -23,7 +23,8 @@ describe("postgres introspector", () => {
           ] as unknown as ReadonlyArray<Row>)
         }
         if (statement.includes("from pg_catalog.pg_type t") || statement.includes("from pg_class v") ||
-          statement.includes("from pg_catalog.pg_sequence s")) {
+          statement.includes("from pg_catalog.pg_sequence s") || statement.includes("from pg_catalog.pg_extension e") ||
+          statement.includes("from pg_catalog.pg_namespace")) {
           return Effect.succeed([] as ReadonlyArray<Row>)
         }
         if (statement.includes("from pg_attribute a")) {
@@ -115,9 +116,9 @@ describe("postgres introspector", () => {
       unsafe(statement: string) {
         if (statement.includes("from pg_catalog.pg_type t")) {
           return Effect.succeed([
-            { ...row, check_name: "min", check_sql: "VALUE > 0" },
-            { ...row, check_name: "max", check_sql: "VALUE <= 100" },
-            { ...row, schema_name: "other", check_name: null, check_sql: null }
+            { ...row, check_name: "min", check_sql: "VALUE > 0", validated: true },
+            { ...row, check_name: "max", check_sql: "VALUE <= 100", validated: false },
+            { ...row, schema_name: "other", check_name: null, check_sql: null, validated: null }
           ])
         }
         return Effect.succeed([])
@@ -127,7 +128,7 @@ describe("postgres introspector", () => {
     expect(model.domains).toEqual([
       {
         kind: "domain", managed: false, schemaName: "billing", name: "Count", baseType: "integer", nullable: true, defaultSql: "1",
-        checks: [{ name: "min", sql: "VALUE > 0" }, { name: "max", sql: "VALUE <= 100" }]
+        checks: [{ name: "min", sql: "VALUE > 0" }, { name: "max", sql: "VALUE <= 100", validated: false }]
       },
       {
         kind: "domain", managed: false, schemaName: "other", name: "Count", baseType: "integer", nullable: true, defaultSql: "1",

@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Graph from "effect/Graph"
 import * as Path from "effect/Path"
+import * as Schema from "effect/Schema"
 import { Column, Query, Table } from "#standard"
 import * as Pg from "#postgres"
 import { fromDiscoveredValues, toTableModel, normalizeSequenceOptions, type TableModel } from "effect-qb/postgres/metadata"
@@ -195,6 +196,20 @@ const pull = (model: Catalog.CatalogModel, tables?: string[]) => Effect.runPromi
   )
 )
 
+test("pull warns when declarations would require validating staged constraints", async () => {
+  const model = fixture()
+  const plan = await pull({
+    ...model,
+    domains: model.domains!.map(domain => ({
+      ...domain, checks: domain.checks.map(check => ({ ...check, validated: false }))
+    })),
+    tables: model.tables.map(table => ({
+      ...table, options: table.options.map(option => option.kind === "foreignKey" ? { ...option, validated: false } : option)
+    }))
+  })
+  expect(plan.warnings?.filter(note => note.includes("NOT VALID"))).toHaveLength(2)
+})
+
 test("pull produces executable domain, sequence and opted-in view declarations", async () => {
   const original = fixture()
   const model: Catalog.CatalogModel = {
@@ -379,4 +394,51 @@ test("successive pulls reuse cyclic foreign keys and preserve expressions that n
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("external extension requirements survive declaration discovery, filters and version 1 snapshots", async () => {
+  const payload = Pg.Column.jsonb(Schema.Struct({ amount: Schema.Number })).pipe(Pg.Column.checkJsonSchema())
+  const entries = Table.make("entries", { payload })
+  const email = Pg.Type.define({ name: "citext", extension: "citext", schema: Schema.String })
+  const users = Table.make("customers", { address: email.column() })
+  const status = Pg.View.make("status", Query.select({
+    ok: Pg.Jsonb.matchesSchema(entries.payload, { type: "object" })
+  }).pipe(Query.from(entries)))
+  const domain = Pg.Schema.make("public").domain("payload", payload)
+  const source = fromDiscoveredValues([entries, users, status, domain, Table.make("independent", { id: Column.int() })])
+  const declared = Catalog.fromModel(source)
+  expect(declared.extensions).toBeUndefined()
+  const restored = Catalog.toModel(await Effect.runPromise(Catalog.decodeEffect(Catalog.encode(declared))))
+  const missing = planPostgresSchemaDiff(restored, { ...empty, extensions: [] })
+  expect(missing.manualChanges.filter(c => c.object.kind === "extension").map(c => c.key).sort())
+    .toEqual(["citext", "pg_jsonschema"])
+  expect(missing.manualChanges.filter(c => c.object.kind !== "extension").map(c => c.object.name).sort())
+    .toEqual(["customers", "entries", "payload", "status"])
+  expect(missing.safeChanges.filter(c => c.kind === "createTable").map(c => c.object.name)).toEqual(["independent"])
+  const extensions = ["citext", "pg_jsonschema"].map(name => ({
+    kind: "extension" as const, name, schemaName: "tools", version: "2.3"
+  }))
+  const installed = { ...empty, extensions }
+  expect(planPostgresSchemaDiff(restored, installed).manualChanges).toHaveLength(0)
+  expect(planPostgresSchemaDiff(empty, installed).changes).toHaveLength(0)
+  const filtered = filterSchemaModel({ ...restored, extensions }, { tables: ["entries"] })
+  const catalog = Catalog.fromModel(filtered)
+  const edges = Catalog.dependencies(Catalog.toModel(Catalog.decode(Catalog.encode(catalog))))
+  expect(edges).toContainEqual({
+    object: { kind: "table", schema: "public", name: "entries" },
+    requires: { kind: "extension", schema: "tools", name: "pg_jsonschema" },
+    kind: "extension"
+  })
+  expect(edges).toContainEqual({
+    object: { kind: "extension", schema: "tools", name: "pg_jsonschema" },
+    requires: { kind: "schema", schema: "tools", name: "tools" },
+    kind: "schema"
+  })
+  expect(() => Catalog.fromModel({ ...installed, extensions: [...extensions, { ...extensions[0]!, schemaName: "other" }] }))
+    .toThrow("Duplicate extension")
+  expect(() => Catalog.decode(JSON.stringify({ ...catalog, extensions: [{ ...extensions[0], managed: true }] })))
+    .toThrow()
+  const moved = planPostgresSchemaDiff(installed, { ...empty, extensions: extensions.map(item => ({ ...item, schemaName: "other" })) })
+  expect(moved.manualChanges).toHaveLength(2)
+  expect(moved.executableChanges).toEqual([])
 })

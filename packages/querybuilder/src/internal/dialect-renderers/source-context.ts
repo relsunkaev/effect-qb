@@ -15,10 +15,8 @@ const casedColumnName = (
   tableName?: string
 ): string => {
   if (tableName !== undefined) {
-    const mapped = state.sourceNames?.get(tableName)?.columns.get(columnName)
-    if (mapped !== undefined) {
-      return mapped
-    }
+    const source = state.sourceNames?.get(tableName)
+    if (source) return source.columns.get(columnName) ?? columnName
   }
   return Casing.applyCategory(state.casing, "columns", columnName)
 }
@@ -103,10 +101,9 @@ const registerSourceReference = (
     return
   }
   if ("columns" in source && typeof source.columns === "object" && source.columns !== null) {
-    state.sourceNames?.set(tableName, {
-      tableName,
-      columns: new Map(Object.keys(source.columns).map((columnName) => [columnName, columnName] as const))
-    })
+    // Only physical tables need a name mapping. Local references already use
+    // the emitted aliases, which can differ from the keys of source.columns.
+    state.sourceNames?.set(tableName, { tableName, columns: new Map() })
   }
 }
 

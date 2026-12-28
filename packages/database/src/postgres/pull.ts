@@ -2417,6 +2417,14 @@ export const planPostgresPullEffect = (
   const databaseTablesByKey = new Map(database.tables.map((table) => [schemaObjectKey(table.schemaName, table.name), table]))
   const databaseEnumsByKey = new Map(database.enums.map((enumType) => [schemaObjectKey(enumType.schemaName, enumType.name), enumType]))
   const warnings = [...foreignKeyCycleWarnings(database.tables)]
+  for (const owner of [...database.tables, ...database.domains ?? []]) {
+    const constraints = owner.kind === "table" ? owner.options : owner.checks
+    for (const constraint of constraints) {
+      if (typeof constraint !== "object" || !constraint || !("validated" in constraint) || constraint.validated !== false) continue
+      const name = [owner.schemaName ?? "public", owner.name, constraint.name ?? "(unnamed)"].map(renderSqlIdentifier).join(".")
+      warnings.push(`${name} is NOT VALID. Generated declarations request validation. Use a snapshot to preserve the pending state.`)
+    }
+  }
   const context: RenderContext = {
     bindingByKey,
     domains: new Map((database.domains ?? []).map((domain) => [schemaObjectKey(domain.schemaName, domain.name), domain])),

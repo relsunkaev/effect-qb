@@ -1,6 +1,7 @@
 import * as Query from "./query/plan.js"
 import { analyze } from "./query/analysis.js"
-import { assertBound } from "./parameter.js"
+import { assertComplete } from "./query/completeness.js"
+import { assertBound, templateAnalysis } from "./parameter.js"
 import { supportsFeature, supportsStandardFeature, UnsupportedCapabilityError } from "./query/requirements.js"
 import * as Expression from "./scalar.js"
 import { flattenSelection, type Projection, validateProjections } from "./projections.js"
@@ -115,19 +116,25 @@ const makeRenderer = <Dialect extends string>(
   if (typeof render !== "function") {
     throw new Error(`Renderer.make requires an explicit render implementation for dialect: ${dialect}`)
   }
+  // Built-in renderers can reuse validation of the same immutable SELECT.
+  // Always re-render values and SQL. Custom renderers own their own plan semantics.
+  const checked = validate ? undefined : new WeakSet<object>()
   return {
     dialect,
     render(plan) {
       const engine: string = dialect
       let incompatible = false
-      if (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite") {
-        const analysis = analyze(plan)
+      if (!checked?.has(plan) && (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite")) {
+        const validated = templateAnalysis(plan)
+        const analysis = validated ?? analyze(plan)
+        if (!validated) assertComplete(analysis)
         for (const feature of analysis.requirements) {
-          if (engine === "standard" ? !supportsStandardFeature(feature) : !supportsFeature(engine, feature)) {
+          if (engine === "standard" ? !supportsStandardFeature(feature) : !supportsFeature(engine, feature, analysis.requirements)) {
             throw new UnsupportedCapabilityError(engine, feature)
           }
         }
         incompatible = engine !== "standard" && !analysis.dialects.includes(engine)
+        if (!validated && !incompatible && analysis.statement === "select") checked?.add(plan)
       }
       // Keep more specific diagnostics from dialect serializers (e.g. unsupported DDL options).
       const rendered = render(plan)

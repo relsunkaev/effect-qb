@@ -274,20 +274,19 @@ export const concreteDialect = (...dialects: readonly (string | undefined)[]): s
 /** Collect the inputs and engine of a projection in one walk. */
 export const selectionMetadata = (selection: SelectionShape, dialect = "standard") => {
   const required = new Set<string>()
-  const visit = (value: SelectionShape): void => {
+  const visit = (value: SelectionShape): SelectionShape => {
     if (Expression.TypeId in value) {
       if (dialect === "standard") dialect = value[Expression.TypeId].dialect
       for (const tableName of Object.keys(value[Expression.TypeId].dependencies)) {
         required.add(tableName)
       }
-      return
+      return value
     }
-    for (const nested of Object.values(value)) {
-      visit(nested)
-    }
+    // Keep the plan's structure stable even if a caller reuses and edits their
+    // selection object. Expressions and their codecs retain their identity.
+    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, child]) => [key, visit(child)])))
   }
-  visit(selection)
-  return { required: [...required], dialect }
+  return { selection: visit(selection), required: [...required], dialect }
 }
 
 /** Extracts the single top-level expression from a scalar subquery selection. */

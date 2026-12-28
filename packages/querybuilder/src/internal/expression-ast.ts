@@ -183,30 +183,34 @@ export interface CaseNode<
   readonly else: Else
 }
 
+/** Subquery builders carry their own traversal so standalone projections
+ * over scalar columns can omit statement traversal from their bundle. */
+export interface Subquery<PlanValue extends Query.Plan.Any = Query.Plan.Any> {
+  readonly plan: PlanValue
+  readonly visitQuery: typeof import("./query/visitor.js").visitQuery
+}
+
 /** `exists (<subquery>)` expression node. */
 export interface ExistsNode<
   PlanValue extends Query.Plan.Any = Query.Plan.Any
-> {
+> extends Subquery<PlanValue> {
   readonly kind: "exists"
-  readonly plan: PlanValue
 }
 
 /** Scalar subquery expression node. */
 export interface ScalarSubqueryNode<
   PlanValue extends Query.Plan.Any = Query.Plan.Any
-> {
+> extends Subquery<PlanValue> {
   readonly kind: "scalarSubquery"
-  readonly plan: PlanValue
 }
 
 /** `value in (<subquery>)` expression node. */
 export interface InSubqueryNode<
   Left extends Expression.Any = Expression.Any,
   PlanValue extends Query.Plan.Any = Query.Plan.Any
-> {
+> extends Subquery<PlanValue> {
   readonly kind: "inSubquery"
   readonly left: Left
-  readonly plan: PlanValue
 }
 
 /** `value <op> any|all (<subquery>)` expression node. */
@@ -215,11 +219,10 @@ export interface QuantifiedComparisonNode<
   Operator extends "eq" | "neq" | "lt" | "lte" | "gt" | "gte" = "eq" | "neq" | "lt" | "lte" | "gt" | "gte",
   Left extends Expression.Any = Expression.Any,
   PlanValue extends Query.Plan.Any = Query.Plan.Any
-> {
+> extends Subquery<PlanValue> {
   readonly kind: Kind
   readonly operator: Operator
   readonly left: Left
-  readonly plan: PlanValue
 }
 
 /** Ordering term inside a window specification. */

@@ -31,6 +31,15 @@ if (change.kind === "addConstraint" && change.after.kind === "foreignKey") {
   // @ts-expect-error References are detached records, not runtime callbacks.
   change.after.references()
 }
+if (change.kind === "validateConstraint") {
+  const pending: false = change.before.validated
+  const validated: true = change.after.validated
+  const name: string = change.after.name
+  const kind: "check" | "domainCheck" | "foreignKey" = change.after.kind
+  void [pending, validated, name, kind]
+  // @ts-expect-error PostgreSQL cannot stage a primary key or unique constraint as NOT VALID.
+  const primary = change.before.kind === "primaryKey"
+}
 
 if (change.kind === "createIndex") {
   const unique: boolean | undefined = change.after.unique

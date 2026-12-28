@@ -6,7 +6,10 @@ import * as Schema from "effect/Schema"
 import * as SchemaIssue from "effect/SchemaIssue"
 
 import type * as Expression from "./scalar.js"
-import { projectionColumns, resultOperands, unionSchema, type ProjectionColumn } from "./projection-model.js"
+import {
+  projectionColumns, projectionMetadata, resultOperands, unionSchema,
+  type ProjectionColumn, type ProjectionMetadata
+} from "./projection-model.js"
 import { setProjectionPath, validateProjections, type Projection } from "./projections.js"
 import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
@@ -31,6 +34,8 @@ export interface DecodeOptions {
 
 export interface CompiledProjection<Row> {
   readonly columns: readonly ProjectionColumn[]
+  /** Selected expressions only. Use Query.analyze to include other clauses. */
+  readonly metadata: ProjectionMetadata
   /** Validates decoded, nested application rows. */
   readonly schema: Schema.Codec<Row>
   /** Normalize and decode a single driver row. */
@@ -63,8 +68,24 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
   }
   type Row = Query.ResultRow<P>
   let schema: Schema.Codec<Row> | undefined
+  let metadata: ProjectionMetadata | undefined
+  // Per-column unions lose correlations between fields from the same set arm.
+  const correlated = (resultOperands(plan)?.length ?? 0) > 1
+  let acceptsRow: ((input: unknown) => boolean) | undefined
+  const decode = (
+    rendered: Renderer.RenderedQuery<Row>, bound: readonly BoundColumn[],
+    row: FlatRow, options: DecodeOptions, index: number
+  ) => {
+    const value = decodeRow(rendered, bound, row, options, index)
+    if (correlated && bound.length && !(acceptsRow ??= Schema.is(compiled.schema))(value)) {
+      throw makeRowDecodeError(rendered, bound[0]!, index, row, "schema",
+        new Error("Decoded row does not match any set operand"))
+    }
+    return value
+  }
   const compiled: CompiledProjection<Row> = {
     columns,
+    get metadata() { return metadata ??= projectionMetadata(columns) },
     get schema() {
       if (schema) return schema
       const operands = resultOperands(plan)
@@ -73,12 +94,12 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
         : buildResultSchema<Row>(columns)
     },
     decode(rendered, row, options = {}) {
-      return decodeRow(rendered, bind(rendered.projections), row, options, options.rowOffset ?? 0)
+      return decode(rendered, bind(rendered.projections), row, options, options.rowOffset ?? 0)
     },
     decodeRows(rendered, rows, options = {}) {
       const bound = bind(rendered.projections)
       const offset = options.rowOffset ?? 0
-      return rows.map((row, index) => decodeRow(rendered, bound, row, options, offset + index))
+      return rows.map((row, index) => decode(rendered, bound, row, options, offset + index))
     }
   }
   projections.set(plan, Object.freeze(compiled))
@@ -174,13 +195,19 @@ export const formatRowDecodeError = (
   })}`
 }
 
-const compileColumn = (column: ProjectionColumn) => ({
-  column,
-  json: isJsonDbType(column.dbType),
-  transformed: Schema.toType(column.codec).ast !== column.codec.ast,
-  accepts: Schema.is(column.codec),
-  decode: Schema.decodeUnknownExit(column.codec as Schema.Decoder<unknown>)
-})
+const compileColumn = (column: ProjectionColumn) => {
+  const application = Schema.toType(column.codec)
+  return {
+    column,
+    json: isJsonDbType(column.dbType),
+    transformed: application.ast !== column.codec.ast,
+    accepts: Schema.is(column.codec),
+    decode: Schema.decodeUnknownExit(column.codec as Schema.Decoder<unknown>),
+    // An SQL collation can equate different strings. Never return a value
+    // outside the narrower application type promised by the query.
+    narrowed: column.resultSchema.ast === application.ast ? undefined : Schema.is(column.resultSchema)
+  }
+}
 
 interface BoundColumn {
   readonly projection: Projection
@@ -201,7 +228,12 @@ const decodeRow = <Row>(
       throw makeRowDecodeError(rendered, column, rowIndex, undefined, "schema",
         new Error(`Missing required projection alias '${alias}'`))
     }
-    setProjectionPath(decoded, path, decodeValue(rendered, column, rowIndex, row[alias], options))
+    const value = decodeValue(rendered, column, rowIndex, row[alias], options)
+    if (column.decoder.narrowed && !column.decoder.narrowed(value)) {
+      throw makeRowDecodeError(rendered, column, rowIndex, row[alias], "schema",
+        new Error("Decoded value does not match the query result schema"), value)
+    }
+    setProjectionPath(decoded, path, value)
   }
   return decoded as Row
 }

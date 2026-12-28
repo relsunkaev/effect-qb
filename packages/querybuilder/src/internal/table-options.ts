@@ -111,6 +111,8 @@ export type TableOptionSpec =
     }
   | {
       readonly kind: "foreignKey"
+      /** False for an existing PostgreSQL NOT VALID constraint. */
+      readonly validated?: boolean
       readonly columns: ColumnList
       readonly name?: string
       readonly references: () => {
@@ -127,6 +129,8 @@ export type TableOptionSpec =
     }
   | {
       readonly kind: "check"
+      /** False for an existing PostgreSQL NOT VALID constraint. */
+      readonly validated?: boolean
       readonly name: string
       readonly predicate: DdlExpressionLike
       readonly noInherit?: boolean

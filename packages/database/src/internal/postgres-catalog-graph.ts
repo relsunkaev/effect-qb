@@ -59,7 +59,8 @@ export const cyclicForeignKeys = (tables: readonly TableModel[]): ReadonlySet<Fo
 }
 
 export interface ObjectId {
-  readonly kind: "schema" | "enum" | "domain" | "sequence" | "table" | "view" | "external"
+  readonly kind: "schema" | "extension" | "enum" | "domain" | "sequence" | "table" | "view" | "external"
+  /** An extension has a database-wide name. Its schema is empty until introspection resolves it. */
   readonly schema: string
   readonly name: string
   readonly externalKind?: "relation" | "type" | "sequence"
@@ -68,10 +69,22 @@ export interface ObjectId {
 export interface Dependency {
   readonly object: ObjectId
   readonly requires: ObjectId
-  readonly kind: "schema" | "foreignKey" | "type" | "sequence" | "relation"
+  readonly kind: "schema" | "extension" | "foreignKey" | "type" | "sequence" | "relation"
 }
 
-export type CatalogModel = SchemaModel & { readonly schemas?: readonly string[] }
+/** Installed extensions are externally managed. Never generate CREATE, ALTER or DROP EXTENSION. */
+export interface Extension {
+  readonly kind: "extension"
+  readonly name: string
+  readonly schemaName: string
+  readonly version: string
+}
+
+export type CatalogModel = SchemaModel & {
+  readonly schemas?: readonly string[]
+  /** Absent on declarations and older snapshots where installed extensions are unknown. */
+  readonly extensions?: readonly Extension[]
+}
 
 type Named = { readonly schemaName?: string; readonly name: string }
 
@@ -108,6 +121,16 @@ export const dependencies = (model: CatalogModel): readonly Dependency[] => {
   const types = index([...model.enums, ...model.domains ?? []])
   const relations = index([...model.tables, ...model.views ?? []])
   const sequences = index(model.sequences ?? [])
+  const installed = new Map((model.extensions ?? []).map(extension => {
+    const object = id("extension", extension)
+    add(object, schemaId(object.schema), "schema")
+    return [extension.name, object]
+  }))
+  for (const item of [...model.tables, ...model.domains ?? [], ...model.views ?? []]) {
+    for (const name of item.extensions ?? []) {
+      add(id(item.kind, item), installed.get(name) ?? { kind: "extension", schema: "", name }, "extension")
+    }
+  }
   const typeKeys = new Set(types.keys())
   const addReferences = (object: ObjectId, refs: {
     readonly enumUsageByKey: ReadonlyMap<string, number>
@@ -178,7 +201,7 @@ export type CatalogId = ObjectId | {
 
 /** Identity is structural. Quoted names containing periods must never be joined into a dotted key. */
 export const identity = (object: CatalogId): string =>
-  JSON.stringify([object.kind, object.schema, object.name,
+  JSON.stringify([object.kind, object.kind === "extension" ? null : object.schema, object.name,
     "table" in object ? ["table", object.table] : "domain" in object ? ["domain", object.domain] : object.externalKind])
 
 export type EdgeKind = Dependency["kind"] | "owner"

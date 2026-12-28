@@ -6,7 +6,7 @@ import {
 import { optionName } from "./postgres-catalog-graph.js"
 import { countTableReferences } from "./postgres-catalog-refs.js"
 import {
-  assessChange, operationId, type PendingChange, type SchemaChange, type SchemaPlan
+  assessChange, operationId, type PendingChange, type ScheduledChange
 } from "./postgres-operation.js"
 
 const compare = (a: PendingChange, b: PendingChange) => {
@@ -41,7 +41,7 @@ const supportsForeignKey = (option: OptionSnapshot | TableOptionSpec, columns: r
 }
 
 const usesObject = (change: PendingChange, requires: ObjectId) => {
-  if (change.object.kind !== "table" || requires.kind === "schema") return true
+  if (change.object.kind !== "table" || requires.kind === "schema" || requires.kind === "extension") return true
   switch (change.kind) {
     case "createTable":
     case "manual": return true
@@ -122,6 +122,8 @@ const orderMembers = (order: Ordering) => {
       }
       for (const other of group) {
         if (other.kind === "createTable" || other.kind === "renameTable") order.after(change, other)
+        if (change.kind === "validateConstraint" && (other.kind === "alterDomain" ||
+          (other.kind === "renameConstraint" && other.after.name === change.member))) order.after(change, other)
         if (other.kind === "dropIndex" || other.kind === "dropConstraint") {
           if (change.kind === "dropTable" ||
             (change.kind === "dropColumn" && usesColumn(other.before, change.member!)) ||
@@ -327,7 +329,7 @@ const orderObjects = (order: Ordering, source: SchemaModel, database: SchemaMode
   }
 }
 
-const review = (order: Ordering): SchemaPlan => {
+const review = (order: Ordering): readonly ScheduledChange[] => {
   // Stable insertion order keeps serialized reviews deterministic.
   const sorted = [...order.changes].sort(compare)
   const graph = Graph.directed<PendingChange, void>(graph => {
@@ -354,7 +356,7 @@ const review = (order: Ordering): SchemaPlan => {
 
   // A failed replacement cannot leave just the first DROP in the selected
   // plan. Propagate through ordinary edges and back to preparatory operations.
-  const blocked = new Set(sorted.filter(c => order.manual.has(c) || c.sql === undefined))
+  const blocked = new Set(sorted.filter(c => order.manual.has(c) || c.kind === "manual"))
   const indexes = new Map(sorted.map((change, index) => [change, index]))
   for (const change of sorted) {
     if (change.kind !== "alterEnumAddValue") continue
@@ -372,7 +374,7 @@ const review = (order: Ordering): SchemaPlan => {
     }
   }
 
-  const reviewed = new Map<PendingChange, SchemaChange>()
+  const reviewed = new Map<PendingChange, ScheduledChange>()
   for (const change of Graph.values(Graph.topo(dag))) {
     const prerequisites = [...order.incoming.get(change)!].sort(compare)
     const reason = order.manual.get(change)
@@ -381,22 +383,14 @@ const review = (order: Ordering): SchemaPlan => {
       ? { ...scheduled, dependencies: prerequisites.map(operationId) }
       : scheduled)
   }
-  const ordered = [...reviewed.values()]
-  const executableChanges = ordered.filter(change => change.transaction !== "manual")
-  return {
-    changes: ordered,
-    safeChanges: executableChanges.filter((change): change is SchemaPlan["safeChanges"][number] => change.safe),
-    unsafeChanges: ordered.filter((change): change is SchemaPlan["unsafeChanges"][number] => !change.safe),
-    executableChanges,
-    manualChanges: ordered.filter(change => change.transaction === "manual")
-  }
+  return [...reviewed.values()]
 }
 
 export const scheduleChanges = (
   changes: readonly PendingChange[],
   source: SchemaModel,
   database: SchemaModel
-): SchemaPlan => {
+): readonly ScheduledChange[] => {
   const order = new Ordering(changes)
   orderMembers(order)
   orderForeignKeys(order, source, database)

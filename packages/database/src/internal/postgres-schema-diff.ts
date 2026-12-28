@@ -1,28 +1,8 @@
-import type { ColumnModel, EnumModel, SchemaModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
+import type { ColumnModel, EnumModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { enumKey, tableKey, normalizeDdlExpressionSql } from "effect-qb/postgres/metadata"
 import { canonicalizePostgresTypeName } from "./postgres-type-utils.js"
-import {
-  indexKeysOf,
-  isKnownConstraintOption,
-  quote,
-  qualify,
-  renderAlterColumn,
-  renderAddColumn,
-  renderAddConstraint,
-  renderCreateEnum,
-  renderCreateTable,
-  renderDropColumn,
-  renderDropConstraint,
-  renderDropEnum,
-  renderDropIndex,
-  renderDropTable,
-  renderIndexDefinition,
-  renderRenameColumn,
-  renderRenameConstraint,
-  renderRenameIndex,
-  renderRenameEnum,
-  renderRenameTable
-} from "./postgres-schema-sql.js"
+import { indexKeysOf, isKnownConstraintOption } from "./postgres-schema-sql.js"
+import { renderPlan } from "./postgres-operation-sql.js"
 import {
   cyclicForeignKeys,
   schemasOf,
@@ -31,13 +11,15 @@ import {
   toOptionSnapshot,
   toTableSnapshot
 } from "../postgres/catalog.js"
-import { optionName } from "./postgres-catalog-graph.js"
+import { optionName, type CatalogModel } from "./postgres-catalog-graph.js"
+import { restoreTable } from "./postgres-catalog-snapshot.js"
 import { comparableDefault } from "./postgres-default.js"
 import { diffDomains } from "./postgres-domain.js"
+import { diffExtensions } from "./postgres-extensions.js"
 import { diffSequences } from "./postgres-sequences.js"
 import { diffViews } from "./postgres-view.js"
 import { scheduleChanges } from "./postgres-dependencies.js"
-import type { PendingChange, SchemaPlan } from "./postgres-operation.js"
+import { validateConstraint, type PendingChange, type SchemaPlan } from "./postgres-operation.js"
 
 export type { SchemaChange, SchemaPlan, LockEstimate, ChangeRisk } from "./postgres-operation.js"
 
@@ -224,7 +206,6 @@ const diffEnum = (
         after: { ...sourceEnum, values: sourceEnum.values.slice(0, dbEnum.values.length + index + 1) },
         key,
         summary: `add enum value ${quoteLiteral(value)} to ${key}`,
-        sql: `alter type ${qualify(sourceEnum.schemaName, sourceEnum.name)} add value if not exists ${quoteLiteral(value)}`,
         safe: true,
         destructive: false
       }))
@@ -255,11 +236,15 @@ const filterIndexes = (
 ): readonly Extract<TableOptionSpec, { readonly kind: "index" }>[] =>
   table.options.filter((option): option is Extract<TableOptionSpec, { readonly kind: "index" }> => option.kind === "index")
 
-/** Legacy table metadata may contain unsupported options. Do not promote them into the catalog. */
-const normalizeOptions = (model: SchemaModel): SchemaModel => ({
-  ...model,
-  tables: model.tables.map((table) => ({
+/** Comparison and scheduling must see the same inputs, including resolved foreign keys.
+ * Only tables can contain live declarations, codecs and callbacks. Their snapshot
+ * conversion removes these values and copies nested data before we restore them.
+ */
+const detachCatalog = ({ tables, ...metadata }: CatalogModel): CatalogModel => ({
+  ...structuredClone(metadata),
+  tables: tables.map((table) => restoreTable(toTableSnapshot({
     ...table,
+    // Keep unsupported legacy options out of the catalog.
     options: table.options.flatMap((option): TableOptionSpec[] => {
       if (option?.kind !== "index") return isKnownConstraintOption(option) ? [option] : []
       const keys = indexKeysOf(option).filter(key =>
@@ -272,7 +257,7 @@ const normalizeOptions = (model: SchemaModel): SchemaModel => ({
         predicate: normalizedPredicateSql(option.predicate) === null ? undefined : option.predicate
       }]
     })
-  }))
+  })))
 })
 
 const alterColumn = (
@@ -312,8 +297,6 @@ const alterColumn = (
       kind: "alterColumnType",
       before: current, after,
       summary: `widen column ${key} from ${from} to ${to}`,
-      sql: renderAlterColumn(table, after, "type"),
-      rollbackSql: renderAlterColumn(table, current, "type"),
       safe: true,
       destructive: false
     })
@@ -327,8 +310,6 @@ const alterColumn = (
       kind: drop ? "dropDefault" : "setDefault",
       before: current, after,
       summary: `${drop ? "drop" : "set"} default for ${key}`,
-      sql: renderAlterColumn(table, after, "default"),
-      rollbackSql: renderAlterColumn(table, current, "default"),
       safe: true,
       destructive: false
     })
@@ -340,8 +321,6 @@ const alterColumn = (
       kind: source.nullable ? "dropNotNull" : "setNotNull",
       before: current, after: desired,
       summary: `${source.nullable ? "drop" : "set"} not null for ${key}`,
-      sql: renderAlterColumn(table, source, "nullable"),
-      rollbackSql: renderAlterColumn(table, current, "nullable"),
       safe: source.nullable,
       destructive: false
     })
@@ -358,32 +337,30 @@ const tableChanges = (tables: readonly TableModel[], direction: "create" | "drop
     const object = objectId(table)
     const inline = table.options.filter(option => {
       if (option.kind === "index") return false
-      if (option.kind !== "foreignKey") return true
-      const reference = option.references()
-      // A self-reference to a standalone unique index needs the index first.
-      // When dropping, a redundant unique index may be the one actually bound
-      // to an FK, even if a matching primary key also exists.
-      const self = modelIdentityKey(table.schemaName, table.name) === modelIdentityKey(reference.schemaName, reference.tableName)
-      const needsIndex = self && table.options.some(candidate => {
-        if (candidate.kind !== "index" || !candidate.unique || candidate.predicate) return false
-        const keys = indexKeysOf(candidate)
-        return keys.length === reference.columns.length &&
-          keys.every(key => key.kind === "column" && reference.columns.includes(key.column))
-      })
-      if (!cycles.has(option) && !needsIndex) return true
+      // PostgreSQL only preserves NOT VALID on ALTER TABLE ADD CONSTRAINT.
+      if (!("validated" in option && option.validated === false)) {
+        if (option.kind !== "foreignKey") return true
+        const reference = option.references()
+        // A self-reference to a standalone unique index needs the index first.
+        // A redundant unique index may also be the one bound to an FK on drop.
+        const self = modelIdentityKey(table.schemaName, table.name) === modelIdentityKey(reference.schemaName, reference.tableName)
+        const needsIndex = self && table.options.some(candidate => {
+          if (candidate.kind !== "index" || !candidate.unique || candidate.predicate) return false
+          const keys = indexKeysOf(candidate)
+          return keys.length === reference.columns.length &&
+            keys.every(key => key.kind === "column" && reference.columns.includes(key.column))
+        })
+        if (!cycles.has(option) && !needsIndex) return true
+      }
       const name = optionName(table, option)
       const owner = { object, member: name, key: `${key}.${name}`, safe: creating, destructive: !creating }
       changes.push(creating ? {
         ...owner, kind: "addConstraint",
         summary: `add constraint ${owner.key}`,
-        sql: renderAddConstraint(table, option),
-        after: toOptionSnapshot(option),
-        rollbackSql: renderDropConstraint(table, option)
+        after: toOptionSnapshot(option)
       } : {
         ...owner, kind: "dropConstraint", before: toOptionSnapshot(option),
-        summary: `drop constraint ${owner.key}`,
-        sql: renderDropConstraint(table, option),
-        rollbackSql: renderAddConstraint(table, option)
+        summary: `drop constraint ${owner.key}`
       })
       return false
     })
@@ -392,13 +369,10 @@ const tableChanges = (tables: readonly TableModel[], direction: "create" | "drop
     changes.push(creating ? {
       ...target, kind: "createTable",
       summary: `create table ${key}`,
-      sql: renderCreateTable(definition),
-      after: toTableSnapshot(definition),
-      rollbackSql: renderDropTable(table)
+      after: toTableSnapshot(definition)
     } : {
       ...target, kind: "dropTable", before: toTableSnapshot(definition),
-      summary: `drop table ${key}`,
-      sql: renderDropTable(table)
+      summary: `drop table ${key}`
     })
     for (const option of filterIndexes(table)) {
       const name = optionName(table, option)
@@ -406,14 +380,10 @@ const tableChanges = (tables: readonly TableModel[], direction: "create" | "drop
       changes.push(creating ? {
         ...index, kind: "createIndex",
         summary: `create index ${index.key}`,
-        sql: renderIndexDefinition(table, option),
-        after: toOptionSnapshot(option),
-        rollbackSql: renderDropIndex(table, option)
+        after: toOptionSnapshot(option)
       } : {
         ...index, kind: "dropIndex", before: toOptionSnapshot(option),
-        summary: `drop index ${index.key}`,
-        sql: renderDropIndex(table, option),
-        rollbackSql: renderIndexDefinition(table, option)
+        summary: `drop index ${index.key}`
       })
     }
   }
@@ -449,8 +419,6 @@ const diffExistingTable = (
         after: toColumnSnapshot(source),
         key: `${key}.${db.name}`,
         summary: `rename column ${key}.${db.name} to ${source.name}`,
-        sql: renderRenameColumn(sourceTable, db.name, source.name),
-        rollbackSql: renderRenameColumn(sourceTable, source.name, db.name),
         safe: true,
         destructive: false
       })
@@ -469,7 +437,6 @@ const diffExistingTable = (
         before: toColumnSnapshot(column),
         key: `${key}.${column.name}`,
         summary: `drop column ${key}.${column.name}`,
-        sql: renderDropColumn(sourceTable, column),
         safe: false,
         destructive: true
       })
@@ -494,8 +461,6 @@ const diffExistingTable = (
         after: toColumnSnapshot(column),
         key: `${key}.${column.name}`,
         summary: `add column ${key}.${column.name}`,
-        sql: renderAddColumn(sourceTable, column),
-        rollbackSql: renderDropColumn(sourceTable, column),
         safe: isSafeColumnAddition(column),
         destructive: false
       })
@@ -521,6 +486,14 @@ const diffOptions = (table: TableModel, db: TableModel): PendingChange[] => {
     object: objectId(table), member: name, key: `${tableKey(table.schemaName, table.name)}.${name}`
   })
   const shape = (item: { readonly signature: string }) => item.signature
+  // NOT VALID allows deferred validation. It never weakens a check which
+  // PostgreSQL already validated. Validation is separate from shape changes.
+  const compareValidation = (before: TableOptionSpec, after: TableOptionSpec, name: string) => {
+    if ((before.kind === "check" || before.kind === "foreignKey") && before.validated === false &&
+        (after.kind === "check" || after.kind === "foreignKey") && after.validated !== false) {
+      changes.push(validateConstraint(objectId(table), name, toOptionSnapshot(before)))
+    }
+  }
 
   // A uniquely matched shape can be renamed without dropping its data or
   // validity guarantees. Match only options that have no same-name target.
@@ -534,18 +507,15 @@ const diffOptions = (table: TableModel, db: TableModel): PendingChange[] => {
       changes.push({
         ...target, kind: "renameIndex",
         before: toOptionSnapshot(old.option), after: { ...toOptionSnapshot(next.option), name: next.name },
-        summary: `rename index ${target.key} to ${next.name}`,
-        sql: renderRenameIndex(table, old.name, next.name),
-        rollbackSql: renderRenameIndex(table, next.name, old.name)
+        summary: `rename index ${target.key} to ${next.name}`
       })
     } else if (next.option.kind !== "index" && old.option.kind !== "index") {
       changes.push({
         ...target, kind: "renameConstraint",
-        before: toOptionSnapshot(old.option), after: { ...toOptionSnapshot(next.option), name: next.name },
-        summary: `rename constraint ${target.key} to ${next.name}`,
-        sql: renderRenameConstraint(table, old.name, next.name),
-        rollbackSql: renderRenameConstraint(table, next.name, old.name)
+        before: toOptionSnapshot(old.option), after: { ...toOptionSnapshot(old.option), name: next.name },
+        summary: `rename constraint ${target.key} to ${next.name}`
       })
+      compareValidation(old.option, next.option, next.name)
     }
     desired.delete(next.id)
     observed.delete(old.id)
@@ -553,16 +523,17 @@ const diffOptions = (table: TableModel, db: TableModel): PendingChange[] => {
 
   for (const { id, name, option, signature } of observed.values()) {
     const replacement = desired.get(id)
-    if (replacement?.signature === signature) continue
+    if (replacement?.signature === signature) {
+      compareValidation(option, replacement.option, name)
+      continue
+    }
     const target = { ...owner(name), safe: false, destructive: true }
     const type = option.kind === "index" ? "index" : "constraint"
     const summary = replacement ? `replace ${type} ${target.key} (drop)` : `drop ${type} ${target.key}`
     changes.push(option.kind === "index" ? {
-      ...target, summary, kind: "dropIndex", before: toOptionSnapshot(option),
-      sql: renderDropIndex(table, option), rollbackSql: renderIndexDefinition(table, option)
+      ...target, summary, kind: "dropIndex", before: toOptionSnapshot(option)
     } : {
-      ...target, summary, kind: "dropConstraint", before: toOptionSnapshot(option),
-      sql: renderDropConstraint(table, option), rollbackSql: renderAddConstraint(table, option)
+      ...target, summary, kind: "dropConstraint", before: toOptionSnapshot(option)
     })
   }
 
@@ -572,25 +543,23 @@ const diffOptions = (table: TableModel, db: TableModel): PendingChange[] => {
     const target = { ...owner(name), safe: !previous, destructive: !!previous }
     changes.push(option.kind === "index" ? {
       ...target, kind: "createIndex", after: toOptionSnapshot(option),
-      summary: previous ? `replace index ${target.key} (create)` : `create index ${target.key}`,
-      sql: renderIndexDefinition(table, option), rollbackSql: renderDropIndex(table, option)
+      summary: previous ? `replace index ${target.key} (create)` : `create index ${target.key}`
     } : {
       ...target, kind: "addConstraint", after: toOptionSnapshot(option),
-      summary: previous ? `replace constraint ${target.key} (add)` : `add constraint ${target.key}`,
-      sql: renderAddConstraint(table, option), rollbackSql: renderDropConstraint(table, option)
+      summary: previous ? `replace constraint ${target.key} (add)` : `add constraint ${target.key}`
     })
   }
   return changes
 }
 
-export const planPostgresSchemaDiff = (
-  desired: SchemaModel,
-  observed: SchemaModel
-): SchemaPlan => {
+export const comparePostgresSchemas = (
+  desired: CatalogModel,
+  observed: CatalogModel
+) => {
   const changes: PendingChange[] = []
 
-  const source = normalizeOptions(desired)
-  const database = normalizeOptions(observed)
+  const source = detachCatalog(desired)
+  const database = detachCatalog(observed)
   const dbSchemas = new Set(schemasOf(database))
   const managed = {
     ...source,
@@ -605,8 +574,6 @@ export const planPostgresSchemaDiff = (
         after: { name: schemaName },
         key: schemaName,
         summary: `create schema ${schemaName}`,
-        sql: `create schema if not exists ${quote(schemaName)}`,
-        // IF NOT EXISTS cannot establish whether we own this namespace. Never drop it on rollback.
         safe: true,
         destructive: false
       })
@@ -646,8 +613,6 @@ export const planPostgresSchemaDiff = (
         after: sourceEnum,
         key: dbKey,
         summary: `rename enum ${dbKey} to ${sourceKey}`,
-        sql: renderRenameEnum(dbEnum, sourceEnum.name),
-        rollbackSql: renderRenameEnum(sourceEnum, dbEnum.name),
         safe: true,
         destructive: false
       })
@@ -666,8 +631,6 @@ export const planPostgresSchemaDiff = (
       after: enumType,
       key,
       summary: `create enum ${key}`,
-      sql: renderCreateEnum(enumType),
-      rollbackSql: renderDropEnum(enumType),
       safe: true,
       destructive: false
     })
@@ -683,15 +646,14 @@ export const planPostgresSchemaDiff = (
         before: enumType,
         key,
         summary: `drop enum ${key}`,
-        sql: renderDropEnum(enumType),
-        rollbackSql: renderCreateEnum(enumType),
         safe: false,
         destructive: true
       })
     }
   }
 
-  changes.push(...diffDomains(source, database), ...diffSequences(source, database), ...diffViews(source, database))
+  changes.push(...diffExtensions(source, database), ...diffDomains(source, database),
+    ...diffSequences(source, database), ...diffViews(source, database))
 
   const dbTables = new Map(database.tables.map((table) => [modelIdentityKey(table.schemaName, table.name), table]))
   const sourceTables = new Map(source.tables.map((table) => [modelIdentityKey(table.schemaName, table.name), table]))
@@ -725,8 +687,6 @@ export const planPostgresSchemaDiff = (
       after: toTableSnapshot(sourceTable),
       key: dbKey,
       summary: `rename table ${dbKey} to ${sourceKey}`,
-      sql: renderRenameTable(dbTable, sourceTable.name),
-      rollbackSql: renderRenameTable(sourceTable, dbTable.name),
       safe: true,
       destructive: false
     })
@@ -736,5 +696,10 @@ export const planPostgresSchemaDiff = (
   const added = source.tables.filter(table => !matchedSourceTableKeys.has(modelIdentityKey(table.schemaName, table.name)))
   const removed = database.tables.filter(table => !matchedDbTableKeys.has(modelIdentityKey(table.schemaName, table.name)))
   changes.push(...tableChanges(added, "create"), ...tableChanges(removed, "drop"))
-  return scheduleChanges(changes, source, database)
+  return { changes, source, database }
+}
+
+export const planPostgresSchemaDiff = (desired: CatalogModel, observed: CatalogModel): SchemaPlan => {
+  const { changes, source, database } = comparePostgresSchemas(desired, observed)
+  return renderPlan(scheduleChanges(changes, source, database))
 }

@@ -2,9 +2,9 @@ import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 import { compile, isBoundQuery, isCompiledStatement, toCompileError } from "../compiler.js"
 import type { Driver, DriverResult } from "../executor.js"
-import { hasWriteCapability } from "../query/analysis.js"
+import { hasWriteCapability, type QueryAnalysis } from "../query/analysis.js"
 import type { RenderedQuery, Renderer } from "../renderer.js"
-import { decodeRows, type DecodeOptions, type FlatRow } from "../row-decoder.js"
+import type { CompiledProjection, DecodeOptions, FlatRow } from "../row-decoder.js"
 import type { Configurable } from "./contract.js"
 import { explainQuery } from "./explain.js"
 import { makeExecutor, type Invocation } from "./runtime.js"
@@ -55,24 +55,31 @@ interface Adapter<D extends string> {
   readonly normalize: (error: unknown, query: RenderedQuery<unknown, D>, write: boolean) => unknown
 }
 
+interface Binding<D extends string> extends RenderedQuery<unknown, D> {
+  readonly analysis: QueryAnalysis
+  readonly projection: CompiledProjection<unknown>
+}
+
 interface Template<D extends string> {
-  readonly bind: (input: unknown) => RenderedQuery<unknown, D>
+  readonly analysis: QueryAnalysis
+  readonly bind: (input: unknown) => Binding<D>
 }
 
 const forDialect = <D extends string>(
-  bound: RenderedQuery<unknown, string>, dialect: D
-): bound is RenderedQuery<unknown, D> => bound.dialect === dialect
+  bound: Binding<string>, dialect: D
+): bound is Binding<D> => bound.dialect === dialect
 
 /** Keep bindings local to each execution, even for concurrently reused statements. */
 const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, dialect: D) => {
   const cache = new WeakMap<object, Template<D>>()
-  return ({ request, operation, options, input, notify }: Invocation) =>
+  const bind = (call: Invocation) =>
     Effect.try({
       try: () => {
+        const { request, operation, options, input, notify } = call
         if (renderer.dialect !== dialect || driverDialect !== dialect) {
           throw new Error(`Expected a ${dialect} renderer and driver, received ${renderer.dialect} and ${driverDialect}`)
         }
-        let bound: RenderedQuery<unknown, string>
+        let bound: Binding<string>
         if (isBoundQuery(request) || isCompiledStatement(request)) {
           if (request.dialect !== dialect) {
             throw new Error(`Cannot run a ${request.dialect} statement on ${dialect}`)
@@ -81,17 +88,18 @@ const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, 
           bound = isBoundQuery(request) ? request : request.bind(input)
         } else {
           const cached = cache.get(request)
-          const template = cached ?? compile(renderer, request)
+          const template = cached ?? compile(renderer, request, call.analysis)
           if (!cached) cache.set(request, template)
           notify({ stage: "compiled", cached: cached !== undefined })
           bound = template.bind(input)
         }
         if (!forDialect(bound, dialect)) throw new Error("Mismatched bound statement dialect")
         notify({ stage: "bound", parameterCount: bound.params.length })
-        return operation === "explain" ? explainQuery(bound, options) : bound
+        return { bound, query: operation === "explain" ? explainQuery(bound, options) : bound }
       },
       catch: toCompileError
     })
+  return { bind, cachedAnalysis: (request: object) => cache.get(request)?.analysis }
 }
 
 export const driverExecutor = <D extends string, E extends Configurable>(
@@ -100,16 +108,16 @@ export const driverExecutor = <D extends string, E extends Configurable>(
   adapter?: Adapter<D>
 ): E => {
   const dialect = adapter?.dialect ?? renderer.dialect
-  const bind = binder(renderer, driver.dialect, dialect)
+  const { bind, cachedAnalysis } = binder(renderer, driver.dialect, dialect)
   // The renderer that encoded parameters owns the matching decoder. This may be
   // a different renderer when a compiled or bound statement is passed in.
   const decodeOptions: DecodeOptions = {
     ...(adapter?.decode.driverMode === undefined ? {} : { driverMode: adapter.decode.driverMode }),
     ...(adapter?.decode.reportInput ? { reportInput: true } : {})
   }
-  const open = (call: Invocation) => Effect.map(bind(call), (query) => {
+  const open = (call: Invocation) => Effect.map(bind(call), ({ bound, query }) => {
     const normalize = (error: unknown) => adapter
-      ? adapter.normalize(error, query, hasWriteCapability(call.plan))
+      ? adapter.normalize(error, query, hasWriteCapability(bound.analysis))
       : error
     // A driver can throw before returning its Effect or Stream. Normalize that
     // failure without intercepting defects inside the returned operation.
@@ -118,7 +126,7 @@ export const driverExecutor = <D extends string, E extends Configurable>(
       : Effect.sync(make)
     const decode = (rows: readonly FlatRow[], rowOffset = 0) =>
       Effect.try({
-        try: () => decodeRows(query, call.plan, rows, { ...decodeOptions, rowOffset }),
+        try: () => bound.projection.decodeRows(bound, rows, { ...decodeOptions, rowOffset }),
         catch: (error) => isRowDecodeError(error) ? error : toCompileError(error)
       })
     call.notify({ stage: "executing" })
@@ -128,6 +136,7 @@ export const driverExecutor = <D extends string, E extends Configurable>(
   return makeExecutor({
     dialect,
     explain: true,
+    cachedAnalysis,
     execute: (call) => Effect.gen(function*() {
       const { query, normalize, invoke, decode } = yield* open(call)
       const result = yield* invoke(() => call.operation === "executeResult" && driver.executeResult

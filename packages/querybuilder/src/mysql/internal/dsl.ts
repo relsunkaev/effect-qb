@@ -166,7 +166,7 @@ import type { QueryDialectProfile } from "../../internal/query/literal.js"
 import { mysqlDatatypes } from "../datatypes/index.js"
 
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
-import { makeCteSource,makeDerivedSource,makeLateralSource } from "../../internal/derived-table.js"
+import { makeCteSource,makeDerivedSource,makeLateralSource,recursiveCte,type RecursiveCteApi } from "../../internal/derived-table.js"
 import * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
 import { presenceWitnessesOfSourceLike } from "../../internal/implication-runtime.js"
@@ -2670,31 +2670,6 @@ export type PublicNonStructuredFromApi = DialectPublicNonStructuredFromApi<Diale
     )
   }
 
-  function withRecursive_<
-    Alias extends string
-  >(
-    alias: LiteralStringInput<Alias>
-  ): <PlanValue extends CoreQuery.Plan.Any>(
-    value: MysqlCteCompatiblePlan<PlanValue>
-  ) => import("../../internal/query/plan.js").CteSource<PlanValue, Alias>
-  function withRecursive_<
-    PlanValue extends CoreQuery.Plan.Any,
-    Alias extends string
-  >(
-    value: MysqlCteCompatiblePlan<PlanValue>,
-    alias: LiteralStringInput<Alias>
-  ): import("../../internal/query/plan.js").CteSource<PlanValue, Alias>
-  function withRecursive_(valueOrAlias: unknown, alias?: string): unknown {
-    if (alias === undefined) {
-      return (value: unknown) => withRecursive_(value as any, valueOrAlias as never)
-    }
-    return makeCteSource(
-      valueOrAlias as CoreQuery.CompletePlan<CoreQuery.Plan.Any>,
-      alias,
-      true
-    )
-  }
-
   function lateral<
     Alias extends string
   >(
@@ -2868,6 +2843,8 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     readonly limit: LimitApi
     readonly offset: OffsetApi
   }
+
+  const withRecursive_: RecursiveCteApi<Dialect> = /* @__PURE__ */ recursiveCte(buildSetOperation)
 
   const union = ((left, right) =>
     buildSetOperation("union", false, left as never, right as never)) as SetOperationApi

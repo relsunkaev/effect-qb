@@ -44,7 +44,7 @@ export const check = (analysis: QueryAnalysis, target: Target): readonly Incompa
   }
   const issues: Incompatibility[] = []
   for (const feature of analysis.requirements) {
-    if (!supportsFeature(dialect, feature)) {
+    if (!supportsFeature(dialect, feature, analysis.requirements)) {
       issues.push({ reason: "unsupported", feature })
       continue
     }

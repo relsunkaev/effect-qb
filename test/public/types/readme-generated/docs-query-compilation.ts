@@ -27,14 +27,30 @@ type Engines = Query.DialectsOf<typeof bySku.plan>
 type Syntax = Query.RequirementsOf<typeof bySku.plan>
 
 const info = Query.analyze(bySku.plan)
+const reused = lookup.analysis === a.analysis // true
 const fields = Analysis.projections(bySku.plan)
 const sources = new Set<string>()
 Query.visit(bySku.plan, { table: ({ physicalName }) => { sources.add(physicalName) } })
+
+import { Function as F } from "effect-qb"
+
+const sequence = Query.withRecursive(Query.select({ n: Query.literal(1) }), "seq", self =>
+  Query.select({ n: F.add(self.n, 1) }).pipe(
+    Query.from(self),
+    Query.where(Query.lt(self.n, 3))
+  )
+)
+const numbers = Query.select({ n: sequence.n }).pipe(
+  Query.from(sequence),
+  Query.orderBy(sequence.n)
+)
 
 const rowSchema = Query.resultSchema(bySku.plan)
 const valid = Schema.is(rowSchema)({ sku: "a", details: { stock: 12 } })
 const projection = Projection.compile(bySku.plan)
 const columns = projection.columns
+const metadata = projection.metadata
+const details = Projection.describe(products.details)
 
 const target = {
   dialect: "postgres", serverVersion: [16], extensions: ["pg_trgm"]

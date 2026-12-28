@@ -8,12 +8,15 @@ const text = Schema.String.check(Schema.isPattern(/^[^\0]+$/))
 const integer = Schema.String.check(Schema.isPattern(/^-?[0-9]+$/))
 const optional = Schema.optionalKey
 const qualified = { schemaName: text, name: text }
+const extensions = optional(Schema.Array(text))
 const columns = Schema.NonEmptyArray(text)
 const timing = { deferrable: optional(Schema.Boolean), initiallyDeferred: optional(Schema.Boolean) }
-const action = optional(Schema.Literals(["noAction", "restrict", "cascade", "setNull", "setDefault"]))
+const action = optional(Schema.Literals(["noAction", "restrict", "cascade", "setNull", "setDefault"]).annotate({
+  message: "Foreign key action must be noAction, restrict, cascade, setNull, or setDefault"
+}))
 const indexKey = {
-  order: optional(Schema.Literals(["asc", "desc"])),
-  nulls: optional(Schema.Literals(["first", "last"])),
+  order: optional(Schema.Literals(["asc", "desc"]).annotate({ message: "Postgres index key order must be asc or desc" })),
+  nulls: optional(Schema.Literals(["first", "last"]).annotate({ message: "Postgres index key nulls must be first or last" })),
   operatorClass: optional(text),
   collation: optional(text)
 }
@@ -26,10 +29,10 @@ const options = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("foreignKey"), name: optional(text), columns, ...timing,
     references: Schema.Struct({ schemaName: text, tableName: text, columns }),
-    onDelete: action, onUpdate: action
+    onDelete: action, onUpdate: action, validated: optional(Schema.Boolean)
   }),
   Schema.Struct({
-    kind: Schema.Literal("check"), name: text, predicate: text, noInherit: optional(Schema.Boolean)
+    kind: Schema.Literal("check"), name: text, predicate: text, noInherit: optional(Schema.Boolean), validated: optional(Schema.Boolean)
   }),
   Schema.Struct({
     kind: Schema.Literal("index"), name: optional(text),
@@ -57,20 +60,21 @@ const column = Schema.Struct({
 })
 
 const table = Schema.Struct({
-  kind: Schema.Literal("table"), ...qualified, columns: Schema.Array(column), options: Schema.Array(options)
+  kind: Schema.Literal("table"), ...qualified, extensions, columns: Schema.Array(column), options: Schema.Array(options)
 })
 
 const catalog = Schema.Struct({
   version: Schema.Literal(1),
   dialect: Schema.Literal("postgres"),
   schemas: Schema.Array(text),
+  extensions: optional(Schema.Array(Schema.Struct({ kind: Schema.Literal("extension"), ...qualified, version: text }))),
   enums: Schema.Array(Schema.Struct({
     kind: Schema.Literal("enum"), ...qualified, values: Schema.Array(Schema.String.check(Schema.isPattern(/^[^\0]*$/)))
   })),
   domains: Schema.Array(Schema.Struct({
-    kind: Schema.Literal("domain"), ...qualified, baseType: text, nullable: Schema.Boolean, defaultSql: optional(text),
+    kind: Schema.Literal("domain"), ...qualified, extensions, baseType: text, nullable: Schema.Boolean, defaultSql: optional(text),
     managed: Schema.Boolean,
-    checks: Schema.Array(Schema.Struct({ name: text, sql: text }))
+    checks: Schema.Array(Schema.Struct({ name: text, sql: text, validated: optional(Schema.Boolean) }))
   })),
   sequences: Schema.Array(Schema.Struct({
     kind: Schema.Literal("sequence"), ...qualified, dataType: Schema.Literals(["smallint", "integer", "bigint"]),
@@ -78,7 +82,7 @@ const catalog = Schema.Struct({
   })),
   tables: Schema.Array(table),
   views: Schema.Array(Schema.Struct({
-    kind: Schema.Literal("view"), ...qualified, sql: text, materialized: Schema.Boolean,
+    kind: Schema.Literal("view"), ...qualified, extensions, sql: text, materialized: Schema.Boolean,
     dependencies: Schema.Array(Schema.Struct(qualified))
   }))
 })
@@ -128,6 +132,7 @@ export function toOptionSnapshot(option: TableOptionSpec): OptionSnapshot {
 export const toTableSnapshot = (value: TableModel): TableSnapshot =>
   readTable({
     kind: value.kind, schemaName: value.schemaName ?? "public", name: value.name,
+    ...(value.extensions ? { extensions: value.extensions } : {}),
     columns: value.columns.map(toColumnSnapshot),
     options: value.options.map(toOptionSnapshot)
   })
@@ -150,6 +155,8 @@ const validate = (value: unknown): Catalog => {
   const snapshot = readCatalog(value)
   const { tables, views, sequences, domains, enums, schemas } = snapshot
   assertUnique(schemas, "schema")
+  assertUnique((snapshot.extensions ?? []).map(item => item.name), "extension")
+  for (const item of [...tables, ...domains, ...views]) assertUnique(item.extensions ?? [], "extension dependency")
   const relations = [...tables, ...views, ...sequences].map(key)
   assertUnique([...enums, ...domains, ...tables, ...views].map(key), "type")
   const namespaces = new Set(schemas)
@@ -217,6 +224,7 @@ const validate = (value: unknown): Catalog => {
   return {
     ...snapshot,
     schemas: [...schemas].sort(),
+    ...(snapshot.extensions ? { extensions: ordered(snapshot.extensions) } : {}),
     enums: ordered(enums),
     domains: ordered(domains),
     sequences: ordered(sequences),
@@ -230,6 +238,7 @@ export const fromModel = (model: CatalogModel): Catalog => validate({
   version: 1,
   dialect: model.dialect,
   schemas: schemasOf(model),
+  ...(model.extensions ? { extensions: model.extensions } : {}),
   tables: model.tables.map(toTableSnapshot),
   enums: model.enums.map(qualify),
   domains: (model.domains ?? []).map((item) => defined(qualify(item))),
@@ -237,7 +246,10 @@ export const fromModel = (model: CatalogModel): Catalog => validate({
   views: (model.views ?? []).map((view) => ({ ...qualify(view), dependencies: view.dependencies.map(qualify) }))
 })
 
-const restoreOption = (option: OptionSnapshot): TableOptionSpec => {
+export function restoreOption<Option extends OptionSnapshot>(
+  option: Option
+): Extract<TableOptionSpec, { readonly kind: Option["kind"] }>
+export function restoreOption(option: OptionSnapshot): TableOptionSpec {
   switch (option.kind) {
     case "foreignKey":
       return { ...option, references: () => option.references }
@@ -258,7 +270,7 @@ const restoreOption = (option: OptionSnapshot): TableOptionSpec => {
   }
 }
 
-const restoreTable = (item: TableSnapshot): TableModel => ({ ...item, options: item.options.map(restoreOption) })
+export const restoreTable = (item: TableSnapshot): TableModel => ({ ...item, options: item.options.map(restoreOption) })
 
 /** Reconstruct the metadata used by the planner without importing or evaluating the original source modules. */
 export const toModel = (snapshot: Catalog): CatalogModel => {

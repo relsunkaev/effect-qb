@@ -44,9 +44,12 @@ other helpers. This qualifies both functions and operators.
 | Whole words in the second string | `strictWordSimilarity` | `strictWordMatches` | `strictWordDistance` |
 
 For the word variants, pass the search term first and the text to search
-second. Each helper takes two text arguments. If either argument is SQL
+second. Use `wordMatchedBy`, `strictWordMatchedBy`, `reverseWordDistance`
+or `reverseStrictWordDistance` when the indexed text belongs on the left.
+Each comparison takes two text arguments. If either argument is SQL
 `NULL`, PostgreSQL returns `NULL`. The result type reflects nullable columns
-and optional joins.
+and optional joins. `showTrigrams(books.title)` returns the array of trigrams
+PostgreSQL extracts from a title.
 
 ## Describe your own SQL operations
 

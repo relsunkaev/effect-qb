@@ -1,6 +1,6 @@
 import type { RenderedAst, RenderState, SqlDialect } from "../dialect.js"
 import * as Query from "../query/plan.js"
-import { directCtes } from "../query/visitor.js"
+import { directCtes, isRecursiveReference, registerCtes } from "../query/visitor.js"
 import * as Table from "../table.js"
 import { registerQuerySources } from "./source-context.js"
 
@@ -38,7 +38,7 @@ export const renderSqliteOperand = (
 ): RenderedAst => {
   const ast = Query.getAst(plan)
   const result = renderNestedQuery(plan, state, dialect, state.projection)
-  return ast.kind === "set" || ast.orderBy.length > 0 || ast.limit || ast.offset || directCtes(ast).length > 0
+  return ast.kind === "set" || ast.orderBy.length > 0 || ast.limit || ast.offset || directCtes(ast).some((entry) => !isRecursiveReference(entry))
     ? { ...result, sql: `select * from (${result.sql})` }
     : result
 }
@@ -64,35 +64,52 @@ const renderBodyWithDependencies = (
   for (const target of ast.targets ?? []) assertWritable(target.source)
   registerQuerySources(ast, state)
 
-  // Register FROM dependencies before visiting the SELECT list. A scalar
-  // subquery may use an outer CTE even though FROM follows it in SQL.
-  for (const cte of directCtes(ast)) {
+  const entries = directCtes(ast)
+  if (!entries.length) return render(ast, state, dialect)
+
+  // A nested SELECT may use a later sibling. Its reference must emit the
+  // sibling in the original WITH list before the referring definition.
+  const root = state.root ?? state
+  registerCtes(entries, state, root, (cte, owner, writes) => {
     const key = nameKey(cte.name, dialect)
-    const existing = state.cteSources.get(key) ?? state.root?.cteSources.get(key)
-    if (existing !== undefined) {
-      if (existing !== cte.plan) {
+    const existing = owner.cteSources.get(key) ?? root.cteSources.get(key)
+    if (existing) {
+      if (existing.plan !== cte.plan) {
         throw new Error(`common table expression name is already registered with a different plan: ${cte.name}`)
       }
-      continue
+      return false
     }
     const definition = Query.getAst(cte.plan)
-    const writes = definition.kind !== "select" && definition.kind !== "set"
     if (writes && dialect.name !== "postgres") {
       if (Object.keys(definition.select ?? {}).length > 0) {
         throw new Error(`Unsupported ${dialect.name} returning`)
       }
       throw new Error(`Unsupported ${dialect.name} data-modifying cte`)
     }
-    // PostgreSQL allows a writable CTE only at the top level. Even if several
-    // subqueries refer to it, its mutation must run exactly once.
-    const owner = writes ? state.root ?? state : state
-    owner.cteSources.set(key, cte.plan)
-    const { sql } = renderBodyWithDependencies(render, definition, {
-      ...owner,
-      projection: "server",
-      sourceNames: new Map(owner.sourceNames)
-    }, dialect)
-    owner.ctes.push({ name: cte.name, sql, recursive: cte.recursive })
+    let emitted = false
+    owner.cteSources.set(key, {
+      plan: cte.plan,
+      emit() {
+        if (emitted) return
+        emitted = true
+        const { sql } = renderBodyWithDependencies(render, definition, {
+          ...owner,
+          projection: "server",
+          sourceNames: new Map(owner.sourceNames)
+        }, dialect)
+        owner.ctes.push({ name: cte.name, sql, recursive: cte.recursive })
+      }
+    })
+    return true
+  })
+  for (const cte of entries) {
+    if (isRecursiveReference(cte)) continue
+    const key = nameKey(cte.name, dialect)
+    const binding = state.cteSources.get(key) ?? root.cteSources.get(key)
+    if (binding?.plan !== cte.plan) {
+      throw new Error(`common table expression name is already registered with a different plan: ${cte.name}`)
+    }
+    binding.emit()
   }
   return render(ast, state, dialect)
 }

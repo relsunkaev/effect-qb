@@ -1,4 +1,4 @@
-import { Column, Json, Query, Table } from "effect-qb"
+import { Column, Function as F, Json, Projection, Query, Table } from "effect-qb"
 import * as Trigram from "effect-qb/postgres/trigram"
 import * as Pg from "effect-qb/postgres"
 import * as Schema from "effect/Schema"
@@ -7,6 +7,16 @@ export const docs = Table.make("docs", { id: Column.int(), title: Column.text() 
 export const read = Query.select({ id: docs.id }).pipe(Query.from(docs))
 export const readWhere = read.pipe(Query.where(Query.gt(docs.id, 0)))
 export const score = Trigram.similarity(docs.title, "word")
+export const description = Projection.describe(docs.title)
+export const metadata = Projection.compile(read).metadata
+export const analysis = Pg.Compiler.compile(read).analysis
+export const magnitudes = Query.select({
+  previous: F.lag(docs.id, { spec: { orderBy: [{ value: docs.id }] }, default: 1 }),
+  magnitude: F.abs(docs.id)
+}).pipe(Query.from(docs))
+export const sequence = Query.withRecursive(Query.select({ n: Query.literal(1) }), "seq", self =>
+  Query.select({ n: F.add(self.n, 1) }).pipe(Query.from(self), Query.where(Query.lt(self.n, 3)))
+)
 export const token = Pg.Type.define({ name: "token", schema: Schema.NumberFromString })
 const extra = Table.make("extra", { id: Column.int(), body: Column.text() })
 export const joined = Query.select({ id: docs.id, body: extra.body }).pipe(

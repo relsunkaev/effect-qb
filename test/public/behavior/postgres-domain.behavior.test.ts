@@ -67,7 +67,7 @@ test("casing and quoted schema, type and constraint names survive casts and DDL"
   expect<string>(cases.qualifiedName()).toBe("audit_log.event_size")
   const quoted = Pg.Schema.make("tenant.a").domain('positive"amount', Column.int(), value => Query.gt(value, 0),
     { name: 'amount"check', notNull: true })
-  expect(diffDomains(model([quoted]), empty)[0]?.sql).toBe(
+  expect(planPostgresSchemaDiff(model([quoted]), empty).changes.find(c => c.kind === "createDomain")?.sql).toBe(
     'create domain "tenant.a"."positive""amount" as int not null constraint "amount""check" check ((VALUE > 0))'
   )
   expect(render(Query.select({ amount: Cast.to(2, quoted.type()) })).sql)
@@ -147,7 +147,7 @@ test("compare deparsed predicates without rewriting literal contents, and revers
   expect(diffDomains(external, empty)).toEqual([])
   expect(diffDomains(external, source)).toEqual([])
   const desired = model([app.domain("positive", Column.int(), v => Query.gt(v, 3), { notNull: true })])
-  const [alter] = diffDomains(desired, live)
+  const [alter] = planPostgresSchemaDiff(desired, live).changes
   expect(alter).toMatchObject({ kind: "alterDomain", safe: false, destructive: false })
   expect(alter?.sql).toContain('drop constraint "positive_check"')
   expect(alter?.sql).toContain("drop default")
@@ -155,7 +155,7 @@ test("compare deparsed predicates without rewriting literal contents, and revers
   expect(alter?.sql).toContain("check ((VALUE > 3))")
   expect(alter?.rollbackSql).toContain("set default (1)::integer")
   expect(alter?.rollbackSql).toContain("drop not null")
-  const [manual] = diffDomains(model([app.domain("positive", Column.text())]), source)
+  const [manual] = planPostgresSchemaDiff(model([app.domain("positive", Column.text())]), source).changes
   expect(manual?.kind).toBe("manual")
   expect(manual?.sql).toBeUndefined()
   const text = (value: string) => model([app.domain("tag", Column.text(), v => Query.eq(v, value))])

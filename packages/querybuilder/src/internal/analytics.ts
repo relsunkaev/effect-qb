@@ -1,5 +1,6 @@
 import * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
+import { toMutationValueExpression } from "./query/dsl-runtime.js"
 import {
   makeExpression,
   mergeManyDependencies,
@@ -67,7 +68,7 @@ type WindowDialectConstraint<
       readonly __effect_qb_target_dialect__: Dialect
     }
 
-type WindowResult<
+export type WindowResult<
   Kind extends Extract<ExpressionAst.WindowKind, "lag" | "lead" | "firstValue" | "lastValue">,
   Value extends Expression.Any,
   Spec extends WindowSpec,
@@ -167,6 +168,28 @@ export interface OffsetOptions<
   readonly default?: Expression.RuntimeOf<Value>
 }
 
+const offsetWindow = <
+  Kind extends "lag" | "lead",
+  Value extends Expression.Any,
+  Spec extends WindowOrderSpec
+>(
+  kind: Kind,
+  value: Value,
+  options: OffsetOptions<Value, Spec>
+): WindowResult<Kind, Value, Spec, "maybe"> => {
+  rejectExplicitPortableFrame(kind, options.spec)
+  if (options.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0)) {
+    throw new Error(`${kind} offset must be a non-negative safe integer`)
+  }
+  return windowExpression(kind, value, options.spec, "maybe", {
+    ...(options.offset === undefined && options.default === undefined
+      ? {}
+      : { offset: literal(options.offset ?? 1) }),
+    // The default occupies the same SQL value slot as the window input.
+    ...(options.default === undefined ? {} : { defaultValue: toMutationValueExpression(options.default, value) })
+  })
+}
+
 /** Value from a preceding row in the ordered window. */
 export const lag = <
   Value extends Expression.Any,
@@ -174,18 +197,7 @@ export const lag = <
 >(
   value: Value,
   options: OffsetOptions<Value, Spec>
-): WindowResult<"lag", Value, Spec, "maybe"> => {
-  rejectExplicitPortableFrame("lag", options.spec)
-  if (options.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0)) {
-    throw new Error("lag offset must be a non-negative safe integer")
-  }
-  return windowExpression("lag", value, options.spec, "maybe", {
-    ...(options.offset === undefined && options.default === undefined
-      ? {}
-      : { offset: literal(options.offset ?? 1) }),
-    ...(options.default === undefined ? {} : { defaultValue: literal(options.default as any) })
-  })
-}
+): WindowResult<"lag", Value, Spec, "maybe"> => offsetWindow("lag", value, options)
 
 /** Value from a following row in the ordered window. */
 export const lead = <
@@ -194,18 +206,7 @@ export const lead = <
 >(
   value: Value,
   options: OffsetOptions<Value, Spec>
-): WindowResult<"lead", Value, Spec, "maybe"> => {
-  rejectExplicitPortableFrame("lead", options.spec)
-  if (options.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0)) {
-    throw new Error("lead offset must be a non-negative safe integer")
-  }
-  return windowExpression("lead", value, options.spec, "maybe", {
-    ...(options.offset === undefined && options.default === undefined
-      ? {}
-      : { offset: literal(options.offset ?? 1) }),
-    ...(options.default === undefined ? {} : { defaultValue: literal(options.default as any) })
-  })
-}
+): WindowResult<"lead", Value, Spec, "maybe"> => offsetWindow("lead", value, options)
 
 /** First value in the portable default window frame. */
 export const firstValue = <

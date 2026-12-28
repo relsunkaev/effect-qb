@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: write
   id-token: write
 
@@ -42,6 +43,15 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+
+      - name: Require complete CI on the merged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ inputs.commit }}
+        run: |
+          run_id="$(gh run list --workflow ci.yml --branch main --event push --commit "$RELEASE_COMMIT" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          test -n "$run_id" || { echo "No main CI run for the release commit" >&2; exit 1; }
+          gh run view "$run_id" --json headSha,conclusion,jobs | bun scripts/verify-release-ci.ts "$RELEASE_COMMIT"
 
       - name: Validate merged release and create tag
         id: tag

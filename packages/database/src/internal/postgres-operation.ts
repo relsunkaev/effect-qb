@@ -1,9 +1,11 @@
 import type { DomainModel, EnumModel, SequenceModel, ViewModel } from "effect-qb/postgres/metadata"
-import type { ColumnSnapshot, ObjectId, OptionSnapshot, TableSnapshot } from "../postgres/catalog.js"
+import type { ColumnSnapshot, Extension, ObjectId, OptionSnapshot, TableSnapshot } from "../postgres/catalog.js"
 
 type SchemaSnapshot = { readonly name: string }
 type IndexSnapshot = Extract<OptionSnapshot, { readonly kind: "index" }>
 type ConstraintSnapshot = Exclude<OptionSnapshot, IndexSnapshot>
+type Validatable = Extract<ConstraintSnapshot, { kind: "foreignKey" | "check" }> |
+  ({ readonly kind: "domainCheck" } & DomainModel["checks"][number])
 
 type Operation<Kind extends string, State> =
   Kind extends `create${string}` | `add${string}` ? { readonly kind: Kind; readonly before?: never; readonly after: State } :
@@ -18,8 +20,6 @@ export type PendingChange = {
   readonly member?: string
   readonly key: string
   readonly summary: string
-  readonly sql?: string
-  readonly rollbackSql?: string
   readonly safe: boolean
   readonly destructive: boolean
 } & (
@@ -32,8 +32,13 @@ export type PendingChange = {
   | Operation<"addColumn" | "renameColumn" | "dropColumn" | "setDefault" | "dropDefault"
     | "dropNotNull" | "setNotNull" | "alterColumnType", ColumnSnapshot>
   | Operation<"addConstraint" | "renameConstraint" | "dropConstraint", ConstraintSnapshot>
+  | {
+      readonly kind: "validateConstraint"
+      readonly before: Validatable & { readonly name: string; readonly validated: false }
+      readonly after: Validatable & { readonly name: string; readonly validated: true }
+    }
   | Operation<"createIndex" | "renameIndex" | "dropIndex", IndexSnapshot>
-  | Operation<"manual", EnumModel | DomainModel | ViewModel | SequenceModel | ColumnSnapshot>
+  | Operation<"manual", EnumModel | DomainModel | ViewModel | SequenceModel | ColumnSnapshot | Extension | Pick<Extension, "kind" | "name">>
 )
 
 export type ChangeRisk =
@@ -46,7 +51,7 @@ export type ChangeRisk =
   | "irreversible"
   | "transactionBoundary"
 
-export type LockEstimate = "none" | "share" | "shareRowExclusive" | "accessExclusive" | "unknown"
+export type LockEstimate = "none" | "share" | "shareRowExclusive" | "shareUpdateExclusive" | "accessExclusive" | "unknown"
 
 type Assessment = {
   readonly id: string
@@ -58,9 +63,13 @@ type Assessment = {
   readonly lock: LockEstimate
 }
 
-export type ExecutableChange = Exclude<PendingChange, { readonly kind: "manual" }> & Assessment & {
+export type ScheduledExecution = Exclude<PendingChange, { readonly kind: "manual" }> & Assessment & {
   readonly transaction: "allowed" | "separate"
+}
+
+export type ExecutableChange = ScheduledExecution & {
   readonly sql: string
+  readonly rollbackSql?: string
   readonly reversible: boolean
 }
 
@@ -72,6 +81,7 @@ type ManualChange = PendingChange & Assessment & {
   readonly safe: false
 }
 
+export type ScheduledChange = ScheduledExecution | ManualChange
 export type SchemaChange = ExecutableChange | ManualChange
 
 export interface SchemaPlan {
@@ -85,11 +95,24 @@ export interface SchemaPlan {
 export const operationId = ({ object, kind, member }: PendingChange) =>
   JSON.stringify([object.kind, object.schema, object.name, kind, member])
 
+// VALIDATE checks existing rows without removing enforcement for new writes.
+// PostgreSQL has no inverse that preserves the same constraint.
+export const validateConstraint = (object: ObjectId, member: string, constraint: Validatable): PendingChange => {
+  const key = `${object.schema}.${object.name}.${member}`
+  return {
+    kind: "validateConstraint", object, key, member, safe: false, destructive: false,
+    before: { ...constraint, name: member, validated: false },
+    after: { ...constraint, name: member, validated: true },
+    summary: `validate constraint ${key}`
+  }
+}
+
 const estimateLock = (change: PendingChange): LockEstimate => {
   switch (change.kind) {
     case "manual": return "unknown"
     case "createIndex": return "share"
     case "addConstraint": return change.after.kind === "foreignKey" ? "shareRowExclusive" : "accessExclusive"
+    case "validateConstraint": return change.object.kind === "table" ? "shareUpdateExclusive" : "unknown"
     case "createTable": return change.after.options.some(o => o.kind === "foreignKey") ? "shareRowExclusive" : "none"
     case "createSchema":
     case "createEnum":
@@ -102,9 +125,9 @@ const estimateLock = (change: PendingChange): LockEstimate => {
 
 export const assessChange = (
   change: PendingChange,
-  prerequisites: readonly SchemaChange[],
+  prerequisites: readonly ScheduledChange[],
   reason?: string
-): SchemaChange => {
+): ScheduledChange => {
   const boundary = change.kind === "alterEnumAddValue"
   const blocked = prerequisites.filter(c =>
     !c.safe || (c.transaction === "separate" && !boundary))
@@ -115,7 +138,8 @@ export const assessChange = (
   if (change.kind === "dropTable" || change.kind === "dropColumn" || change.kind === "dropSequence") {
     risks.push("dataLoss")
   }
-  if (change.kind === "setNotNull" || change.kind === "addConstraint" || change.kind === "alterDomain") {
+  if (change.kind === "setNotNull" || change.kind === "validateConstraint" || change.kind === "alterDomain" ||
+      (change.kind === "addConstraint" && !("validated" in change.after && change.after.validated === false))) {
     risks.push("scan", "validation")
   }
   if (change.kind === "createIndex") {
@@ -133,20 +157,17 @@ export const assessChange = (
     blockedBy: blocked.map(operationId),
     risks, lock
   }
-  if (reason !== undefined || change.kind === "manual" || change.sql === undefined ||
+  if (reason !== undefined || change.kind === "manual" ||
     blocked.some(c => c.transaction !== "allowed")) {
     risks.push("manual", "irreversible")
-    const { sql: _sql, rollbackSql: _rollback, ...pending } = change
     return {
-      ...pending, ...assessment,
+      ...change, ...assessment,
       summary: reason ? `${change.summary} (${reason})` : change.summary,
       transaction: "manual", safe: false, reversible: false
     }
   }
-  const reversible = change.rollbackSql !== undefined
-  if (!reversible) risks.push("irreversible")
   return {
-    ...change, ...assessment, reversible, sql: change.sql,
+    ...change, ...assessment,
     transaction: boundary ? "separate" : "allowed",
     safe: change.safe && blocked.length === 0
   }

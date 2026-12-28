@@ -94,7 +94,7 @@ test("quoted sequence names stay intact in table defaults and migrations", () =>
   const source = model([table, sequence])
   expect(source.tables[0]?.columns[0]?.defaultSql).toContain(`'"tenant.a"."Shared""ID"'`)
   expect(source.tables[0]?.columns[1]?.defaultSql).toContain(`'"tenant.a"."cast(x as date)  y''s"'`)
-  expect(diffSequences(source, empty)).toMatchObject([{
+  expect(planPostgresSchemaDiff(source, empty).changes.filter(c => c.kind === "createSequence")).toMatchObject([{
     kind: "createSequence", safe: true,
     sql: 'create sequence "tenant.a"."Shared""ID" as integer increment by 1 minvalue 4 maxvalue 2147483647 start with 5 cache 1 cycle',
     rollbackSql: 'drop sequence "tenant.a"."Shared""ID"'
@@ -133,13 +133,13 @@ test("do not alter or drop external sequences or restart counters", () => {
   expect(diffSequences(empty, unmanaged)).toEqual([])
   expect(diffSequences(unmanaged, desired)).toEqual([])
   expect(diffSequences(desired, desired)).toEqual([])
-  const [alter] = diffSequences(desired, unmanaged)
+  const [alter] = planPostgresSchemaDiff(desired, unmanaged).changes
   expect(alter).toMatchObject({ kind: "alterSequence", safe: true })
   expect(alter?.sql).toContain("start with 9 cache 4")
   expect(alter?.sql).not.toContain("restart")
   expect(alter?.rollbackSql).toContain("start with 1 cache 1")
   expect(diffSequences(model([Pg.sequence("counter", { cycle: true })]), desired)[0]?.safe).toBe(false)
-  const [drop] = diffSequences(empty, desired)
+  const [drop] = planPostgresSchemaDiff(empty, desired).changes
   expect(drop).toMatchObject({ kind: "dropSequence", safe: false, destructive: true })
   expect(drop?.rollbackSql).toBeUndefined()
 })

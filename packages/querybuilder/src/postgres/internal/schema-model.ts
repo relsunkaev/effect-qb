@@ -8,6 +8,7 @@ import type { AnyColumnDefinition } from "../../internal/column-state.js"
 import { quoteDoubleQuotedIdentifier as quote, type RenderState } from "../../internal/dialect.js"
 import * as Casing from "../../internal/casing.js"
 import * as Expression from "../../internal/scalar.js"
+import { inspectExpression, typeExtensions } from "../../internal/query/inspect-expression.js"
 import * as SchemaExpression from "../../internal/schema-expression.js"
 import { renderDdlExpressionSql } from "./schema-ddl.js"
 import { validateOptions, type ColumnList, type DdlExpressionLike, type IndexKeySpec, type TableOptionSpec } from "../../internal/table-options.js"
@@ -22,22 +23,45 @@ export interface EnumModel {
 
 export interface DomainModel {
   readonly kind: "domain"
+  readonly extensions?: readonly string[]
   readonly managed: boolean
   readonly schemaName?: string
   readonly name: string
   readonly baseType: string
   readonly nullable: boolean
   readonly defaultSql?: string
-  readonly checks: readonly { readonly name: string; readonly sql: string }[]
+  readonly checks: readonly { readonly name: string; readonly sql: string; readonly validated?: boolean }[]
 }
 
 const elementType = (dbType: Expression.DbType.Any): Expression.DbType.Any =>
   isArray(dbType) ? elementType(dbType.element) : dbType
 
+// Keep declared dependencies before serializing typed expressions to DDL.
+// Raw SQL carries no trustworthy information about extension ownership.
+const requiredExtensions = (
+  fields: readonly AnyColumnDefinition[],
+  expressions: readonly (DdlExpressionLike | undefined)[]
+) => {
+  const names = new Set<string>()
+  const inspect = (value: DdlExpressionLike | undefined) => {
+    if (isDdlExpressionLike(value) && Expression.TypeId in value) {
+      for (const name of inspectExpression(value).extensions) names.add(name)
+    }
+  }
+  for (const { metadata } of fields) {
+    for (const name of typeExtensions(metadata.dbType)) names.add(name)
+    inspect(metadata.defaultValue)
+    inspect(metadata.generatedValue)
+  }
+  for (const expression of expressions) inspect(expression)
+  return names.size ? { extensions: [...names].sort() } : {}
+}
+
 export const toDomainModel = (domain: DomainDefinition): DomainModel => {
   const { dbType, ddlType, defaultValue, enum: baseEnum } = domain.base.metadata
   return {
     kind: "domain",
+    ...requiredExtensions([domain.base], domain.checks.map(check => check.predicate)),
     managed: domain.managed,
     name: domain.name,
     schemaName: domain.schemaName,
@@ -69,6 +93,7 @@ export interface ColumnModel {
 
 export interface TableModel {
   readonly kind: "table"
+  readonly extensions?: readonly string[]
   readonly schemaName?: string
   readonly name: string
   readonly columns: readonly ColumnModel[]
@@ -341,6 +366,12 @@ export const toTableModel = (table: Table.AnyTable): TableModel => {
   }) satisfies ReadonlyArray<ColumnModel>
   return {
     kind: "table",
+    ...requiredExtensions(Object.values(fields), normalizedOptions.flatMap(option => {
+      if (option?.kind === "check") return [option.predicate]
+      if (option?.kind !== "index") return []
+      const keys: readonly IndexKeySpec[] = Array.isArray(option.keys) ? option.keys : []
+      return [option.predicate, ...keys.map(key => key?.kind === "expression" ? key.expression : undefined)]
+    })),
     schemaName,
     name: tableName,
     columns,

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import * as SqlClient from "effect/sql/SqlClient"
-import { Cast, Column, Query, Table, Type } from "#standard"
+import { Cast, Column, Query, Statement, Table, Type } from "#standard"
 import * as Pg from "#postgres"
 import * as Trigram from "../../../packages/querybuilder/src/postgres/trigram.ts"
 import { runPostgres, withPostgresLock } from "./helpers.ts"
@@ -43,6 +43,20 @@ test("PostgreSQL executes schema-qualified pg_trgm functions and operators with 
       distance: null, wordDistance: null, strictDistance: null
     }])
 
+    const reversed = Query.select({
+      tokens: trigram.showTrigrams(docs.title),
+      match: trigram.wordMatchedBy("say hello there", docs.title),
+      strict: trigram.strictWordMatchedBy("say hello there", docs.title),
+      distance: trigram.reverseWordDistance("say hello there", docs.title),
+      strictDistance: trigram.reverseStrictWordDistance("say hello there", docs.title)
+    }).pipe(Query.from(docs), Query.orderBy(docs.title))
+    expect(yield* executor.execute(reversed)).toEqual([{
+      tokens: ["  h", " he", "ell", "hel", "llo", "lo "],
+      match: true, strict: true, distance: 0, strictDistance: 0
+    }, {
+      tokens: null, match: null, strict: null, distance: null, strictDistance: null
+    }])
+
     const best = Pg.Function.defineAggregate({
       name: "max", parameters: [Pg.Type.float4()], returns: Pg.Type.float4(), readOnly: true
     })
@@ -69,6 +83,13 @@ test("PostgreSQL decodes defined types from a column, cast and scalar function",
     expect(yield* executor.execute(read)).toEqual([{
       id: 42, fn: 123, cast: 900, stored: { id: "42", fn: "123", cast: "900" }
     }])
+    const equals = Pg.Operator.binary({
+      schema: "pg_catalog", operator: "=", left: encoded, right: encoded, result: Pg.Type.bool(), nullability: "propagate"
+    })
+    const find = executor.prepare(Statement.make({ target: keys.id }, ({ target }) =>
+      Query.select({ id: keys.id }).pipe(Query.from(keys), Query.where(equals(keys.id, target)))))
+    expect(yield* find.execute({ target: 42 })).toEqual([{ id: 42 }])
+    expect(yield* find.execute({ target: 43 })).toEqual([])
   }))))
 
 test("PostgreSQL resolves declared overloads and preserves the full literal input", () =>

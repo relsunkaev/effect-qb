@@ -9,7 +9,6 @@ import { astMapper, locationOf, parse, type PGNode } from "pgsql-ast-parser"
 import { objectKey } from "./postgres-catalog-refs.js"
 import type { FilterConfig } from "./postgres-config.js"
 import type { PendingChange } from "./postgres-operation.js"
-import { qualify } from "./postgres-schema-sql.js"
 
 const textArray = (values: readonly string[] | undefined) =>
   Result.getOrThrow(PgTypes.array(values?.length ? values : null, PgTypes.OID.text))
@@ -23,7 +22,7 @@ const ViewRow = Schema.Struct({
   dependency_name: Schema.NullOr(Schema.String)
 })
 
-const stripTerminator = (sql: string) => sql.trim().replace(/;$/, "")
+export const stripTerminator = (sql: string) => sql.trim().replace(/;$/, "")
 
 /** Introspect direct relation dependencies from PostgreSQL's rewrite rules. */
 export const readViews = (filter?: FilterConfig): Effect.Effect<readonly ViewModel[], unknown, SqlClient.SqlClient> =>
@@ -48,6 +47,8 @@ export const readViews = (filter?: FilterConfig): Effect.Effect<readonly ViewMod
           ) refs on true
          where v.relkind in ('v', 'm')
            and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+           and not exists (select 1 from pg_catalog.pg_depend d
+             where d.classid = 'pg_class'::regclass and d.objid = v.oid and d.deptype = 'e')
            and ($1::text[] is null or n.nspname = any($1))
            and ($2::text[] is null or v.relname = any($2))
          order by 1, 2, 5, 6
@@ -72,7 +73,8 @@ export const readViews = (filter?: FilterConfig): Effect.Effect<readonly ViewMod
 export const renderView = (model: ViewModel, builder = "Pg"): string =>
   `${builder}.View.fromSql(${JSON.stringify({
     schemaName: model.schemaName ?? "public", name: model.name,
-    materialized: model.materialized, sql: model.sql, dependencies: model.dependencies
+    materialized: model.materialized, sql: model.sql, dependencies: model.dependencies,
+    ...(model.extensions ? { extensions: model.extensions } : {})
   })})`
 
 // Walk every property, including DISTINCT ON and window clauses omitted by the
@@ -181,7 +183,6 @@ export const diffViews = (source: SchemaModel, database: SchemaModel): readonly 
 
     const object = { kind: after.kind, schema: after.schemaName ?? "public", name: after.name }
     const key = `${object.schema}.${object.name}`
-    const name = qualify(object.schema, object.name)
     const base = { key, object, after, destructive: false }
     const kind = after.materialized ? "materialized view" : "view"
     // Validate a single statement, but execute the original SQL, preserving casts,
@@ -195,13 +196,10 @@ export const diffViews = (source: SchemaModel, database: SchemaModel): readonly 
       })
       continue
     }
-    const query = stripTerminator(after.sql)
     if (!before) {
       changes.push({
         ...base, kind: "createView", safe: true,
-        summary: `create ${kind} ${key}`,
-        sql: `create ${kind} ${name} as ${query}`,
-        rollbackSql: `drop ${kind} ${name}`
+        summary: `create ${kind} ${key}`
       })
     } else if (after.materialized || before.materialized) {
       changes.push({
@@ -213,8 +211,7 @@ export const diffViews = (source: SchemaModel, database: SchemaModel): readonly 
       // or assume that reverting appended columns with REPLACE is possible.
       changes.push({
         ...base, before, kind: "replaceView", safe: false,
-        summary: `replace view ${key}`,
-        sql: `create or replace view ${name} as ${query}`
+        summary: `replace view ${key}`
       })
     }
   }

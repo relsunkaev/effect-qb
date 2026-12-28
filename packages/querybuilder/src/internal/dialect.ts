@@ -24,7 +24,7 @@ export interface RenderState {
     readonly sql: string
     readonly recursive?: boolean
   }[]
-  readonly cteSources: Map<string, unknown>
+  readonly cteSources: Map<string, { readonly plan: unknown, readonly emit: () => void }>
   readonly sourceNames?: Map<string, {
     readonly tableName: string
     readonly columns: ReadonlyMap<string, string>

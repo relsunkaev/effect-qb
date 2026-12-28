@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect"
 import * as Statement from "../statement.js"
 import { isParameter, sameParameter, template, type UnboundPlan } from "./parameter.js"
+import { analyze, type QueryAnalysis } from "./query/analysis.js"
+import { assertComplete } from "./query/completeness.js"
 import type * as Query from "./query/plan.js"
 import * as Requirements from "./query/requirements.js"
 import type { RenderedQuery, Renderer } from "./renderer.js"
@@ -39,6 +41,7 @@ export interface BoundQuery<P extends Query.Plan.Any, D extends string, Paramete
   extends RenderedQuery<Query.ResultRow<P>, D> {
   readonly [BoundId]: true
   readonly plan: P & UnboundPlan<Parameterized>
+  readonly analysis: QueryAnalysis
   readonly projection: Projection.CompiledProjection<Query.ResultRow<P>>
 }
 
@@ -52,6 +55,7 @@ export interface CompiledStatement<Input, P extends Query.Plan.Any, D extends st
   readonly dialect: D
   readonly sql: string
   readonly plan: P & UnboundPlan<HasInput<Input>>
+  readonly analysis: QueryAnalysis
   readonly projection: Projection.CompiledProjection<Query.ResultRow<P>>
   readonly parameterized: boolean
   readonly parameterNames: readonly string[]
@@ -149,39 +153,44 @@ const bindParameters = (
 /** Internal executor entry point. Public callers pass through a dialect-compatible signature. */
 export const compile = <D extends string, S extends Source>(
   renderer: Renderer<D>,
-  source: S
+  source: S,
+  validated?: QueryAnalysis
 ): CompiledStatement<InputOf<S>, PlanOf<S>, D> => {
   const statement = Statement.isStatement(source) ? source : undefined
   const plan = (statement?.plan ?? source) as PlanOf<S> & UnboundPlan<HasInput<InputOf<S>>>
-  const request: PlanOf<S> = statement ? template(plan) : plan
+  const analysis = validated ?? analyze(plan)
+  assertComplete(analysis)
+  const request: PlanOf<S> = template(plan, analysis)
   const rendered = renderer.render<PlanOf<S>>(request as Query.DialectCompatiblePlan<PlanOf<S>, D>)
   const projection = Projection.compileProjection(plan)
   const parameters = statement?.[Statement.TypeId].parameters
   const slots = compileSlots(rendered, parameters)
   const bind = <Supplied extends InputOf<S>>(
     ...args: BindArguments<InputOf<S>, Supplied>
-  ): BoundQuery<PlanOf<S>, D, HasInput<InputOf<S>>> => ({
+  ): BoundQuery<PlanOf<S>, D, HasInput<InputOf<S>>> => Object.freeze({
     ...rendered,
-    [BoundId]: true,
+    [BoundId]: true as const,
     plan,
+    analysis,
     projection,
-    params: parameters ? bindParameters(rendered.params, slots, parameters, args[0]) : rendered.params
+    params: parameters ? bindParameters(rendered.params, slots, parameters, args[0]) : [...rendered.params]
   })
-  return {
-    [CompiledId]: true,
+  return Object.freeze({
+    [CompiledId]: true as const,
     dialect: renderer.dialect,
     sql: rendered.sql,
     plan,
+    analysis,
     projection,
     parameterized: parameters !== undefined,
-    parameterNames: [...parameters?.keys() ?? []],
+    parameterNames: Object.freeze([...parameters?.keys() ?? []]),
     parameterCount: rendered.params.length,
     bind,
     bindEffect: <Supplied extends InputOf<S>>(...args: BindArguments<InputOf<S>, Supplied>) => Effect.try({
       try: () => bind<Supplied>(...args),
       catch: (cause) => cause instanceof ParameterEncodingError ? cause : new ParameterEncodingError("", "invalid", cause)
     })
-  }
+  })
 }
 
 export const make = <D extends string>(defaultRenderer: Renderer<D>) =>

@@ -8,6 +8,7 @@ import type { AstBackedExpression, MergeAggregationUnion } from "../../internal/
 import { runtimeSchemaForDbType } from "../../internal/runtime/schema.js"
 import * as Scalar from "../../internal/scalar.js"
 import type { NonEmptyStringInput } from "../../internal/table-options.js"
+import { validateIdentifier } from "./schema-identifier.js"
 
 export type PgType = Scalar.DbType.Base<"postgres" | "standard", string>
 
@@ -110,13 +111,6 @@ export interface Routine<
   ): RoutineExpression<Values, Result, Mode, Aggregate, ReadOnly, Name, SqlSchema>
 }
 
-const checkedName = <Name extends string>(name: Name): Name => {
-  if (typeof name !== "string" || name.length === 0 || name.includes("\0")) {
-    throw new TypeError("Expected a nonempty PostgreSQL identifier")
-  }
-  return name
-}
-
 const argument = (value: unknown, dbType: PgType, aggregate: boolean): Scalar.Any => {
   if (value !== null && typeof value === "object" && Scalar.TypeId in value) {
     const expression = value as Scalar.Any
@@ -182,8 +176,8 @@ export const routine = <
   if (mode !== "maybe" && mode !== "never" && (aggregate || mode !== "propagate")) {
     throw new TypeError("Invalid PostgreSQL result nullability")
   }
-  if (extension !== undefined) checkedName(extension)
-  if (schema !== undefined) checkedName(schema)
+  if (extension !== undefined) validateIdentifier(extension)
+  if (schema !== undefined) validateIdentifier(schema)
   const runtimeSchema = runtimeSchemaForDbType(result)
 
   const invoke = (...values: readonly unknown[]): Scalar.Any => {
@@ -224,7 +218,8 @@ const call = <
   Name extends string, Parameters extends readonly PgType[], Result extends PgType,
   Mode extends ResultNullability, Aggregate extends boolean, ReadOnly extends boolean, SqlSchema extends string
 >(options: Signature<Name, Parameters, Result, SqlSchema> & { readonly nullability?: Mode; readonly readOnly?: ReadOnly }, aggregate: Aggregate) => {
-  const name = checkedName(options.name)
+  const name = options.name
+  validateIdentifier(name)
   const fn = options.schema === undefined ? identifier(name) : identifier(options.schema, name)
   const strings = options.parameters.length === 0
     ? ["", aggregate ? "(*)" : "()"]

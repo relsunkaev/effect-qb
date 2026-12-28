@@ -1,11 +1,13 @@
+import { isArray } from "../datatypes/guards.js"
 import * as Casing from "../casing.js"
-import { hasSubtype, isArray, isComposite, isDomain } from "../datatypes/guards.js"
+import { makeRequirements, statementCapability } from "./inspect-expression.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import { projectionColumns, type ProjectionOrigin } from "../projection-model.js"
 import * as Expression from "../scalar.js"
 import * as RowSet from "../row-set.js"
 import * as Table from "../table.js"
 import * as Ast from "./ast.js"
+import { incompleteInsert } from "./completeness.js"
 import type { Plan } from "./plan.js"
 import { supportedDialects, supportsFeature, type QueryCapability, type SqlFeature, type SupportedDialect } from "./requirements.js"
 import { expressionNode, visitQuery, type QueryScope } from "./visitor.js"
@@ -49,8 +51,12 @@ export interface QueryAnalysis {
   readonly parameters: number
   /** SQL fragments and routines without a read-only declaration may hide side effects. */
   readonly opaque: boolean
+  /** True when a direct table scan orders by its full, immediate primary key. */
+  readonly deterministicOrdering: boolean
   /** Mutations whose predicates can be true independently of the current row. */
   readonly unboundedMutations: readonly UnboundedMutation[]
+  /** First INSERT missing required fields, including nested data-modifying statements. */
+  readonly incompleteInsert?: { readonly scope: number; readonly table: string; readonly columns: readonly string[] }
 }
 
 /** Value-free events. Scope numbers identify statements within this traversal only. */
@@ -63,49 +69,6 @@ export interface QueryVisitor {
   readonly expression?: (event: { readonly scope: number, readonly kind: ExpressionAst.Any["kind"], readonly databaseType: string }) => void
   readonly parameter?: (event: { readonly scope: number, readonly name?: string }) => void
   readonly column?: (event: SourceDependency) => void
-}
-
-const statementCapability = {
-  select: "read", set: "read",
-  insert: "write", update: "write", delete: "write", merge: "write", truncate: "write",
-  createTable: "ddl", createIndex: "ddl", dropTable: "ddl", dropIndex: "ddl", alterTable: "ddl",
-  transaction: "transaction", commit: "transaction", rollback: "transaction", savepoint: "transaction",
-  rollbackTo: "transaction", releaseSavepoint: "transaction"
-} as const satisfies Record<Ast.QueryStatement, QueryCapability>
-
-const collectRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature>): void => {
-  if (ast.distinctOn?.length) features.add("distinctOn")
-  if (ast.lock) features.add(ast.kind === "select" ? "rowLocking" : "mysqlMutationModifier")
-  if (ast.joins.some((join) => join.kind === "full")) features.add("fullJoin")
-  if (ast.joins.some((join) => join.kind === "right")) features.add("rightJoin")
-  for (const operation of ast.setOperations ?? []) {
-    if (operation.kind !== "union") features.add(operation.all ? "setAll" : "setIntersection")
-  }
-  if (ast.kind === "merge") features.add("merge")
-  if (ast.kind === "truncate") {
-    features.add("truncate")
-    if (ast.truncate?.cascade || ast.truncate?.restartIdentity) features.add("truncateOptions")
-  }
-  if (ast.transaction?.kind === "transaction") {
-    if (ast.transaction.readOnly !== undefined || ast.transaction.isolationLevel !== undefined) features.add("transactionOptions")
-    if (ast.transaction.isolationLevel !== undefined) features.add("transactionIsolation")
-  }
-  if (ast.ddl?.kind === "createIndex" && ast.ddl.ifNotExists) features.add("createIndexIfNotExists")
-  if (ast.ddl?.kind === "dropIndex" && ast.ddl.ifExists) features.add("dropIndexIfExists")
-  if (ast.ddl?.kind === "createTable" && ast.ddl.ifNotExists) features.add("createTableIfNotExists")
-  if (ast.ddl?.kind === "dropTable" && ast.ddl.ifExists) features.add("dropTableIfExists")
-  if (ast.conflict) {
-    features.add("insertConflict")
-    if (ast.conflict.target?.kind === "constraint") features.add("conflictConstraint")
-    if (ast.conflict.where || (ast.conflict.target?.kind === "columns" && ast.conflict.target.where)) features.add("conflictWhere")
-  }
-  if (ast.kind === "update" || ast.kind === "delete") {
-    if (ast.limit) features.add("mysqlMutationLimit")
-    if (ast.orderBy.length) features.add("mysqlMutationOrder")
-    if (ast.targets && ast.targets.length > 1) features.add(ast.kind === "update" ? "multiUpdate" : "multiDelete")
-    if (ast.joins.length || ast.fromSources?.length) features.add(ast.kind === "update" ? "joinedUpdate" : "joinedDelete")
-  }
-  if (statementCapability[ast.kind] === "write" && Object.keys(ast.select).length) features.add("returning")
 }
 
 // Compare only stable leaves. Evaluating the same volatile function twice can give different results.
@@ -225,35 +188,60 @@ const declaringScope = (scope: QueryScope, name: string): number | undefined => 
   return undefined
 }
 
+// Conservative by design. Joins and derived sources can repeat even a complete key.
+const deterministicOrdering = (ast: QueryScope["ast"]): boolean => {
+  if (ast.kind !== "select" || !ast.from || !ast.orderBy.length || ast.joins.length ||
+    ast.groupBy.length || ast.setOperations?.length || ast.fromSources?.length) return false
+  const source = ast.from.source as Table.AnyTable
+  const key = source[Table.TypeId]?.primaryKey
+  if (!key?.length || source[Table.OptionsSymbol].some((option) =>
+    option.kind === "primaryKey" && (option.deferrable || option.initiallyDeferred))) return false
+  const ordered = new Set<string>()
+  for (const term of ast.orderBy) {
+    const node = expressionNode(term.value)
+    if (node?.kind !== "column" || node.tableName !== ast.from.tableName) return false
+    ordered.add(node.columnName)
+  }
+  return key.every((column) => ordered.has(column))
+}
+
+// These statements cannot occur in a projected expression or a subquery.
+const standaloneRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature>) => {
+  if (ast.kind === "truncate") {
+    features.add("truncate")
+    if (ast.truncate?.cascade || ast.truncate?.restartIdentity) features.add("truncateOptions")
+  }
+  if (ast.transaction?.kind === "transaction") {
+    if (ast.transaction.readOnly !== undefined || ast.transaction.isolationLevel !== undefined) features.add("transactionOptions")
+    if (ast.transaction.isolationLevel !== undefined) features.add("transactionIsolation")
+  }
+  if (ast.ddl?.kind === "createIndex" && ast.ddl.ifNotExists) features.add("createIndexIfNotExists")
+  if (ast.ddl?.kind === "dropIndex" && ast.ddl.ifExists) features.add("dropIndexIfExists")
+  if (ast.ddl?.kind === "createTable" && ast.ddl.ifNotExists) features.add("createTableIfNotExists")
+  if (ast.ddl?.kind === "dropTable" && ast.ddl.ifExists) features.add("dropTableIfExists")
+}
+
 const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
   const tables: TableAccess[] = []
   const reads = new Set<string>()
   const writes = new Set<string>()
-  const requirements = new Set<SqlFeature>()
+  const { visitor: features, requirements, extensions, typeExtensions } = makeRequirements()
   const capabilities = new Set<QueryCapability>()
   const concrete = new Set<string>()
-  const extensions = new Set<string>()
   const dependencies: SourceDependency[] = []
   const ctes: string[] = []
   const unboundedMutations: UnboundedMutation[] = []
+  let missingInsert: QueryAnalysis["incompleteInsert"]
   let parameters = 0
   let opaque = false
 
   const dialect = (name: string | undefined) => {
     if (name && name !== "standard") concrete.add(name)
   }
-  const seen = new Set<Expression.DbType.Any>()
-  const typeExtensions = (db: Expression.DbType.Any) => {
-    if (seen.has(db)) return
-    seen.add(db)
-    if ("extension" in db && typeof db.extension === "string") extensions.add(db.extension)
-    if (isArray(db)) typeExtensions(db.element)
-    else if (isDomain(db)) typeExtensions(db.base)
-    else if (hasSubtype(db)) typeExtensions(db.subtype)
-    else if (isComposite(db)) Object.values(db.fields).forEach(typeExtensions)
-  }
   visitQuery(plan, {
-    statement({ id, ast }, current) {
+    ...features,
+    statement(scope, current) {
+      const { id, ast } = scope
       visitor?.statement?.({ scope: id, statement: ast.kind })
       if (id !== 0) visitor?.subquery?.({ scope: id, statement: ast.kind })
       if (ast.kind === "insert" || ast.kind === "update" || ast.kind === "delete" || ast.kind === "merge" || ast.kind === "truncate") {
@@ -262,7 +250,9 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       dialect(current[RowSet.TypeId]?.dialect)
       capabilities.add(statementCapability[ast.kind])
       if (ast.kind === "select" && ast.lock) capabilities.add("locking")
-      collectRequirements(ast, requirements)
+      features.statement(scope)
+      standaloneRequirements(ast, requirements)
+      missingInsert ??= incompleteInsert(scope)
       if (ast.kind === "truncate" || ast.kind === "update" || ast.kind === "delete") {
         const targets = ast.targets ?? (ast.target ? [ast.target] : [])
         const unfiltered = targets.filter((target) => ast.kind === "truncate" ||
@@ -276,7 +266,7 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
     cte(scope, source) {
       visitor?.cte?.({ scope: scope.id, name: source.name, recursive: source.recursive ?? false })
       ctes.push(source.name)
-      if (statementCapability[source.plan[Ast.TypeId].kind as Ast.QueryStatement] === "write") requirements.add("modifyingCte")
+      features.cte(scope, source)
     },
     columnDefinition({ metadata }) {
       typeExtensions(metadata.dbType)
@@ -290,24 +280,17 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       requirements.add(option.kind === "unique" ? "deferrableUnique" :
         option.kind === "primaryKey" ? "deferrablePrimaryKey" : "deferrableForeignKey")
     },
-    source({ id, ast }, clause, role, structured) {
+    source(scope, clause, role, structured) {
+      features.source(scope, clause, role, structured)
+      const { id, ast } = scope
       if (structured) {
         dialect(structured.dialect)
-        if (structured.kind === "lateral") requirements.add("lateral")
-        if (structured.kind === "tableFunction" && structured.functionName === "generate_series") requirements.add("generateSeries")
         return
       }
       const source = clause.source as Table.AnyTable
       const metadata = source[Table.TypeId]
       if (!metadata) return
       dialect(source[RowSet.TypeId]?.dialect)
-      if (role === "target" && ast.insertSource) {
-        // UNNEST casts its arrays to the target types without creating cast expression nodes.
-        for (const column of ast.insertSource.columns) {
-          const field = metadata.fields[column]
-          if (field) typeExtensions(field.metadata.dbType)
-        }
-      }
       const schemaName = metadata.schemaName ?? "public"
       const access = role === "source" ? "read" : statementCapability[ast.kind] === "ddl" ? "ddl" : "write"
       const table: TableAccess = {
@@ -324,7 +307,7 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       const metadata = value[Expression.TypeId]
       visitor?.expression?.({ scope: scope.id, kind: node.kind, databaseType: metadata.dbType.kind })
       dialect(metadata.dialect)
-      typeExtensions(metadata.dbType)
+      features.expression(scope, value, node)
       switch (node.kind) {
         case "column":
         case "excluded": {
@@ -338,24 +321,12 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
           dependencies.push(dependency)
           break
         }
-        case "regexMatch":
-        case "regexIMatch":
-        case "regexNotMatch":
-        case "regexNotIMatch":
-          requirements.add("regex")
-          break
-        case "comparisonAny":
-        case "comparisonAll":
-          requirements.add("quantifiedComparison")
-          break
         case "function":
           if (node.readOnly === false) opaque = true
-          if (node.name === "uuid_generate_v4" && metadata.dialect === "postgres") extensions.add("uuid-ossp")
           if (node.name === "nextval" && metadata.dialect === "postgres" && !scope.ast.ddl) capabilities.add("write")
           break
         case "customSql":
           if (node.readOnly !== true) opaque = true
-          if (node.extension !== undefined) extensions.add(node.extension)
           dialect(node.dialect)
       }
     },
@@ -368,14 +339,25 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
     }
   })
   if (opaque && !plan[Ast.TypeId].ddl) capabilities.add("opaque")
+  const required = [...requirements]
   const dialects = supportedDialects.filter((engine) =>
     (concrete.size === 0 || (concrete.size === 1 && concrete.has(engine))) &&
-    [...requirements].every((feature) => supportsFeature(engine, feature)))
-  return {
-    statement: plan[Ast.TypeId].kind, tables, reads: [...reads], writes: [...writes],
-    requirements: [...requirements], dialects, capabilities: [...capabilities], extensions: [...extensions],
-    dependencies, ctes, parameters, opaque, unboundedMutations
+    required.every((feature) => supportsFeature(engine, feature, required)))
+  for (const mutation of unboundedMutations) {
+    Object.freeze(mutation.tables)
+    Object.freeze(mutation)
   }
+  tables.forEach(Object.freeze)
+  dependencies.forEach(Object.freeze)
+  return Object.freeze({
+    statement: plan[Ast.TypeId].kind, deterministicOrdering: deterministicOrdering(plan[Ast.TypeId]),
+    tables: Object.freeze(tables), reads: Object.freeze([...reads]), writes: Object.freeze([...writes]),
+    requirements: Object.freeze(required), dialects: Object.freeze(dialects),
+    capabilities: Object.freeze([...capabilities]), extensions: Object.freeze([...extensions]),
+    dependencies: Object.freeze(dependencies), ctes: Object.freeze(ctes), parameters, opaque,
+    unboundedMutations: Object.freeze(unboundedMutations),
+    ...(missingInsert && { incompleteInsert: missingInsert })
+  })
 }
 
 /** Inspect the logical query without compiling SQL, invoking codecs or exposing bind values. */

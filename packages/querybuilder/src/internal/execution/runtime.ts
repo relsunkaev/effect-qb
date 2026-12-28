@@ -10,7 +10,7 @@ import {
   type BoundQuery, type CompiledStatement
 } from "../compiler.js"
 import type { ExecutionResult, ExplainOptions } from "../executor.js"
-import { analyze, hasWriteCapability } from "../query/analysis.js"
+import { analyze, hasWriteCapability, type QueryAnalysis } from "../query/analysis.js"
 import { getAst, type Plan } from "../query/plan.js"
 import { Config, type Configurable } from "./contract.js"
 import type { ExecutionEvent, ExecutionOperation, QueryPolicyError, Settings } from "./options.js"
@@ -21,6 +21,7 @@ type Request = Plan.Any | Statement<unknown, Plan.Any> |
 export interface Invocation {
   readonly request: Request
   readonly plan: Plan.Any
+  readonly analysis: QueryAnalysis
   readonly input: unknown
   readonly operation: ExecutionOperation
   readonly options: ExplainOptions | undefined
@@ -30,6 +31,7 @@ export interface Invocation {
 interface Backend {
   readonly dialect: string
   readonly explain: boolean
+  readonly cachedAnalysis?: (request: Request) => QueryAnalysis | undefined
   readonly execute: (call: Invocation) => Effect.Effect<ExecutionResult<unknown>, unknown, unknown>
   readonly stream: (call: Invocation) => Stream.Stream<unknown, unknown, unknown>
 }
@@ -42,14 +44,17 @@ const ignoreRejection = (result: unknown) => {
 
 const start = (
   settings: Settings,
-  dialect: string,
+  backend: Backend,
   request: Request,
   operation: ExecutionOperation,
   input?: unknown,
   options?: ExplainOptions
 ) => {
-  const plan = isBoundQuery(request) || isCompiledStatement(request) || isStatement(request) ? request.plan : request
-  const statement = getAst(plan).kind
+  const { dialect } = backend
+  const artifact = isBoundQuery(request) || isCompiledStatement(request)
+  const plan = artifact || isStatement(request) ? request.plan : request
+  let report = artifact ? request.analysis : backend.cachedAnalysis?.(request)
+  const statement = report?.statement ?? getAst(plan).kind
   const notify: Invocation["notify"] = (event) => {
     for (const observer of settings.observers) {
       try {
@@ -59,11 +64,16 @@ const start = (
       }
     }
   }
+  const call: Invocation = {
+    request, plan, operation, input, options, notify,
+    // A policy and the compiler must operate on the same analysis, even on a cache miss.
+    get analysis() { return report ??= analyze(plan) }
+  }
   notify({ stage: "start" })
   const requiresRead = operation === "stream" || operation === "explain"
   const validate = !requiresRead && settings.policies.length === 0 ? Effect.void : Effect.try({
     try: () => {
-      const analysis = analyze(plan)
+      const analysis = call.analysis
       const disallowedWrite = requiresRead && hasWriteCapability(analysis)
       for (const { name, allow } of settings.policies) {
         try {
@@ -80,7 +90,6 @@ const start = (
     catch: toCompileError
   }).pipe(Effect.flatMap((error) => error === undefined ? Effect.void : Effect.fail(error)))
 
-  const call: Invocation = { request, plan, operation, input, options, notify }
   const finish = (exit: Exit.Exit<unknown, unknown>) => Effect.sync(() => notify({
     stage: Exit.isSuccess(exit) ? "success" : Cause.hasInterruptsOnly(exit.cause) ? "interrupted" : "failure"
   }))
@@ -96,9 +105,10 @@ export const makeExecutor = <E extends Configurable>(
   settings: Settings = { observers: [], policies: [] }
 ): E => {
   const observed = settings.observers.length > 0
+  const begin = (request: Request, operation: ExecutionOperation, input?: unknown, options?: ExplainOptions) =>
+    Effect.try({ try: () => start(settings, backend, request, operation, input, options), catch: toCompileError })
   const execute = (request: Request, operation: ExecutionOperation, input?: unknown, options?: ExplainOptions) =>
-    Effect.suspend(() => {
-      const { call, validate, finish, trace } = start(settings, backend.dialect, request, operation, input, options)
+    Effect.flatMap(begin(request, operation, input, options), ({ call, validate, finish, trace }) => {
       const run = Effect.gen(function*() {
         yield* validate
         const result = yield* backend.execute(call)
@@ -113,8 +123,7 @@ export const makeExecutor = <E extends Configurable>(
     })
 
   const stream = (request: Request, input?: unknown) =>
-    Stream.suspend(() => {
-      const { call, validate, finish, trace } = start(settings, backend.dialect, request, "stream", input)
+    Stream.unwrap(Effect.map(begin(request, "stream", input), ({ call, validate, finish, trace }) => {
       const run = Stream.unwrap(Effect.map(validate, () => {
         const rows = backend.stream(call)
         if (!observed) return rows
@@ -127,7 +136,7 @@ export const makeExecutor = <E extends Configurable>(
       }))
       const result = observed ? Stream.onExit(run, finish) : run
       return settings.spanName === undefined ? result : Stream.withSpan(result, settings.spanName, trace)
-    })
+    }))
 
   return {
     ...Pipeable.Prototype,

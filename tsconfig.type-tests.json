@@ -8,7 +8,7 @@
     "packages/**/*.ts",
     "test/public/types/**/*.ts",
     "test/internal/types/**/*.ts",
-    "test/public/integration/conformance.integration.ts",
+    "test/public/integration/*conformance.integration.ts",
     "test/public/integration/postgres-extensions.integration.ts",
     "test/public/integration/postgres-sequences.integration.ts",
     "test/public/integration/postgres-domain.integration.ts",

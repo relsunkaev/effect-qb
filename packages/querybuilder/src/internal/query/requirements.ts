@@ -54,8 +54,24 @@ export const sqlFeatures = {
 export type SqlFeature = keyof typeof sqlFeatures
 export type QueryRequirement = QueryCapability | SqlFeature
 
-export const supportsFeature = (dialect: SupportedDialect, feature: SqlFeature): boolean =>
-  sqlFeatures[feature][dialect]
+// MySQL permits ORDER BY and LIMIT only on its single-table UPDATE and DELETE syntax.
+const singleTableOnly = ["mysqlMutationOrder", "mysqlMutationLimit"] as const satisfies readonly SqlFeature[]
+const multipleTables = ["joinedUpdate", "joinedDelete", "multiUpdate", "multiDelete"] as const satisfies readonly SqlFeature[]
+
+export type MysqlMutationConflicts<Requirements> =
+  [Extract<Requirements, typeof multipleTables[number]>] extends [never]
+    ? never
+    : Extract<Requirements, typeof singleTableOnly[number]>
+
+/** Include the other requirements to account for incompatible clause combinations. */
+export const supportsFeature = (
+  dialect: SupportedDialect,
+  feature: SqlFeature,
+  requirements?: readonly SqlFeature[]
+): boolean => sqlFeatures[feature][dialect] && !(
+  dialect === "mysql" && singleTableOnly.some((entry) => entry === feature) &&
+  multipleTables.some((entry) => requirements?.includes(entry))
+)
 
 // The reference renderer supports SQL-standard syntax without vendor-specific extensions.
 const standardFeatures = ["transactionOptions", "transactionIsolation", "rightJoin", "setIntersection"] as const

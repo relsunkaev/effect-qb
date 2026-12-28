@@ -2,7 +2,9 @@ import { expect, test } from "bun:test"
 import { SchemaExpression } from "effect-qb/postgres"
 import type { ColumnModel, SchemaModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 
-import { planPostgresSchemaDiff as diff } from "../../../packages/database/src/internal/postgres-schema-diff.js"
+import { comparePostgresSchemas, planPostgresSchemaDiff as diff } from "../../../packages/database/src/internal/postgres-schema-diff.js"
+import { scheduleChanges } from "../../../packages/database/src/internal/postgres-dependencies.js"
+import { renderPlan } from "../../../packages/database/src/internal/postgres-operation-sql.js"
 import { selectedPostgresSchemaChanges, skippedPostgresSchemaChanges, withoutManagedMigrationTable } from "../../../packages/database/src/postgres/push.js"
 import { renderMigrationFile } from "../../../packages/database/src/postgres/migrate.js"
 
@@ -24,6 +26,31 @@ const fk = (tableName: string, name?: string): TableOptionSpec => ({
 })
 const primary = { kind: "primaryKey", columns: ["id"] } as const
 const model = (...tables: TableModel[]): SchemaModel => ({ dialect: "postgres", enums: [], tables })
+
+test("schedule detached operations before rendering any DDL, even when dependencies block rendering", () => {
+  const schema = model(
+    table("a_child", [fk("z_parent"), { kind: "index", columns: ["ref"] }]),
+    table("z_parent", [primary])
+  )
+  const { changes, source, database } = comparePostgresSchemas(schema, model())
+  const scheduled = scheduleChanges(changes, source, database)
+  for (const change of [...changes, ...scheduled]) {
+    expect("sql" in change || "rollbackSql" in change).toBe(false)
+  }
+  const tables = scheduled.filter(c => c.kind === "createTable")
+  expect(tables.map(c => c.object.name)).toEqual(["z_parent", "a_child"])
+  expect(tables[1]!.dependencies).toContain(tables[0]!.id)
+  expect(renderPlan(JSON.parse(JSON.stringify(scheduled)))).toEqual(diff(schema, model()))
+
+  // The invalid index method would throw during rendering. Missing extension
+  // prerequisites instead withhold the blocked operations before rendering.
+  const unsupported = { ...table("blocked", [{ kind: "index", columns: ["id"], method: "invalid method" }]),
+    extensions: ["missing_extension"] }
+  const blocked = diff(model(unsupported, table("available")), { ...model(), extensions: [] })
+  expect(blocked.manualChanges.map(c => c.kind).sort()).toEqual(["createIndex", "createTable", "manual"])
+  expect(blocked.safeChanges.map(c => c.key)).toContain("public.available")
+  expect(() => diff(model(unsupported), model())).toThrow("Postgres index method")
+})
 
 test("create the parent first, then drop the child first, independent of name and source order", () => {
   const parent = table("z_parent", [primary])
@@ -383,4 +410,120 @@ test("same-named indexes and check constraints match and roll back independently
   expect(changes.map(c => c.kind).sort()).toEqual(["renameConstraint", "renameIndex"])
   expect(changes.find(c => c.kind === "renameConstraint")?.rollbackSql).toContain('rename constraint "checked" to "shared"')
   expect(changes.find(c => c.kind === "renameIndex")?.rollbackSql).toContain('"indexed" rename to "shared"')
+})
+
+const staged = (validated: boolean, checkName = "amount.ok"): SchemaModel => ({
+  ...model(
+    table("parents", [primary]),
+    table("orders", [
+      { kind: "check", name: checkName, predicate: SchemaExpression.fromSql("id > 0"), validated },
+      { kind: "foreignKey", name: "parent", columns: ["ref"], references: () => ({ tableName: "parents", columns: ["id"] }), validated }
+    ])
+  ),
+  domains: [{
+    kind: "domain", name: "amount", baseType: "integer", managed: true, nullable: true,
+    checks: [{ name: "positive", sql: "value > 0", validated }]
+  }]
+})
+
+test("validate existing NOT VALID foreign keys, checks and domain checks without replacing them", () => {
+  const plan = diff(staged(true), staged(false))
+  expect(plan.changes.map(c => c.sql).sort()).toEqual([
+    'alter domain "public"."amount" validate constraint "positive"',
+    'alter table "public"."orders" validate constraint "amount.ok"',
+    'alter table "public"."orders" validate constraint "parent"'
+  ])
+  for (const change of plan.changes) {
+    expect(change).toMatchObject({
+      kind: "validateConstraint", before: { validated: false }, after: { validated: true },
+      safe: false, destructive: false, transaction: "allowed", reversible: false,
+      lock: change.object.kind === "table" ? "shareUpdateExclusive" : "unknown",
+      risks: expect.arrayContaining(["scan", "validation", "irreversible"])
+    })
+  }
+  const renamed = diff(staged(true, 'new"name'), staged(false))
+  const rename = renamed.changes.find(c => c.kind === "renameConstraint")!
+  const validate = renamed.changes.find(c => c.kind === "validateConstraint" && c.member === 'new"name')!
+  expect(rename.after).toMatchObject({ validated: false })
+  expect(validate.sql).toEndWith('validate constraint "new""name"')
+  expect(validate.dependencies).toContain(rename.id)
+  expect(diff(staged(false), staged(false)).changes).toHaveLength(0)
+})
+
+test("staged constraints are installed NOT VALID by ALTER and retain that status on rollback", () => {
+  const plan = diff(staged(false), model())
+  const deferred = plan.changes.filter(c => c.kind === "addConstraint")
+  expect(deferred).toHaveLength(2)
+  for (const change of deferred) {
+    expect(change.sql).toEndWith(" not valid")
+    expect(change.risks).not.toContain("scan")
+    expect(change.dependencies).toContain(plan.changes.find(c => c.kind === "createTable" && c.object.name === "orders")!.id)
+  }
+  expect(plan.changes.find(c => c.kind === "createDomain")?.sql).toContain(
+    'alter domain "public"."amount" add constraint "positive" check (value > 0) not valid')
+  const rollback = renderMigrationFile(plan.executableChanges)
+  expect(rollback).toContain("not valid")
+  const remove = diff(model(table("parents", [primary]), table("orders")), staged(false))
+  for (const change of remove.changes.filter(c => c.kind === "dropConstraint")) {
+    expect(change.rollbackSql).toEndWith(" not valid")
+  }
+})
+
+test("comparison owns its metadata even if both input catalogs change before or after scheduling", () => {
+  const labels = ["open", "closed"]
+  const previousLabels = ["draft"]
+  const view = { kind: "view" as const, name: "report", sql: "select 1 as count", materialized: false, dependencies: [{ name: "rows" }] }
+  const check = { name: "positive", sql: "value > 0" }
+  const sequence = {
+    kind: "sequence" as const, name: "ids", dataType: "bigint" as const, start: "1", min: "1",
+    max: "9223372036854775807", cache: "1", cycle: false, increment: "1", managed: true
+  }
+  const extension = { kind: "extension" as const, name: "unknown", schemaName: "custom", version: "1" }
+  const parent = { tableName: "rows", columns: ["id"] as const }
+  const desired = {
+    ...model(table("rows", [primary]), table("child", [{ kind: "foreignKey", columns: ["ref"], references: () => parent }])),
+    enums: [{ kind: "enum" as const, name: "state", values: labels }], views: [view],
+    domains: [{ kind: "domain" as const, name: "quantity", managed: true, nullable: true, baseType: "integer", checks: [check] }],
+    sequences: [sequence], extensions: [extension]
+  }
+  const observed = { ...model(), enums: [{ kind: "enum" as const, name: "old_state", values: previousLabels }], extensions: [] }
+  const comparison = comparePostgresSchemas(desired, observed)
+  const expected = JSON.stringify(diff(desired, observed))
+  parent.tableName = "renamed"
+  view.dependencies[0]!.name = "other"
+  const scheduled = scheduleChanges(comparison.changes, comparison.source, comparison.database)
+  const plan = renderPlan(scheduled)
+  labels.push("archived")
+  previousLabels[0] = "deleted"
+  view.sql = "select 2 as count"
+  check.sql = "value > 100"
+  sequence.increment = "10"
+  extension.version = "2"
+  expect(JSON.stringify(plan)).toBe(expected)
+  expect(JSON.stringify(renderPlan(scheduled))).toBe(expected)
+  expect(comparison.source.tables[1]?.options[0]).toMatchObject({ kind: "foreignKey" })
+  const reference = comparison.source.tables[1]!.options[0]!
+  if (reference.kind === "foreignKey") expect(reference.references().tableName).toBe("rows")
+})
+
+test("an intermediate domain alteration retains validation state until VALIDATE CONSTRAINT", () => {
+  const domain = (defaultSql: string, validated: boolean): SchemaModel => ({
+    ...model(), domains: [{
+      kind: "domain", name: "amount", baseType: "integer", nullable: true, managed: true,
+      defaultSql, checks: [{ name: "positive", sql: "value > 0", validated }]
+    }]
+  })
+  const [alter, validate] = diff(domain("2", true), domain("1", false)).changes
+  expect(alter).toMatchObject({
+    kind: "alterDomain", sql: 'alter domain "public"."amount" set default 2',
+    before: { defaultSql: "1", checks: [{ name: "positive", validated: false }] },
+    after: { defaultSql: "2", checks: [{ name: "positive", validated: false }] }
+  })
+  expect(validate).toMatchObject({
+    kind: "validateConstraint", sql: 'alter domain "public"."amount" validate constraint "positive"',
+    before: { validated: false }, after: { validated: true }, dependencies: [alter!.id]
+  })
+  // A request for deferred validation must not unvalidate an already validated check.
+  const downgrade = diff(domain("2", false), domain("1", true)).changes
+  expect(downgrade).toMatchObject([{ kind: "alterDomain", after: { checks: [{ validated: true }] } }])
 })

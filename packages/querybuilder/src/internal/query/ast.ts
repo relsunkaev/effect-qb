@@ -5,6 +5,9 @@ export const TypeId: unique symbol = Symbol.for("effect-qb/QueryAst")
 
 export type TypeId = typeof TypeId
 
+/** Identity shared only by a recursive definition and its callback's self source. */
+export const RecursiveId: unique symbol = Symbol.for("effect-qb/QueryAst/recursive")
+
 /** Statement kinds supported by the current query AST. */
 export type QueryStatement =
   | "select"
