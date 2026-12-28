@@ -19,8 +19,6 @@ export interface FlattenedProjection {
   readonly alias: string
 }
 
-const aliasFromPath = (path: readonly string[]): string => path.join("__")
-
 const isExpression = (value: unknown): value is Expression.Any =>
   typeof value === "object" && value !== null && Expression.TypeId in value
 
@@ -44,13 +42,14 @@ export const flattenSelection = (
   path: readonly string[] = []
 ): ReadonlyArray<FlattenedProjection> => {
   const fields: Array<FlattenedProjection> = []
-  for (const [key, value] of Object.entries(selection)) {
-    const nextPath = [...path, key]
+  for (const key of Object.keys(selection)) {
+    const value = selection[key]
+    const nextPath = path.length === 0 ? [key] : [...path, key]
     if (isExpression(value)) {
       fields.push({
         path: nextPath,
         expression: value,
-        alias: projectionAliasOf(value) ?? aliasFromPath(nextPath)
+        alias: projectionAliasOf(value) ?? (path.length === 0 ? key : nextPath.join("__"))
       })
       continue
     }

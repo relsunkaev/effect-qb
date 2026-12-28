@@ -53,6 +53,22 @@ const pgEvents = Std.Table.make("driver_value_mapping_type_events", {
   note: Std.Column.text().pipe(Std.Column.driverValueMapping(pgMapping))
 })
 
+const day = new Date("2026-03-18T12:34:56Z")
+Std.Query.eq(pgEvents.happenedOn, day)
+Std.Query.eq(day, pgEvents.happenedOn)
+Std.Query.in(pgEvents.happenedOn, day)
+Std.Query.notIn(pgEvents.happenedOn, day)
+Std.Query.between(pgEvents.happenedOn, day, day)
+// @ts-expect-error both bounds must agree with the column's codec
+Std.Query.between(pgEvents.happenedOn, day, false)
+const rawDates = Std.Table.make("raw_dates", { day: Std.Column.date(), stamp: Std.Column.datetime() })
+// @ts-expect-error an ordinary date column has no codec for a JavaScript Date
+Std.Query.eq(rawDates.day, day)
+// @ts-expect-error a timestamp column is a SQL operand, not a literal to encode
+Std.Query.eq(pgEvents.happenedOn, rawDates.stamp)
+// @ts-expect-error a mismatched JS value cannot use the Date codec
+Std.Query.eq(pgEvents.happenedOn, true)
+
 const pgPlan = StdRoot.Query.select({
   id: pgEvents.id,
   happenedOn: pgEvents.happenedOn,

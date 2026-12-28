@@ -59,32 +59,19 @@ const familyOfDbType = (
   return dbType.family
 }
 
-const mappingCandidates = (
-  context: DriverValueContext
-): readonly (DriverValueMapping | undefined)[] => {
-  const dbType = context.dbType
-  const runtimeTag = runtimeTagOfDbType(dbType)
-  const family = familyOfDbType(dbType)
-  return [
-    context.driverValueMapping,
-    dbType?.driverValueMapping,
-    dbType === undefined ? undefined : context.valueMappings?.[dbType.kind],
-    family === undefined ? undefined : context.valueMappings?.[family],
-    runtimeTag === undefined ? undefined : context.valueMappings?.[runtimeTag]
-  ]
-}
-
 const findMapping = <Key extends MappingKey>(
-  context: DriverValueContext,
+  { driverValueMapping, dbType, valueMappings }: DriverValueContext,
   key: Key
-): NonNullable<DriverValueMapping[Key]> | undefined => {
-  for (const candidate of mappingCandidates(context)) {
-    const value = candidate?.[key]
-    if (value !== undefined) {
-      return value as NonNullable<DriverValueMapping[Key]>
-    }
-  }
-  return undefined
+): DriverValueMapping[Key] | undefined => {
+  const direct = driverValueMapping?.[key] ?? dbType?.driverValueMapping?.[key]
+  if (direct !== undefined || !dbType || !valueMappings) return direct
+  const byKind = valueMappings[dbType.kind]?.[key]
+  if (byKind !== undefined) return byKind
+  const family = familyOfDbType(dbType)
+  const byFamily = family === undefined ? undefined : valueMappings[family]?.[key]
+  if (byFamily !== undefined) return byFamily
+  const runtime = runtimeTagOfDbType(dbType)
+  return runtime === undefined ? undefined : valueMappings[runtime]?.[key]
 }
 
 export const hasDriverDecoder = (context: DriverValueContext): boolean =>

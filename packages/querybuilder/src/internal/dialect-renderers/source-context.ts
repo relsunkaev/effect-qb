@@ -73,6 +73,9 @@ export const quoteReferenceColumn = (
 ): string =>
   dialect.quoteIdentifier(Casing.applyCategory(referenceCasing(reference, state), "columns", columnName))
 
+// An empty mapping preserves the original names, even under a global casing override.
+const unchangedColumns: ReadonlyMap<string, string> = new Map()
+
 const registerSourceReference = (
   source: unknown,
   tableName: string,
@@ -88,12 +91,9 @@ const registerSourceReference = (
     const renderedTableName = tableState.kind === "alias"
       ? tableName
       : Casing.applyCategory(casing, "tables", tableState.baseName)
-    const columns = new Map(
-      Object.keys(tableState.fields).map((columnName) => [
-        columnName,
-        Casing.applyCategory(casing, "columns", columnName)
-      ] as const)
-    )
+    const columns = casing?.columns === undefined || casing.columns === "preserve"
+      ? unchangedColumns
+      : new Map(Object.keys(tableState.fields).map((name) => [name, Casing.apply(casing.columns, name)]))
     state.sourceNames?.set(tableName, {
       tableName: renderedTableName,
       columns
@@ -103,7 +103,7 @@ const registerSourceReference = (
   if ("columns" in source && typeof source.columns === "object" && source.columns !== null) {
     // Only physical tables need a name mapping. Local references already use
     // the emitted aliases, which can differ from the keys of source.columns.
-    state.sourceNames?.set(tableName, { tableName, columns: new Map() })
+    state.sourceNames?.set(tableName, { tableName, columns: unchangedColumns })
   }
 }
 
