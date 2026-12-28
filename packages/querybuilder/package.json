@@ -29,6 +29,14 @@
       "types": "./dist/standard/query.d.ts",
       "import": "./dist/standard/query.js"
     },
+    "./selection": {
+      "types": "./dist/selection.d.ts",
+      "import": "./dist/selection.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
     "./inspection": {
       "types": "./dist/inspection.d.ts",
       "import": "./dist/inspection.js"
@@ -44,6 +52,10 @@
     "./postgres/metadata": {
       "types": "./dist/postgres/metadata.d.ts",
       "import": "./dist/postgres/metadata.js"
+    },
+    "./postgres/json-schema": {
+      "types": "./dist/postgres/json-schema.d.ts",
+      "import": "./dist/postgres/json-schema.js"
     },
     "./postgres/trigram": {
       "types": "./dist/postgres/trigram.d.ts",

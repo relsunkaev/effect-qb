@@ -1,5 +1,6 @@
 import * as Expression from "./scalar.js"
 import * as ProjectionAlias from "./projection-alias.js"
+import { PresenceId } from "./presence.js"
 
 /**
  * Flat projection metadata shared by renderers and executors.
@@ -10,13 +11,13 @@ import * as ProjectionAlias from "./projection-alias.js"
 export interface Projection {
   readonly path: readonly string[]
   readonly alias: string
+  /** SQL presence bit for the enclosing optional group, omitted from application rows. */
+  readonly presence?: true
 }
 
 /** Selection leaf paired with its resolved projection alias. */
-export interface FlattenedProjection {
-  readonly path: readonly string[]
+export interface FlattenedProjection extends Projection {
   readonly expression: Expression.Any
-  readonly alias: string
 }
 
 const isExpression = (value: unknown): value is Expression.Any =>
@@ -49,6 +50,7 @@ export const flattenSelection = (
       fields.push({
         path: nextPath,
         expression: value,
+        ...(key === "$present" && PresenceId in value ? { presence: true } : {}),
         alias: projectionAliasOf(value) ?? (path.length === 0 ? key : nextPath.join("__"))
       })
       continue

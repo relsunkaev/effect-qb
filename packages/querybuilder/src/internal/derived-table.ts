@@ -18,7 +18,7 @@ import {
   type Plan,
   makeExpression,
   currentRequiredList,
-  type ResultRow,
+  type ProjectionRow,
   type SelectionOfPlan
 } from "./query/plan.js"
 import * as ExpressionAst from "./expression-ast.js"
@@ -40,9 +40,10 @@ export const reboundedColumns = <
   plan: PlanValue,
   alias: Alias,
   dialect?: Dialect
-): DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ResultRow<PlanValue>, Dialect> => {
+): DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ProjectionRow<PlanValue>, Dialect> => {
   const selection: Record<string, unknown> = {}
   for (const projection of projectionColumns(plan)) {
+    if (projection.presence) continue
     const column = makeExpression({
       runtime: undefined as never,
       dbType: projection.dbType,
@@ -61,7 +62,7 @@ export const reboundedColumns = <
     } satisfies ExpressionAst.ColumnNode<Alias, string>)
     setProjectionPath(selection, projection.path, withJsonPathAccess(inheritProjection(column, projection)))
   }
-  return selection as DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ResultRow<PlanValue>, Dialect>
+  return selection as DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ProjectionRow<PlanValue>, Dialect>
 }
 
 export const makeDerivedSource = <
@@ -119,8 +120,8 @@ type RecursiveRow<Value> = Value extends number ? number
 
 type CompatibleStep<Seed extends Plan.Any, Step extends Plan.Any> =
   NormalizeDialect<PlanDialectOf<Seed> | PlanDialectOf<Step>> extends SupportedDialect | "standard"
-    ? RecursiveRow<ResultRow<Step>> extends RecursiveRow<ResultRow<Seed>>
-      ? RecursiveRow<ResultRow<Seed>> extends RecursiveRow<ResultRow<Step>> ? unknown : never
+    ? RecursiveRow<ProjectionRow<Step>> extends RecursiveRow<ProjectionRow<Seed>>
+      ? RecursiveRow<ProjectionRow<Seed>> extends RecursiveRow<ProjectionRow<Step>> ? unknown : never
       : never
     : never
 
@@ -133,7 +134,7 @@ export interface RecursiveCteApi<Dialect extends string> {
   <Seed extends Plan.Any, Alias extends string, Step extends Plan.Any>(
     seed: SetCompatiblePlan<Seed, Dialect>,
     alias: LiteralStringInput<Alias>,
-    step: (self: CteSource<Seed, Alias, RecursiveRow<ResultRow<Seed>>>) =>
+    step: (self: CteSource<Seed, Alias, RecursiveRow<ProjectionRow<Seed>>>) =>
       Step & SetCompatiblePlan<Step, Dialect> & CompatibleStep<Seed, Step>
   ): CteSource<SetOperationResult<Seed, Step>, Alias>
 }

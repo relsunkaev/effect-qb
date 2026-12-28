@@ -1,0 +1,46 @@
+import * as Ast from "./internal/expression-ast.js"
+import { PresenceId, type Presence, type PresenceGroup, type Witness } from "./internal/presence.js"
+import type { SelectionShape } from "./internal/query/plan.js"
+import { nullTest } from "./internal/query/unary.js"
+import * as Scalar from "./internal/scalar.js"
+import { standardDatatypes } from "./standard/datatypes/index.js"
+
+export type { Presence, Witness }
+
+type Fields = Readonly<Record<string, SelectionShape>>
+// Keep contextual inference open for nested expressions. Once the keys are
+// known, reject groups whose fields could all be omitted.
+type GroupFields<F> = { readonly $present?: never } & (
+  string extends keyof F ? unknown : {} extends F ? never : unknown
+)
+
+/** SQL fields for an optional nested object. Only the requested fields reach the decoded row. */
+export type OptionalSelection<W extends Witness, F extends Fields> = F & PresenceGroup<W>
+
+/**
+ * Decode a missing joined row as null. The witness must be a non-nullable bound
+ * column, and need not be selected. The SQL presence bit keeps a present object
+ * distinguishable even when all its selected fields are null.
+ */
+export function optional<W extends Witness>(witness: W):
+  <const F extends Fields>(fields: F & GroupFields<NoInfer<F>>) => OptionalSelection<W, NoInfer<F>>
+export function optional<W extends Witness, const F extends Fields>(
+  witness: W, fields: F & GroupFields<NoInfer<F>>
+): OptionalSelection<W, NoInfer<F>>
+export function optional<W extends Witness>(witness: W, fields?: Fields): unknown {
+  const state = witness?.[Scalar.TypeId]
+  const column = witness?.[Ast.TypeId]
+  if (column?.kind !== "column" || !column.tableName || !Object.hasOwn(state.dependencies, column.tableName) || state.nullability !== "never") {
+    throw new Error("Selection.optional requires a non-nullable bound column as its witness")
+  }
+  const group = <const F extends Fields>(fields: F): OptionalSelection<W, F> => {
+    if (Scalar.TypeId in fields || !Object.keys(fields).length || Object.hasOwn(fields, "$present")) {
+      throw new Error("Selection.optional requires a non-empty projection object without the reserved key '$present'")
+    }
+    const predicate = nullTest("isNotNull", witness, standardDatatypes.boolean())
+    const $present: Presence<W> = Object.assign(predicate, { [PresenceId]: true as const })
+    const selection: OptionalSelection<W, F> = { $present, ...fields }
+    return Object.freeze(selection)
+  }
+  return fields === undefined ? group : group(fields)
+}

@@ -360,7 +360,12 @@ type NullDb = Expression.DbType.Base<"standard", "null"> & {
 }
 type TypeWitnesses = typeof standardDatatypes
 
-const profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, TypeWitnesses> = {
+/** Keep the datatype witnesses named when consumers export a comparison function. */
+export interface StandardQueryProfile extends QueryDialectProfile<
+  Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, TypeWitnesses
+> {}
+
+const profile: StandardQueryProfile = {
   dialect: "standard",
   textDb: standardDatatypes.text() as TextDb,
   numericDb: standardDatatypes.real() as NumericDb,

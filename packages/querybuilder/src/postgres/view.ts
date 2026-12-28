@@ -20,7 +20,7 @@ type ViewShape<Selection, Row> = Selection extends Scalar.Any
   ? readonly [db: Scalar.DbTypeOf<Selection>, runtime: Scalar.RuntimeOf<Selection>, result: Row]
   : { readonly [K in keyof Selection & keyof Row & string]: ViewShape<Selection[K], Row[K]> }
 
-type ShapeOf<Plan extends Query.Plan.Any> = ViewShape<Query.SelectionOfPlan<Plan>, Query.ResultRow<Plan>>
+type ShapeOf<Plan extends Query.Plan.Any> = ViewShape<Query.SelectionOfPlan<Plan>, Query.ProjectionRow<Plan>>
 
 type ViewColumns<Name extends string, Shape, Path extends string[] = []> =
   Shape extends readonly [infer Db extends Scalar.DbType.Any, infer Runtime, infer Output]

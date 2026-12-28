@@ -1,5 +1,9 @@
 import type * as Expression from "../internal/scalar.js"
 
+// Consumers can re-export a comparison without importing the root entry point.
+export type { StandardQueryProfile } from "./internal/dsl.js"
+export type { Comparison, TextPredicate } from "../internal/query/dsl-runtime.js"
+
 export {
   // Read queries
   select,

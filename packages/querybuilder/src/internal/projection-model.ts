@@ -7,7 +7,8 @@ import { jsonMergeOperandNullability } from "./json/merge.js"
 import { isExpression } from "./json/path-operation.js"
 import type { StoredOf } from "./json/storage.js"
 import type { PredicateFormula } from "./predicate/formula.js"
-import { analyzeFormula, caseResults, predicateKeyOfExpression, trueFormula, type RuntimeContext } from "./predicate/runtime.js"
+import { analyzeFormula, assumeFormulaTrue, caseResults, formulaOfExpression, predicateKeyOfExpression, trueFormula, type RuntimeContext } from "./predicate/runtime.js"
+import { hasPresence } from "./presence.js"
 import { columnResultSchema } from "./result-schema.js"
 import { flattenSelection, validateProjections, type Projection } from "./projections.js"
 import { inspectExpression } from "./query/inspect-expression.js"
@@ -245,11 +246,15 @@ export const projectionMetadata = (columns: readonly ProjectionColumn[]): Projec
     extensions: unique(columns.flatMap((column) => column.extensions))
   })
 
-const setColumns = (operands: readonly Query.Plan.Any[]): readonly ProjectionColumn[] => {
-  const branches = operands.map(projectionColumns)
+// An arm with a provably absent group never decodes that group's fields.
+// Including its NULLs in the codec union would hide a present JSON null.
+type ScopedColumn = ProjectionColumn & { readonly unreachable?: boolean }
+
+const setColumns = (branches: readonly (readonly ScopedColumn[])[]): readonly ScopedColumn[] => {
   if (branches.length === 1) return branches[0]!
   return Object.freeze(branches[0]!.map((first, index) => {
-    const members = branches.map((branch) => branch[index]!)
+    const members = branches.map((branch) => branch[index]!).filter(column => !column.unreachable)
+    if (members.length <= 1) return members[0] ?? first
     const nullability = members.every((part) => part.nullability === first.nullability)
       ? first.nullability : "maybe"
     let schema: Schema.Top | undefined
@@ -257,6 +262,7 @@ const setColumns = (operands: readonly Query.Plan.Any[]): readonly ProjectionCol
     return Object.freeze({
       alias: first.alias,
       path: first.path,
+      ...(first.presence ? { presence: true as const } : {}),
       codec: unionSchema(members.map((column) => column.codec)),
       get resultSchema() { return schema ??= unionSchema(members.map((column) => column.resultSchema)) },
       dbType: first.dbType,
@@ -333,16 +339,64 @@ export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColu
   if (cached) return cached
   const operands = resultOperands(plan)
   if (operands) {
-    const columns = setColumns(operands)
+    const columns = setColumns(operands.map(projectionColumns))
     columnsByPlan.set(plan, columns)
     return columns
   }
   const projections = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
   validateProjections(projections)
   const scope = projectionScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions)
-  const columns = projections.map(({ path, alias, expression }) =>
-    describe(expression, scope, { alias, path: Object.freeze(path) })
+  const columns = projections.map(({ path, expression, ...binding }) =>
+    describe(expression, scope, { ...binding, path: Object.freeze(path) })
   )
   columnsByPlan.set(plan, Object.freeze(columns))
   return columns
+}
+
+/**
+ * Traverse in the same order as flattenSelection. Ordinary leaves reuse their
+ * compiled column. A presence check adds evidence only inside its own object,
+ * so derived SQL columns and siblings retain their outer nullability.
+ */
+export const applicationProjection = (plan: Query.Plan.Any): {
+  readonly columns: readonly ScopedColumn[]
+  readonly schema: Schema.Top
+} => {
+  const operands = resultOperands(plan)
+  if (operands) {
+    const branches = operands.map(applicationProjection)
+    return {
+      columns: setColumns(branches.map(branch => branch.columns)),
+      schema: unionSchema(branches.map(branch => branch.schema))
+    }
+  }
+  const columns = projectionColumns(plan).slice()
+  const available = plan[RowSet.TypeId].available
+  let index = 0
+  const visit = (value: Query.SelectionShape, scope?: ProjectionScope, unreachable = false): Schema.Top => {
+    if (Expression.TypeId in value) {
+      if (scope) {
+        const { path, alias } = columns[index]!
+        columns[index] = describe(value, scope, { path, alias, unreachable })
+      }
+      return columns[index++]!.resultSchema
+    }
+    const test = hasPresence(value) ? value.$present : undefined
+    let mode: Expression.Nullability = "never"
+    if (test) {
+      scope ??= projectionScope(available, Query.getQueryState(plan).assumptions)
+      mode = scope.nullabilityOf(test[ExpressionAst.TypeId].value)
+      scope = projectionScope(available, assumeFormulaTrue(scope.assumptions, formulaOfExpression(test)))
+    }
+    const fields = Object.entries(value).flatMap(([key, child]) => {
+      if (test && key === "$present") {
+        index++
+        return []
+      }
+      return [[key, visit(child, scope, unreachable || mode === "always")] as const]
+    })
+    const schema = Schema.Struct(Object.fromEntries(fields))
+    return mode === "never" ? schema : mode === "maybe" ? Schema.NullOr(schema) : Schema.Null
+  }
+  return { columns, schema: visit(Query.getAst(plan).select) }
 }
