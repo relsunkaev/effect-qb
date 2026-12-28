@@ -152,16 +152,18 @@ const propertyAstOf = (
 
 /** The decoded value of a transformed field can have several valid SQL spellings. */
 export const hasTransformedJsonField = (ast: SchemaAST.AST, path: readonly string[]): boolean => {
-  if (ast._tag === "Suspend") return hasTransformedJsonField(ast.thunk(), path)
-  if (ast._tag === "Union") return ast.types.some(member => hasTransformedJsonField(member, path))
   const [head, ...tail] = path
   if (head === undefined) return ast.encoding !== undefined
+  if (ast._tag === "Suspend") return hasTransformedJsonField(ast.thunk(), path)
+  if (ast._tag === "Union") return ast.types.some(member => hasTransformedJsonField(member, path))
   const property = propertyAstOf(ast, head)
-  if (property !== undefined) return property.encoding !== undefined || hasTransformedJsonField(property, tail)
-  // encodeKeys exposes stored names only on the encoded side. A transform
-  // is opaque, so any renamed property could be the one the filter targets.
-  return ast.encoding !== undefined && ast._tag === "Objects" && ast.propertySignatures.some(
-    ({ type }) => type.encoding !== undefined || hasTransformedJsonField(type, tail)
+  if (property !== undefined) return hasTransformedJsonField(property, tail)
+  if (!ast.encoding || ast._tag !== "Objects") return false
+  // encodeKeys preserves each property's encoded AST under its new name.
+  // Ignore unrelated transforms, regardless of the order of the keys.
+  const encoded = propertyAstOf(SchemaAST.toEncoded(ast), head)
+  return encoded !== undefined && ast.propertySignatures.some(
+    ({ type }) => SchemaAST.toEncoded(type) === encoded && hasTransformedJsonField(type, tail)
   )
 }
 

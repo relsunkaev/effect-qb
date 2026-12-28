@@ -157,6 +157,22 @@ test("a decoded result cannot recover the spelling of a transformed SQL discrimi
   expect(Schema.is(result.schema)(row)).toBe(true)
 })
 
+test("a transformed sibling leaves a renamed string discriminator intact", () => {
+  const events = Table.make("mixed", {
+    data: Column.json(Schema.Struct({ category: Schema.String, count: Schema.NumberFromString }).pipe(
+      Schema.encodeKeys({ category: "stored_kind", count: "stored_count" })
+    ))
+  })
+  const filtered = Q.select({ data: events.data }).pipe(
+    Q.from(events),
+    Q.where(Q.eq(events.data.stored_kind.pipe(Json.text), "open")),
+    Q.where(Q.eq(events.data.stored_count.pipe(Json.text), "0042"))
+  )
+  const check = Schema.is(Q.resultSchema(filtered))
+  expect(check({ data: { category: "open", count: 42 } })).toBe(true)
+  expect(check({ data: { category: "closed", count: 42 } })).toBe(false)
+})
+
 test("overlapping stored and decoded shapes run a raw transform exactly once", () => {
   let calls = 0
   const trimmed = Schema.String.pipe(Schema.decode({
