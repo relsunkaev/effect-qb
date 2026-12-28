@@ -1,3 +1,4 @@
+import { markDriverError, unwrapDriverCause } from "../../internal/execution/driver-error.js"
 import type * as Renderer from "../../internal/renderer.js"
 import {
   getPostgresErrorDescriptor,
@@ -20,18 +21,6 @@ import type {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
-
-const unwrapPostgresDriverCause = (cause: unknown): unknown => {
-  let current = cause
-  while (
-    isRecord(current) &&
-    "_tag" in current &&
-    "cause" in current
-  ) {
-    current = current.cause
-  }
-  return current
-}
 
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined
@@ -134,7 +123,7 @@ export const normalizePostgresDriverError = (
   cause: unknown,
   query?: PostgresQueryContext | Renderer.RenderedQuery<any, "postgres">
 ): PostgresDriverError => {
-  const normalizedCause = unwrapPostgresDriverCause(cause)
+  const normalizedCause = unwrapDriverCause(cause)
   const context = query === undefined
     ? undefined
     : "sql" in query
@@ -142,12 +131,12 @@ export const normalizePostgresDriverError = (
       : query
 
   if (!isPostgresErrorLike(normalizedCause)) {
-    return {
+    return markDriverError({
       _tag: "@postgres/unknown/driver",
       message: normalizedCause instanceof Error ? normalizedCause.message : "Unknown Postgres driver failure",
       query: context,
       cause
-    } as UnknownPostgresDriverError
+    } as UnknownPostgresDriverError)
   }
 
   if (normalizedCause.code && isPostgresSqlStateCode(normalizedCause.code)) {
@@ -156,7 +145,7 @@ export const normalizePostgresDriverError = (
 
   if (typeof normalizedCause.code === "string" && sqlStatePattern.test(normalizedCause.code)) {
     const classCode = normalizedCause.code.slice(0, 2)
-    return {
+    return markDriverError({
       _tag: "@postgres/unknown/sqlstate",
       code: normalizedCause.code,
       classCode,
@@ -167,15 +156,15 @@ export const normalizePostgresDriverError = (
       query: context,
       raw: normalizedCause,
       ...normalizeFields(normalizedCause as Record<string, unknown>)
-    } as UnknownPostgresSqlStateError
+    } as UnknownPostgresSqlStateError)
   }
 
-  return {
+  return markDriverError({
     _tag: "@postgres/unknown/driver",
     message: errorMessageOf(normalizedCause),
     query: context,
     cause
-  } as UnknownPostgresDriverError
+  } as UnknownPostgresDriverError)
 }
 
 /** Type guard for a specific SQLSTATE code. Raw errors narrow to their code. */

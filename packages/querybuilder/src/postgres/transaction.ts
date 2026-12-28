@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as SqlError from "effect/sql/SqlError"
+import { normalizedTransaction } from "../internal/execution/transaction.js"
 import { withTransaction as withSqlTransaction } from "../internal/executor.js"
 import type { TransactionClause } from "../internal/query/ast.js"
 import { normalizePostgresDriverError, type PostgresDriverError } from "./errors/index.js"
@@ -25,32 +26,34 @@ const isolationStatements = {
   serializable: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
 } satisfies Record<TransactionIsolationLevel, string>
 
+const normalized = /*#__PURE__*/ normalizedTransaction(normalizePostgresDriverError)
+
+const isolated = <A, E, R, Failure>(
+  effect: Effect.Effect<A, E, R>,
+  options: TransactionOptions,
+  run: (body: Effect.Effect<A, E | SqlError.SqlError, R>) => Effect.Effect<A, Failure, R | SqlClient.SqlClient>
+) => Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  const isolationLevel = options.isolationLevel
+  if (!Object.hasOwn(isolationStatements, isolationLevel)) {
+    return yield* Effect.fail({ _tag: "TransactionIsolationError", reason: "invalid-isolation-level", isolationLevel } as const)
+  }
+  if (Option.isSome(yield* Effect.serviceOption(sql.transactionService))) {
+    return yield* Effect.fail({ _tag: "TransactionIsolationError", reason: "nested-transaction", isolationLevel } as const)
+  }
+  return yield* run(Effect.gen(function*() {
+    yield* sql.unsafe(isolationStatements[isolationLevel])
+    return yield* effect
+  }))
+})
+
 export function runPostgresTransaction<A, E, R>(
   effect: Effect.Effect<A, E, R>
-): Effect.Effect<A, E | PostgresDriverError, R | SqlClient.SqlClient>
-export function runPostgresTransaction<A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  options: TransactionOptions
-): Effect.Effect<A, E | PostgresDriverError | TransactionIsolationError, R | SqlClient.SqlClient>
-export function runPostgresTransaction<A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  options?: TransactionOptions
-): Effect.Effect<A, E | PostgresDriverError | TransactionIsolationError, R | SqlClient.SqlClient> {
+): Effect.Effect<A, E | PostgresDriverError, R | SqlClient.SqlClient> {
   return Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
-    if (options !== undefined) {
-      const isolationLevel = options.isolationLevel
-      if (!Object.hasOwn(isolationStatements, isolationLevel)) {
-        return yield* Effect.fail({ _tag: "TransactionIsolationError", reason: "invalid-isolation-level", isolationLevel } as const)
-      }
-      if (Option.isSome(yield* Effect.serviceOption(sql.transactionService))) {
-        return yield* Effect.fail({ _tag: "TransactionIsolationError", reason: "nested-transaction", isolationLevel } as const)
-      }
-    }
-
     let bodySucceeded = false
     return yield* sql.withTransaction(Effect.gen(function*() {
-      if (options !== undefined) yield* sql.unsafe(isolationStatements[options.isolationLevel])
       const result = yield* effect
       bodySucceeded = true
       return result
@@ -84,7 +87,33 @@ export function withTransaction<A, E, R>(
   options?: TransactionOptions
 ): unknown {
   if (!Effect.isEffect(effectOrOptions)) {
-    return <A, E, R>(effect: Effect.Effect<A, E, R>) => runPostgresTransaction(effect, effectOrOptions)
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) => isolated(effect, effectOrOptions, runPostgresTransaction)
   }
-  return options === undefined ? withSqlTransaction(effectOrOptions) : runPostgresTransaction(effectOrOptions, options)
+  return options === undefined ? withSqlTransaction(effectOrOptions) : isolated(effectOrOptions, options, runPostgresTransaction)
+}
+
+type NormalizedTransaction<A, E, R, Options> = Effect.Effect<
+  A,
+  Exclude<E, SqlError.SqlError> | PostgresDriverError | (Options extends TransactionOptions ? TransactionIsolationError : never),
+  R | SqlClient.SqlClient
+>
+
+/** Normalize SqlError failures across the body and transaction controls. */
+export function withNormalizedTransaction<
+  Input extends Effect.Effect<unknown, unknown, unknown> | TransactionOptions,
+  Options extends TransactionOptions | undefined = undefined
+>(
+  effectOrOptions: Input,
+  options?: Input extends TransactionOptions ? never : Options
+): Input extends Effect.Effect<infer A, infer E, infer R>
+  ? NormalizedTransaction<A, E, R, Options>
+  : <A, E, R>(effect: Effect.Effect<A, E, R>) => NormalizedTransaction<A, E, R, TransactionOptions>
+export function withNormalizedTransaction<A, E, R>(
+  effectOrOptions: Effect.Effect<A, E, R> | TransactionOptions,
+  options?: TransactionOptions
+): unknown {
+  if (!Effect.isEffect(effectOrOptions)) {
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) => isolated(effect, effectOrOptions, normalized)
+  }
+  return options === undefined ? normalized(effectOrOptions) : isolated(effectOrOptions, options, normalized)
 }

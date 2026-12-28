@@ -1,3 +1,4 @@
+import { markDriverError } from "../../internal/execution/driver-error.js"
 import type { PostgresErrorTag, PostgresSqlStateCode } from "./catalog.js"
 import type { PostgresErrorFields, PostgresQueryContext } from "./fields.js"
 
@@ -73,6 +74,7 @@ export abstract class PostgresKnownErrorClass extends Error implements PostgresK
 
   constructor(args: PostgresKnownErrorArgs) {
     super(args.message)
+    markDriverError(this)
     this.name = new.target.name
     if (args.severity !== undefined) this.severity = args.severity
     if (args.severityNonLocalized !== undefined) this.severityNonLocalized = args.severityNonLocalized

@@ -1,3 +1,4 @@
+import { markDriverError, unwrapDriverCause } from "../../internal/execution/driver-error.js"
 import type * as Renderer from "../../internal/renderer.js"
 import {
   findMysqlErrorDescriptorsByNumberLoose,
@@ -21,18 +22,6 @@ import type {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
-
-const unwrapMysqlDriverCause = (cause: unknown): unknown => {
-  let current = cause
-  while (
-    isRecord(current) &&
-    "_tag" in current &&
-    "cause" in current
-  ) {
-    current = current.cause
-  }
-  return current
-}
 
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined
@@ -168,7 +157,7 @@ export const normalizeMysqlDriverError = (
   cause: unknown,
   query?: MysqlQueryContext | Renderer.RenderedQuery<any, "mysql">
 ): MysqlDriverError => {
-  const normalizedCause = unwrapMysqlDriverCause(cause)
+  const normalizedCause = unwrapDriverCause(cause)
   const context = query === undefined
     ? undefined
     : "sql" in query
@@ -176,12 +165,12 @@ export const normalizeMysqlDriverError = (
       : query
 
   if (!isMysqlErrorLike(normalizedCause)) {
-    return {
+    return markDriverError({
       _tag: "@mysql/unknown/driver",
       message: normalizedCause instanceof Error ? normalizedCause.message : "Unknown MySQL driver failure",
       query: context,
       cause
-    } as UnknownMysqlDriverError
+    } as UnknownMysqlDriverError)
   }
 
   const descriptor = findDescriptor(normalizedCause)
@@ -190,7 +179,7 @@ export const normalizeMysqlDriverError = (
   }
 
   if (typeof normalizedCause.code === "string" || numberOf(normalizedCause) !== undefined) {
-    return {
+    return markDriverError({
       _tag: "@mysql/unknown/code",
       code: asString(normalizedCause.code),
       errno: normalizedCause.errno,
@@ -198,15 +187,15 @@ export const normalizeMysqlDriverError = (
       query: context,
       raw: normalizedCause,
       ...normalizeFields(normalizedCause as Record<string, unknown>)
-    } as UnknownMysqlCodeError
+    } as UnknownMysqlCodeError)
   }
 
-  return {
+  return markDriverError({
     _tag: "@mysql/unknown/driver",
     message: errorMessageOf(normalizedCause),
     query: context,
     cause
-  } as UnknownMysqlDriverError
+  } as UnknownMysqlDriverError)
 }
 
 /** Type guard for a MySQL catalog symbol. Raw errors narrow to their symbol. */

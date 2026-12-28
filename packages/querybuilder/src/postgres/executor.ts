@@ -61,7 +61,7 @@ export const exactlyOne = CoreExecutor.exactlyOne
 export const nonEmpty = CoreExecutor.nonEmpty
 
 /** Runs an effect within the ambient Postgres SQL transaction service. */
-export { withTransaction, type TransactionIsolationError, type TransactionIsolationLevel, type TransactionOptions } from "./transaction.js"
+export { withTransaction, withNormalizedTransaction, type TransactionIsolationError, type TransactionIsolationLevel, type TransactionOptions } from "./transaction.js"
 export { insertMany, type BulkInsertError, type InsertManyOptions } from "./bulk-insert.js"
 
 /** Postgres executor whose error channel narrows based on the query plan. */
