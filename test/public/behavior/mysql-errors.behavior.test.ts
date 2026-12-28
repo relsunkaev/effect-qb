@@ -9,6 +9,13 @@ import { unsafeAny } from "../../helpers/unsafe.ts"
 import * as StdRoot from "#standard"
 
 describe("mysql errors", () => {
+  test("known errors omit missing optional fields and preserve false values", () => {
+    const error = Mysql.Errors.normalizeMysqlDriverError({ code: "ER_DUP_ENTRY", fatal: false })
+    expect(error).toMatchObject({ _tag: "@mysql/server/dup-entry", fatal: false })
+    expect("errno" in error).toBe(false)
+    expect("query" in error).toBe(false)
+  })
+
   test("catalog descriptors expose official MySQL metadata", () => {
     const descriptor = Mysql.Errors.getMysqlErrorDescriptor("ER_DUP_ENTRY")
 

@@ -29,6 +29,9 @@ type JsonInput<Kind extends JsonKind> = Expression.Scalar<
 type JsonSchema = Readonly<Record<string, unknown>> | boolean
 type JsonColumn = AnyColumnDefinition & JsonInput<JsonKind>
 
+type PostgresDb<Db extends Expression.DbType.Any> =
+  Expression.DbType.Base<"postgres", Db["kind"]> & Omit<Db, "dialect">
+
 type PostgresCheckedColumnBase<
   Column extends JsonColumn,
   State extends ColumnStateOf<Column>
@@ -36,7 +39,7 @@ type PostgresCheckedColumnBase<
   State["select"],
   State["insert"],
   State["update"],
-  Omit<State["dbType"], "dialect"> & { readonly dialect: "postgres" },
+  PostgresDb<State["dbType"]>,
   State["nullable"],
   State["hasDefault"],
   State["generated"],

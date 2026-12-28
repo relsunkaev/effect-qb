@@ -483,7 +483,7 @@ export type TableLike<Name extends string = string, Dialect extends string = str
   readonly [Table.TypeId]: {
     readonly name: Name
     readonly baseName: string
-    readonly schemaName?: string
+    readonly schemaName?: string | undefined
   }
 }
 

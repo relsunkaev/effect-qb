@@ -52,45 +52,45 @@ export abstract class PostgresKnownErrorClass extends Error implements PostgresK
   abstract readonly classCode: string
   abstract readonly className: string
   abstract readonly primaryFields: readonly string[]
-  readonly severity?
-  readonly severityNonLocalized?
-  readonly detail?
-  readonly hint?
-  readonly position?
-  readonly internalPosition?
-  readonly internalQuery?
-  readonly where?
-  readonly schemaName?
-  readonly tableName?
-  readonly columnName?
-  readonly dataTypeName?
-  readonly constraintName?
-  readonly file?
-  readonly line?
-  readonly routine?
-  readonly query?
+  declare readonly severity?: string
+  declare readonly severityNonLocalized?: string
+  declare readonly detail?: string
+  declare readonly hint?: string
+  declare readonly position?: number
+  declare readonly internalPosition?: number
+  declare readonly internalQuery?: string
+  declare readonly where?: string
+  declare readonly schemaName?: string
+  declare readonly tableName?: string
+  declare readonly columnName?: string
+  declare readonly dataTypeName?: string
+  declare readonly constraintName?: string
+  declare readonly file?: string
+  declare readonly line?: number
+  declare readonly routine?: string
+  declare readonly query?: PostgresQueryContext
   readonly raw
 
   constructor(args: PostgresKnownErrorArgs) {
     super(args.message)
     this.name = new.target.name
-    this.severity = args.severity
-    this.severityNonLocalized = args.severityNonLocalized
-    this.detail = args.detail
-    this.hint = args.hint
-    this.position = args.position
-    this.internalPosition = args.internalPosition
-    this.internalQuery = args.internalQuery
-    this.where = args.where
-    this.schemaName = args.schemaName
-    this.tableName = args.tableName
-    this.columnName = args.columnName
-    this.dataTypeName = args.dataTypeName
-    this.constraintName = args.constraintName
-    this.file = args.file
-    this.line = args.line
-    this.routine = args.routine
-    this.query = args.query
+    if (args.severity !== undefined) this.severity = args.severity
+    if (args.severityNonLocalized !== undefined) this.severityNonLocalized = args.severityNonLocalized
+    if (args.detail !== undefined) this.detail = args.detail
+    if (args.hint !== undefined) this.hint = args.hint
+    if (args.position !== undefined) this.position = args.position
+    if (args.internalPosition !== undefined) this.internalPosition = args.internalPosition
+    if (args.internalQuery !== undefined) this.internalQuery = args.internalQuery
+    if (args.where !== undefined) this.where = args.where
+    if (args.schemaName !== undefined) this.schemaName = args.schemaName
+    if (args.tableName !== undefined) this.tableName = args.tableName
+    if (args.columnName !== undefined) this.columnName = args.columnName
+    if (args.dataTypeName !== undefined) this.dataTypeName = args.dataTypeName
+    if (args.constraintName !== undefined) this.constraintName = args.constraintName
+    if (args.file !== undefined) this.file = args.file
+    if (args.line !== undefined) this.line = args.line
+    if (args.routine !== undefined) this.routine = args.routine
+    if (args.query !== undefined) this.query = args.query
     this.raw = args.raw
   }
 }
