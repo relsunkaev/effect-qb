@@ -1,3 +1,5 @@
+import { parseIdentifierPart, quote } from "./postgres-identifier.js"
+
 const normalize = (value: string): string =>
   value.trim().replace(/\s+/g, " ").toLowerCase()
 
@@ -8,48 +10,11 @@ const stripOuterQuotes = (value: string): string =>
 
 const safeUnquotedIdentifier = /^[a-z_][a-z0-9_$]*$/
 
-const quoteIdentifier = (value: string): string =>
-  `"${value.replaceAll("\"", "\"\"")}"`
-
 const renderCanonicalIdentifier = (value: string, quoted: boolean): string => {
   const canonical = quoted ? value : value.toLowerCase()
   return safeUnquotedIdentifier.test(canonical)
     ? canonical
-    : quoteIdentifier(canonical)
-}
-
-const parseIdentifierPart = (
-  input: string,
-  start: number
-): { readonly value: string; readonly quoted: boolean; readonly next: number } | undefined => {
-  if (input[start] === "\"") {
-    let value = ""
-    for (let index = start + 1; index < input.length; index++) {
-      if (input[index] !== "\"") {
-        value += input[index]
-        continue
-      }
-      if (input[index + 1] === "\"") {
-        value += "\""
-        index++
-        continue
-      }
-      return {
-        value,
-        quoted: true,
-        next: index + 1
-      }
-    }
-    return undefined
-  }
-  const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(input.slice(start))
-  return match === null
-    ? undefined
-    : {
-        value: match[0],
-        quoted: false,
-        next: start + match[0].length
-      }
+    : quote(canonical)
 }
 
 const parseQualifiedTypeName = (

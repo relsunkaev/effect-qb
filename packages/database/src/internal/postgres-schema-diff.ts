@@ -160,15 +160,15 @@ const indexShapeSignature = (
       .filter((key): key is NonNullable<typeof key> => key !== null)
   })
 
+const optionSignature = (option: TableOptionSpec) =>
+  option.kind === "index" ? indexShapeSignature(option) : constraintShapeSignature(option)
+
 const tableShapeSignature = (table: TableModel): string =>
   JSON.stringify({
     schemaName: table.schemaName ?? "public",
-    columns: table.columns.map((column) => columnSignature(column)),
-    options: table.options.map((option) =>
-      option.kind === "index"
-        ? indexShapeSignature(option)
-        : constraintShapeSignature(option))
-      .sort()
+    // A series of matching SQL types alone cannot distinguish unrelated tables.
+    columns: table.columns.map((column) => [column.name, columnSignature(column)]),
+    options: table.options.map(optionSignature).sort()
   })
 
 const isSafeColumnAddition = (column: ColumnModel): boolean =>
@@ -249,11 +249,6 @@ const enumShapeSignature = (enumType: EnumModel): string =>
     schemaName: enumType.schemaName ?? "public",
     values: enumType.values
   })
-
-const filterConstraints = (
-  table: TableModel
-): readonly Exclude<TableOptionSpec, { readonly kind: "index" }>[] =>
-  table.options.filter((option): option is Exclude<TableOptionSpec, { readonly kind: "index" }> => option.kind !== "index")
 
 const filterIndexes = (
   table: TableModel
@@ -507,206 +502,84 @@ const diffExistingTable = (
     }
   }
 
-  const dbConstraints = new Map(filterConstraints(dbTable).map((option) => [optionName(dbTable, option), option]))
-  const sourceConstraints = new Map(filterConstraints(sourceTable).map((option) => [optionName(sourceTable, option), option]))
-  const matchedDbConstraints = new Set<string>()
-  const matchedSourceConstraints = new Set<string>()
+  return [...changes, ...diffOptions(sourceTable, dbTable)]
+}
 
-  for (const { source, db } of pairUniqueBySignature(
-    filterConstraints(sourceTable).filter((option) => !dbConstraints.has(optionName(sourceTable, option))),
-    filterConstraints(dbTable).filter((option) => !sourceConstraints.has(optionName(dbTable, option))),
-    constraintShapeSignature,
-    constraintShapeSignature
+// Index and constraint names occupy distinct namespaces. A check constraint
+// and an unrelated index can share a name even on the same table.
+const namedOptions = (table: TableModel) => new Map(table.options.map(option => {
+  const name = optionName(table, option)
+  const id = option.kind === "index" ? `index:${name}` : `constraint:${name}`
+  return [id, { id, name, option, signature: optionSignature(option) }] as const
+}))
+
+const diffOptions = (table: TableModel, db: TableModel): PendingChange[] => {
+  const desired = namedOptions(table)
+  const observed = namedOptions(db)
+  const changes: PendingChange[] = []
+  const owner = (name: string) => ({
+    object: objectId(table), member: name, key: `${tableKey(table.schemaName, table.name)}.${name}`
+  })
+  const shape = (item: { readonly signature: string }) => item.signature
+
+  // A uniquely matched shape can be renamed without dropping its data or
+  // validity guarantees. Match only options that have no same-name target.
+  for (const { source: next, db: old } of pairUniqueBySignature(
+    [...desired.values()].filter(item => !observed.has(item.id)),
+    [...observed.values()].filter(item => !desired.has(item.id)),
+    shape, shape
   )) {
-    const sourceName = optionName(sourceTable, source)
-    const dbName = optionName(dbTable, db)
-    matchedDbConstraints.add(dbName)
-    matchedSourceConstraints.add(sourceName)
-    if (dbName !== sourceName) {
+    const target = { ...owner(old.name), safe: true, destructive: false }
+    if (next.option.kind === "index" && old.option.kind === "index") {
       changes.push({
-        kind: "renameConstraint",
-        object: objectId(sourceTable),
-        member: dbName,
-        before: toOptionSnapshot(db),
-        after: { ...toOptionSnapshot(source), name: sourceName },
-        key: `${key}.${dbName}`,
-        summary: `rename constraint ${key}.${dbName} to ${sourceName}`,
-        sql: renderRenameConstraint(sourceTable, dbName, sourceName),
-        rollbackSql: renderRenameConstraint(sourceTable, sourceName, dbName),
-        safe: true,
-        destructive: false
+        ...target, kind: "renameIndex",
+        before: toOptionSnapshot(old.option), after: { ...toOptionSnapshot(next.option), name: next.name },
+        summary: `rename index ${target.key} to ${next.name}`,
+        sql: renderRenameIndex(table, old.name, next.name),
+        rollbackSql: renderRenameIndex(table, next.name, old.name)
+      })
+    } else if (next.option.kind !== "index" && old.option.kind !== "index") {
+      changes.push({
+        ...target, kind: "renameConstraint",
+        before: toOptionSnapshot(old.option), after: { ...toOptionSnapshot(next.option), name: next.name },
+        summary: `rename constraint ${target.key} to ${next.name}`,
+        sql: renderRenameConstraint(table, old.name, next.name),
+        rollbackSql: renderRenameConstraint(table, next.name, old.name)
       })
     }
+    desired.delete(next.id)
+    observed.delete(old.id)
   }
 
-  for (const [name, option] of dbConstraints) {
-    if (matchedDbConstraints.has(name)) {
-      continue
-    }
-    const next = sourceConstraints.get(name)
-    if (next === undefined) {
-      changes.push({
-        kind: "dropConstraint",
-        object: objectId(sourceTable),
-        member: name,
-        before: toOptionSnapshot(option),
-        key: `${key}.${name}`,
-        summary: `drop constraint ${key}.${name}`,
-        sql: renderDropConstraint(sourceTable, option),
-        rollbackSql: renderAddConstraint(sourceTable, option),
-        safe: false,
-        destructive: true
-      })
-      continue
-    }
-    if (constraintShapeSignature(option) !== constraintShapeSignature(next)) {
-      changes.push({
-        kind: "dropConstraint",
-        object: objectId(sourceTable),
-        member: name,
-        before: toOptionSnapshot(option),
-        key: `${key}.${name}`,
-        summary: `replace constraint ${key}.${name} (drop)`,
-        sql: renderDropConstraint(sourceTable, option),
-        rollbackSql: renderAddConstraint(sourceTable, option),
-        safe: false,
-        destructive: true
-      })
-      changes.push({
-        kind: "addConstraint",
-        object: objectId(sourceTable),
-        member: name,
-        after: toOptionSnapshot(next),
-        key: `${key}.${name}`,
-        summary: `replace constraint ${key}.${name} (add)`,
-        sql: renderAddConstraint(sourceTable, next),
-        rollbackSql: renderDropConstraint(sourceTable, next),
-        safe: false,
-        destructive: true
-      })
-    }
+  for (const { id, name, option, signature } of observed.values()) {
+    const replacement = desired.get(id)
+    if (replacement?.signature === signature) continue
+    const target = { ...owner(name), safe: false, destructive: true }
+    const type = option.kind === "index" ? "index" : "constraint"
+    const summary = replacement ? `replace ${type} ${target.key} (drop)` : `drop ${type} ${target.key}`
+    changes.push(option.kind === "index" ? {
+      ...target, summary, kind: "dropIndex", before: toOptionSnapshot(option),
+      sql: renderDropIndex(table, option), rollbackSql: renderIndexDefinition(table, option)
+    } : {
+      ...target, summary, kind: "dropConstraint", before: toOptionSnapshot(option),
+      sql: renderDropConstraint(table, option), rollbackSql: renderAddConstraint(table, option)
+    })
   }
 
-  for (const [name, option] of sourceConstraints) {
-    if (matchedSourceConstraints.has(name)) {
-      continue
-    }
-    if (!dbConstraints.has(name)) {
-      changes.push({
-        kind: "addConstraint",
-        object: objectId(sourceTable),
-        member: name,
-        after: toOptionSnapshot(option),
-        key: `${key}.${name}`,
-        summary: `add constraint ${key}.${name}`,
-        sql: renderAddConstraint(sourceTable, option),
-        rollbackSql: renderDropConstraint(sourceTable, option),
-        safe: true,
-        destructive: false
-      })
-    }
+  for (const { id, name, option, signature } of desired.values()) {
+    const previous = observed.get(id)
+    if (previous?.signature === signature) continue
+    const target = { ...owner(name), safe: !previous, destructive: !!previous }
+    changes.push(option.kind === "index" ? {
+      ...target, kind: "createIndex", after: toOptionSnapshot(option),
+      summary: previous ? `replace index ${target.key} (create)` : `create index ${target.key}`,
+      sql: renderIndexDefinition(table, option), rollbackSql: renderDropIndex(table, option)
+    } : {
+      ...target, kind: "addConstraint", after: toOptionSnapshot(option),
+      summary: previous ? `replace constraint ${target.key} (add)` : `add constraint ${target.key}`,
+      sql: renderAddConstraint(table, option), rollbackSql: renderDropConstraint(table, option)
+    })
   }
-
-  const dbIndexes = new Map(filterIndexes(dbTable).map((option) => [optionName(dbTable, option), option]))
-  const sourceIndexes = new Map(filterIndexes(sourceTable).map((option) => [optionName(sourceTable, option), option]))
-  const matchedDbIndexes = new Set<string>()
-  const matchedSourceIndexes = new Set<string>()
-
-  for (const { source, db } of pairUniqueBySignature(
-    filterIndexes(sourceTable).filter((option) => !dbIndexes.has(optionName(sourceTable, option))),
-    filterIndexes(dbTable).filter((option) => !sourceIndexes.has(optionName(dbTable, option))),
-    indexShapeSignature,
-    indexShapeSignature
-  )) {
-    const sourceName = optionName(sourceTable, source)
-    const dbName = optionName(dbTable, db)
-    matchedDbIndexes.add(dbName)
-    matchedSourceIndexes.add(sourceName)
-    if (dbName !== sourceName) {
-      changes.push({
-        kind: "renameIndex",
-        object: objectId(sourceTable),
-        member: dbName,
-        before: toOptionSnapshot(db),
-        after: { ...toOptionSnapshot(source), name: sourceName },
-        key: `${key}.${dbName}`,
-        summary: `rename index ${key}.${dbName} to ${sourceName}`,
-        sql: renderRenameIndex(sourceTable, dbName, sourceName),
-        rollbackSql: renderRenameIndex(sourceTable, sourceName, dbName),
-        safe: true,
-        destructive: false
-      })
-    }
-  }
-
-  for (const [name, option] of dbIndexes) {
-    if (matchedDbIndexes.has(name)) {
-      continue
-    }
-    const next = sourceIndexes.get(name)
-    if (next === undefined) {
-      changes.push({
-        kind: "dropIndex",
-        object: objectId(sourceTable),
-        member: name,
-        before: toOptionSnapshot(option),
-        key: `${key}.${name}`,
-        summary: `drop index ${key}.${name}`,
-        sql: renderDropIndex(sourceTable, option),
-        rollbackSql: renderIndexDefinition(sourceTable, option),
-        safe: false,
-        destructive: true
-      })
-      continue
-    }
-    if (indexShapeSignature(option) !== indexShapeSignature(next)) {
-      changes.push({
-        kind: "dropIndex",
-        object: objectId(sourceTable),
-        member: name,
-        before: toOptionSnapshot(option),
-        key: `${key}.${name}`,
-        summary: `replace index ${key}.${name} (drop)`,
-        sql: renderDropIndex(sourceTable, option),
-        rollbackSql: renderIndexDefinition(sourceTable, option),
-        safe: false,
-        destructive: true
-      })
-      changes.push({
-        kind: "createIndex",
-        object: objectId(sourceTable),
-        member: name,
-        after: toOptionSnapshot(next),
-        key: `${key}.${name}`,
-        summary: `replace index ${key}.${name} (create)`,
-        sql: renderIndexDefinition(sourceTable, next),
-        rollbackSql: renderDropIndex(sourceTable, next),
-        safe: false,
-        destructive: true
-      })
-    }
-  }
-
-  for (const [name, option] of sourceIndexes) {
-    if (matchedSourceIndexes.has(name)) {
-      continue
-    }
-    if (!dbIndexes.has(name)) {
-      changes.push({
-        kind: "createIndex",
-        object: objectId(sourceTable),
-        member: name,
-        after: toOptionSnapshot(option),
-        key: `${key}.${name}`,
-        summary: `create index ${key}.${name}`,
-        sql: renderIndexDefinition(sourceTable, option),
-        rollbackSql: renderDropIndex(sourceTable, option),
-        safe: true,
-        destructive: false
-      })
-    }
-  }
-
   return changes
 }
 

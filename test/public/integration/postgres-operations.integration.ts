@@ -124,3 +124,38 @@ test("postgres default literals from table definitions stay in sync after creati
     await execPostgres(`drop schema if exists "${schema}" cascade`)
   }
 }, 30000)
+
+test("postgres moves a primary key to an identity column used by a generated expression", async () => {
+  const schemaName = namespace()
+  const table = `"${schemaName}".entries`
+  try {
+    await execPostgres(`create schema "${schemaName}";
+      create table ${table} (id int constraint original primary key);
+      insert into ${table} (id) values (7)`)
+    const before = await inspect(schemaName)
+    const desired: SchemaModel = {
+      ...before,
+      tables: before.tables.map(t => ({
+        ...t,
+        options: [{ kind: "primaryKey", name: "replacement", columns: ["z"] }],
+        columns: [
+          ...t.columns,
+          { ...column("z"), generated: true, identity: { generation: "always" } },
+          { ...column("a"), generated: true, generatedSql: "z * 2" }
+        ]
+      }))
+    }
+    const plan = diff(desired, before)
+    expect(plan.safeChanges.map(c => c.kind)).toEqual(["addColumn", "addColumn"])
+    const [up, down] = renderMigrationFile(plan.executableChanges).split("-- effect-db:down")
+    expect(down).toBeDefined()
+    await execPostgres(up!)
+    expect(diff(desired, await inspect(schemaName)).changes).toEqual([])
+    expect(await execPostgres(`select id, z, a from ${table}`)).toEqual([{ id: 7, z: 1, a: 2 }])
+    await execPostgres(down!)
+    expect(diff(before, await inspect(schemaName)).changes).toEqual([])
+    expect(await execPostgres(`select id from ${table}`)).toEqual([{ id: 7 }])
+  } finally {
+    await execPostgres(`drop schema if exists "${schemaName}" cascade`)
+  }
+}, 30000)

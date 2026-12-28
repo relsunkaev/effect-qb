@@ -1,6 +1,5 @@
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
-import * as SqlClient from "effect/sql/SqlClient"
 import type { SchemaModel } from "effect-qb/postgres/metadata"
 
 import * as Catalog from "../postgres/catalog.js"
@@ -16,8 +15,7 @@ import {
   type SchemaPlan
 } from "../postgres/push.js"
 import type { LoadedPostgresConfig } from "./postgres-config.js"
-import { introspectPostgresSchema } from "./postgres-introspector.js"
-import { providePostgresUrl } from "./postgres-runtime.js"
+import { databaseModel } from "./postgres-inspection.js"
 import { planPostgresSchemaDiff } from "./postgres-schema-diff.js"
 import { discoverSourceSchemaEffect } from "./postgres-source-discovery.js"
 import { filterDiscoveredSourceSchema, filterSchemaModel } from "./postgres-source-filter.js"
@@ -25,17 +23,6 @@ import { filterDiscoveredSourceSchema, filterSchemaModel } from "./postgres-sour
 export const sourceModel = ({ cwd, config }: LoadedPostgresConfig) =>
   Effect.map(discoverSourceSchemaEffect(cwd, config.source), (discovered) =>
     filterDiscoveredSourceSchema(discovered, config.filter).model)
-
-const databaseModel = ({ config }: LoadedPostgresConfig) =>
-  Effect.map(introspectPostgresSchema(config.filter), (database) =>
-    withoutManagedMigrationTable(database, config.migrations.table))
-
-export const databaseSnapshot = (loaded: LoadedPostgresConfig, url: string) =>
-  providePostgresUrl(url, Effect.flatMap(SqlClient.SqlClient, (sql) =>
-    sql.withTransaction(Effect.gen(function*() {
-      yield* sql.unsafe("set transaction isolation level repeatable read, read only")
-      return yield* databaseModel(loaded)
-    }))))
 
 export const encodeSnapshot = (model: SchemaModel) =>
   Effect.try(() => Catalog.encode(Catalog.fromModel(model)))
@@ -76,8 +63,8 @@ export const reviewPlan = (plan: SchemaPlan, allowDestructive: boolean) => ({
 export const checkDatabase = (loaded: LoadedPostgresConfig, url: string) =>
   Effect.gen(function*() {
     const source = yield* sourceModel(loaded)
-    return yield* withMigrationInspection(loaded, url, (state) => Effect.gen(function*() {
-      const plan = planPostgresSchemaDiff(source, yield* databaseModel(loaded))
+    return yield* withMigrationInspection(loaded, url, (state, table) => Effect.gen(function*() {
+      const plan = planPostgresSchemaDiff(source, yield* databaseModel(loaded.config, table))
       const ledger = migrationDrift(state)
       const drift = plan.changes.length > 0 || Object.values(ledger).some((names) => names.length > 0)
       return { plan, ledger, drift }
@@ -87,8 +74,8 @@ export const checkDatabase = (loaded: LoadedPostgresConfig, url: string) =>
 export const verifyDatabase = (loaded: LoadedPostgresConfig, disposableUrl: string, rollback: boolean) =>
   Effect.gen(function*() {
     const source = yield* sourceModel(loaded)
-    return yield* verifyMigrationFiles(loaded, disposableUrl, (files) => Effect.gen(function*() {
-      const plan = planPostgresSchemaDiff(source, yield* databaseModel(loaded))
+    return yield* verifyMigrationFiles(loaded, disposableUrl, (files, table) => Effect.gen(function*() {
+      const plan = planPostgresSchemaDiff(source, yield* databaseModel(loaded.config, table))
       return { plan, migrations: files.map((file) => file.name), drift: plan.changes.length > 0 }
     }), { rollback })
   })

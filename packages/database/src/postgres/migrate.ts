@@ -8,8 +8,9 @@ import * as Path from "effect/Path"
 import * as Schema from "effect/Schema"
 
 import { runNodePath, runNodePlatform, type PlatformServices } from "../internal/node-platform.js"
-import type { LoadedPostgresConfig } from "../internal/postgres-config.js"
-import { providePostgresUrl } from "../internal/postgres-runtime.js"
+import { configuredDatabaseUrl, type LoadedPostgresConfig } from "../internal/postgres-config.js"
+import { parseQualifiedIdentifier, quote } from "../internal/postgres-identifier.js"
+import { providePostgresUrl, resolveMigrationTable, withReadOnlySnapshot } from "../internal/postgres-runtime.js"
 import { executePostgresScript, postgresStatements } from "../internal/postgres-script.js"
 import type { SchemaChange } from "../internal/postgres-schema-diff.js"
 
@@ -17,69 +18,9 @@ const MIGRATION_UP_MARKER = "-- effect-db:up"
 const MIGRATION_DOWN_MARKER = "-- effect-db:down"
 const MIGRATION_CHECKSUM_PREFIX = "sha256"
 
-const quoteIdentifier = (value: string): string =>
-  `"${value.replaceAll("\"", "\"\"")}"`
-
-const parseIdentifierPart = (
-  input: string,
-  start: number
-): { readonly value: string; readonly next: number } | undefined => {
-  if (input[start] === "\"") {
-    let value = ""
-    for (let index = start + 1; index < input.length; index++) {
-      if (input[index] !== "\"") {
-        value += input[index]
-        continue
-      }
-      if (input[index + 1] === "\"") {
-        value += "\""
-        index++
-        continue
-      }
-      return {
-        value,
-        next: index + 1
-      }
-    }
-    return undefined
-  }
-  const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(input.slice(start))
-  return match === null
-    ? undefined
-    : {
-        value: match[0],
-        next: start + match[0].length
-      }
-}
-
-const parseQualifiedIdentifier = (value: string): readonly string[] | undefined => {
-  const input = value.trim()
-  if (input.length === 0) {
-    return undefined
-  }
-  const parts: string[] = []
-  let index = 0
-  while (index < input.length) {
-    const part = parseIdentifierPart(input, index)
-    if (part === undefined) {
-      return undefined
-    }
-    parts.push(part.value)
-    index = part.next
-    if (index === input.length) {
-      return parts
-    }
-    if (input[index] !== ".") {
-      return undefined
-    }
-    index += 1
-  }
-  return undefined
-}
-
 const qualifyIdentifier = (value: string): string => {
   const parts = parseQualifiedIdentifier(value) ?? value.split(".").filter((part) => part.length > 0)
-  return parts.map(quoteIdentifier).join(".")
+  return parts.map(quote).join(".")
 }
 
 const sanitizeName = (value: string): string =>
@@ -135,8 +76,8 @@ const EmptyRequest = Schema.Struct({})
 
 const AppliedMigrationRowSchema = Schema.Struct({
   id: Schema.Union([
-    Schema.Number.check(Schema.isFinite()),
-    Schema.NumberFromString.check(Schema.isFinite())
+    Schema.Int,
+    Schema.NumberFromString.check(Schema.isInt())
   ]),
   name: Schema.String,
   checksum: Schema.NullOr(Schema.String)
@@ -198,7 +139,7 @@ const parseMigrationSections = async (
   const downSql = sections.down.trim()
   return {
     sql: sections.up.trim(),
-    downSql: downSql.length > 0 ? downSql : undefined
+    ...(downSql.length > 0 ? { downSql } : {})
   }
 }
 
@@ -304,17 +245,18 @@ export const applyStatements = (
       )
     ))
 
-export const readPendingMigrationFilesEffect = (
+const readMigrationDirectory = (
   migrationsDir: string,
   appliedNames: ReadonlySet<string>
-): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, FileSystem.FileSystem | Path.Path> =>
+) =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const paths = yield* Path.Path
     const directory = paths.resolve(migrationsDir)
     const entries = yield* fs.readDirectory(directory).pipe(
-      Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed([]))
+      Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed(undefined))
     )
+    if (!entries) return undefined
     const names = entries.filter((file) => file.endsWith(".sql"))
     const pending: MigrationFile[] = []
     for (const name of orderMigrationNames(names)) {
@@ -327,13 +269,18 @@ export const readPendingMigrationFilesEffect = (
       pending.push({
         name,
         path: filePath,
-        sql: parsed.sql,
-        downSql: parsed.downSql,
+        ...parsed,
         checksum: migrationChecksum(contents)
       })
     }
     return pending
   })
+
+export const readPendingMigrationFilesEffect = (
+  migrationsDir: string,
+  appliedNames: ReadonlySet<string>
+): Effect.Effect<ReadonlyArray<MigrationFile>, unknown, FileSystem.FileSystem | Path.Path> =>
+  Effect.map(readMigrationDirectory(migrationsDir, appliedNames), (files) => files ?? [])
 
 export const readPendingMigrationFiles = (
   migrationsDir: string,
@@ -363,24 +310,43 @@ export const ensureMigrationTable = (
 
 const withLedgerLock = <A, E, R>(
   tableName: string,
-  effect: Effect.Effect<A, E, R>
+  use: (table: string) => Effect.Effect<A, E, R>
 ): Effect.Effect<A, unknown, SqlClient.SqlClient | R> =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
     sql.withTransaction(Effect.gen(function*() {
-      yield* Effect.asVoid(sql.unsafe(
-        "select pg_advisory_xact_lock(hashtext($1), 0)",
-        [tableName]
-      ))
-      return yield* effect
+      const table = yield* resolveMigrationTable(tableName)
+      // Quoting an identifier must not change which runners contend.
+      const key = parseQualifiedIdentifier(table)?.map(part =>
+        /^[A-Za-z_][A-Za-z0-9_$]*$/.test(part) ? part : quote(part)).join(".") ?? table
+      yield* sql.unsafe("select pg_advisory_xact_lock(hashtext($1), 0)", [key])
+      return yield* use(table)
     })))
+
+// A schema-qualified ledger must be available before the first migration
+// runs, even when that migration creates the same schema IF NOT EXISTS.
+const prepareLedger = (tableName: string) =>
+  Effect.gen(function*() {
+    const parts = parseQualifiedIdentifier(tableName)
+    if (parts?.length === 2) {
+      const sql = yield* SqlClient.SqlClient
+      const [schema] = yield* sql.unsafe("select 1 from pg_catalog.pg_namespace where nspname = $1", [parts[0]])
+      if (!schema) yield* sql.unsafe(`create schema if not exists ${quote(parts[0])}`)
+    }
+    yield* ensureMigrationTable(tableName)
+  })
+
+const withPreparedLedger = <A, E, R>(
+  tableName: string,
+  use: (table: string) => Effect.Effect<A, E, R>
+) => withLedgerLock(tableName, (table) => Effect.gen(function*() {
+  yield* prepareLedger(table)
+  return yield* use(table)
+}))
 
 export const withMigrationLock = <A, E, R>(
   tableName: string,
   effect: Effect.Effect<A, E, R>
-) => withLedgerLock(tableName, Effect.gen(function*() {
-  yield* ensureMigrationTable(tableName)
-  return yield* effect
-}))
+) => withPreparedLedger(tableName, () => effect)
 
 export const readAppliedMigrationNames = (
   tableName: string
@@ -398,7 +364,8 @@ const queryAppliedMigrationRows = (
     SqlSchema.findAll({
       Request: EmptyRequest,
       Result: AppliedMigrationRowSchema,
-      execute: () => sql.unsafe(`select id::text as id, name, ${checksum} as checksum from ${qualifyIdentifier(tableName)} order by id`)
+      // Ordering by the output alias would sort 10 before 2.
+      execute: () => sql.unsafe(`select id::text as id, name, ${checksum} as checksum from ${qualifyIdentifier(tableName)} as ledger order by ledger.id`)
     })({}))
 
 export const readAppliedMigrationRows = (tableName: string) =>
@@ -423,10 +390,10 @@ const fileByName = (
 ): ReadonlyMap<string, MigrationFile> =>
   new Map(files.map((file) => [file.name, file] as const))
 
-export const verifyAppliedMigrationChecksums = (
+const checkedFiles = (
   rows: ReadonlyArray<AppliedMigrationRow>,
   files: ReadonlyArray<MigrationFile>
-): void => {
+) => {
   const filesByName = fileByName(files)
   for (const row of rows) {
     const file = filesByName.get(row.name)
@@ -439,61 +406,45 @@ export const verifyAppliedMigrationChecksums = (
       )
     }
   }
+  return filesByName
 }
+
+export const verifyAppliedMigrationChecksums = (
+  rows: ReadonlyArray<AppliedMigrationRow>,
+  files: ReadonlyArray<MigrationFile>
+): void => {
+  checkedFiles(rows, files)
+}
+
+const checkedFilesEffect = (
+  rows: ReadonlyArray<AppliedMigrationRow>,
+  files: ReadonlyArray<MigrationFile>
+) => Effect.try({ try: () => checkedFiles(rows, files), catch: (cause) => cause })
 
 export const synchronizeAppliedMigrationChecksums = (
   tableName: string,
   rows: ReadonlyArray<AppliedMigrationRow>,
   files: ReadonlyArray<MigrationFile>
-): Effect.Effect<ReadonlyArray<AppliedMigrationRow>, unknown, SqlClient.SqlClient> => {
-  const filesByName = fileByName(files)
-  const pendingUpdates = rows
-    .map((row) => {
-      if (row.checksum !== null) {
-        return undefined
+): Effect.Effect<ReadonlyArray<AppliedMigrationRow>, unknown, SqlClient.SqlClient> =>
+  Effect.gen(function*() {
+    // Reject modified files before backfilling any legacy checksums.
+    const byName = yield* checkedFilesEffect(rows, files)
+    const updated: AppliedMigrationRow[] = []
+    for (const row of rows) {
+      const file = byName.get(row.name)
+      if (row.checksum !== null || !file) {
+        updated.push(row)
+        continue
       }
-      const file = filesByName.get(row.name)
-      return file === undefined
-        ? undefined
-        : {
-            id: row.id,
-            name: row.name,
-            checksum: file.checksum
-          }
-    })
-    .filter((update): update is { readonly id: number; readonly name: string; readonly checksum: string } => update !== undefined)
-
-  if (pendingUpdates.length === 0) {
-    verifyAppliedMigrationChecksums(rows, files)
-    return Effect.succeed(rows)
-  }
-
-  return Effect.flatMap(SqlClient.SqlClient, (sql) =>
-    Effect.andThen(
-      Effect.forEach(
-        pendingUpdates,
-        (update) =>
-          sql.unsafe(
-            `update ${qualifyIdentifier(tableName)} set checksum = $1 where id = $2`,
-            [update.checksum, update.id]
-          ),
-        { discard: true }
-      ),
-      Effect.sync(() => {
-        const updatedRows = rows.map((row) => {
-          const update = pendingUpdates.find((candidate) => candidate.id === row.id)
-          return update === undefined
-            ? row
-            : {
-                ...row,
-                checksum: update.checksum
-              }
-        })
-        verifyAppliedMigrationChecksums(updatedRows, files)
-        return updatedRows
-      })
-    ))
-}
+      const sql = yield* SqlClient.SqlClient
+      yield* sql.unsafe(
+        `update ${qualifyIdentifier(tableName)} set checksum = $1 where id = $2`,
+        [file.checksum, row.id]
+      )
+      updated.push({ ...row, checksum: file.checksum })
+    }
+    return updated
+  })
 
 export const loadAppliedMigrationRows = (
   tableName: string,
@@ -571,52 +522,50 @@ export const migrationDirFromConfig = (cwd: string, dir: string): string =>
 
 export interface PostgresMigrationState {
   readonly files: ReadonlyArray<MigrationFile>
+  readonly directoryMissing?: boolean
   readonly appliedRows: ReadonlyArray<AppliedMigrationRow>
   readonly appliedNames: ReadonlySet<string>
   readonly pending: ReadonlyArray<MigrationFile>
 }
 
-const migrationState = (loaded: LoadedPostgresConfig, readOnly: boolean) =>
+const migrationState = (loaded: LoadedPostgresConfig, table: string, readOnly: boolean) =>
   Effect.gen(function*() {
-    const { table, dir } = loaded.config.migrations
+    const { dir } = loaded.config.migrations
     const directory = yield* migrationDirFromConfigEffect(loaded.cwd, dir)
-    const files = yield* readMigrationFilesEffect(directory)
+    const entries = yield* readMigrationDirectory(directory, new Set())
+    const files = entries ?? []
     const appliedRows = readOnly
       ? yield* inspectAppliedMigrationRows(table)
       : yield* loadAppliedMigrationRows(table, files)
     const appliedNames = new Set(appliedRows.map((row) => row.name))
     const pending = files.filter((file) => !appliedNames.has(file.name))
-    return { files, appliedRows, appliedNames, pending }
+    return { files, directoryMissing: entries === undefined, appliedRows, appliedNames, pending }
   })
 
 /** All catalog and ledger queries in the callback see the same read-only snapshot. */
 export const withMigrationInspection = <A, E, R>(
   loaded: LoadedPostgresConfig,
   databaseUrl: string,
-  use: (state: PostgresMigrationState) => Effect.Effect<A, E, R>
-) => providePostgresUrl(databaseUrl, Effect.flatMap(SqlClient.SqlClient, (sql) =>
-  sql.withTransaction(Effect.gen(function*() {
-    yield* sql.unsafe("set transaction isolation level repeatable read, read only")
-    return yield* use(yield* migrationState(loaded, true))
-  }))))
+  use: (state: PostgresMigrationState, table: string) => Effect.Effect<A, E, R>
+) => withReadOnlySnapshot(databaseUrl, Effect.gen(function*() {
+  const table = yield* resolveMigrationTable(loaded.config.migrations.table)
+  return yield* use(yield* migrationState(loaded, table, true), table)
+}))
 
 export const withPostgresMigrationState = <A, E, R>(
   loaded: LoadedPostgresConfig,
   databaseUrl: string,
-  use: (state: PostgresMigrationState) => Effect.Effect<A, E, R>,
+  use: (state: PostgresMigrationState, table: string) => Effect.Effect<A, E, R>,
   options: { readonly readOnly?: boolean } = {}
 ) => {
   if (options.readOnly) {
-    return withMigrationInspection(loaded, databaseUrl, (state) => Effect.gen(function*() {
-      yield* Effect.try({
-        try: () => verifyAppliedMigrationChecksums(state.appliedRows, state.files),
-        catch: (cause) => cause
-      })
-      return yield* use(state)
+    return withMigrationInspection(loaded, databaseUrl, (state, table) => Effect.gen(function*() {
+      yield* checkedFilesEffect(state.appliedRows, state.files)
+      return yield* use(state, table)
     }))
   }
-  const table = loaded.config.migrations.table
-  return providePostgresUrl(databaseUrl, withMigrationLock(table, Effect.flatMap(migrationState(loaded, false), use)))
+  return providePostgresUrl(databaseUrl, withPreparedLedger(loaded.config.migrations.table, (table) =>
+    Effect.flatMap(migrationState(loaded, table, false), (state) => use(state, table))))
 }
 
 export const loadPostgresMigrationStateEffect = (
@@ -666,6 +615,8 @@ export const migrationDrift = (state: PostgresMigrationState): MigrationDrift =>
   }
 }
 
+const databaseHost = (url: URL) => url.hostname.toLowerCase().replace(/\.$/, "")
+
 const verificationDatabase = (loaded: LoadedPostgresConfig, url: string): string => {
   const target = URL.parse(url)
   if (!target || !["postgres:", "postgresql:"].includes(target.protocol) || !target.hostname) {
@@ -675,12 +626,11 @@ const verificationDatabase = (loaded: LoadedPostgresConfig, url: string): string
   if (!name || ["postgres", "template0", "template1"].includes(name)) {
     throw new Error("Verification requires a dedicated disposable database")
   }
-  const { db } = loaded.config
-  const configured = db.url ?? (db.urlEnv && process.env[db.urlEnv])
+  const configured = configuredDatabaseUrl(loaded.config)
   if (configured) {
     const main = URL.parse(configured)
     if (main && decodeURIComponent(main.pathname.slice(1)) === name &&
-      main.hostname === target.hostname && (main.port || "5432") === (target.port || "5432")) {
+      databaseHost(main) === databaseHost(target) && (main.port || "5432") === (target.port || "5432")) {
       throw new Error("The disposable database must differ from the configured database")
     }
   }
@@ -714,7 +664,7 @@ const assertEmptyDatabase = (name: string) =>
 export const verifyMigrationFiles = <A, E, R>(
   loaded: LoadedPostgresConfig,
   disposableUrl: string,
-  inspect: (files: readonly MigrationFile[]) => Effect.Effect<A, E, R>,
+  inspect: (files: readonly MigrationFile[], table: string) => Effect.Effect<A, E, R>,
   options: { readonly rollback?: boolean } = {}
 ) => {
   class Verified {
@@ -725,19 +675,32 @@ export const verifyMigrationFiles = <A, E, R>(
       try: () => verificationDatabase(loaded, disposableUrl),
       catch: (cause) => cause
     })
-    const { table, dir } = loaded.config.migrations
+    const { table: ledger, dir } = loaded.config.migrations
     const directory = yield* migrationDirFromConfigEffect(loaded.cwd, dir)
     const files = yield* readMigrationFilesEffect(directory)
     if (files.length === 0) return yield* Effect.fail(new Error("No migrations to verify"))
-    const replay = withLedgerLock(table, Effect.gen(function*() {
+    const replay = withLedgerLock(ledger, (table) => Effect.gen(function*() {
       yield* assertEmptyDatabase(database)
-      yield* ensureMigrationTable(table)
+      yield* prepareLedger(table)
       yield* applyMigrationFiles(table, files)
       const sql = yield* SqlClient.SqlClient
       yield* sql.unsafe("set constraints all immediate")
-      const result = yield* inspect(files)
+      const result = yield* inspect(files, table)
       if (options.rollback) {
+        // A real "down" starts a new transaction. Restore the initially
+        // deferred constraints after checking pending forward writes.
+        const deferred = yield* sql.unsafe<{ schema: string; name: string }>(`
+          select distinct n.nspname as schema, c.conname as name
+          from pg_catalog.pg_constraint c
+          join pg_catalog.pg_namespace n on n.oid = c.connamespace
+          where c.condeferred
+        `)
+        if (deferred.length > 0) {
+          const names = deferred.map(({ schema, name }) => `${quote(schema)}.${quote(name)}`)
+          yield* sql.unsafe(`set constraints ${names.join(", ")} deferred`)
+        }
         yield* rollbackMigrationFiles(table, [...files].reverse())
+        yield* sql.unsafe("set constraints all immediate")
         yield* sql.unsafe(`drop table ${qualifyIdentifier(table)}`)
         yield* assertEmptyDatabase(database)
       }

@@ -1,5 +1,6 @@
 import { renderDdlExpressionSql, type TableModel, type ColumnModel } from "effect-qb/postgres/metadata"
 import { astVisitor, parse, type Expr as PgSqlExpr } from "pgsql-ast-parser"
+import { parseIdentifierPart } from "./postgres-identifier.js"
 import { inferPostgresTypeKind } from "./postgres-type-utils.js"
 
 export const objectKey = (
@@ -15,55 +16,14 @@ export const parseQualifiedNameLiteral = (
   readonly name: string
 } | undefined => {
   const trimmed = value.trim()
-  const parseIdentifierPart = (
-    start: number
-  ): { readonly value: string; readonly next: number } | undefined => {
-    if (trimmed[start] === "\"") {
-      let parsed = ""
-      for (let index = start + 1; index < trimmed.length; index++) {
-        if (trimmed[index] !== "\"") {
-          parsed += trimmed[index]
-          continue
-        }
-        if (trimmed[index + 1] === "\"") {
-          parsed += "\""
-          index++
-          continue
-        }
-        return {
-          value: parsed,
-          next: index + 1
-        }
-      }
-      return undefined
-    }
-    const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(trimmed.slice(start))
-    return match === null
-      ? undefined
-      : {
-          value: match[0].toLowerCase(),
-          next: start + match[0].length
-        }
-  }
-
-  const first = parseIdentifierPart(0)
-  if (first === undefined) {
-    return undefined
-  }
-  if (first.next === trimmed.length) {
-    return { name: first.value }
-  }
-  if (trimmed[first.next] !== ".") {
-    return undefined
-  }
-  const second = parseIdentifierPart(first.next + 1)
-  if (second === undefined || second.next !== trimmed.length) {
-    return undefined
-  }
-  return {
-    schemaName: first.value,
-    name: second.value
-  }
+  const nameOf = (part: { value: string; quoted: boolean }) => part.quoted ? part.value : part.value.toLowerCase()
+  const first = parseIdentifierPart(trimmed, 0)
+  if (!first || !first.value) return undefined
+  if (first.next === trimmed.length) return { name: nameOf(first) }
+  if (trimmed[first.next] !== ".") return undefined
+  const second = parseIdentifierPart(trimmed, first.next + 1)
+  if (!second || !second.value || second.next !== trimmed.length) return undefined
+  return { schemaName: nameOf(first), name: nameOf(second) }
 }
 
 export const extractSequenceReference = (
@@ -112,7 +72,6 @@ export const inferTypeNameFromDdl = (ddlType: string): {
 
 interface ReferenceCounts {
   readonly enumUsageByKey: Map<string, number>
-  readonly columnEnumUsageByKey: Map<string, number>
   readonly sequenceUsageByKey: Map<string, number>
 }
 
@@ -123,7 +82,7 @@ const increment = (map: Map<string, number>, key: string) =>
 export const collectExpressionReferences = (
   sql: string,
   knownTypes: ReadonlySet<string>,
-  counts: Pick<ReferenceCounts, "enumUsageByKey" | "sequenceUsageByKey">,
+  counts: ReferenceCounts,
   fallbackSchemaName?: string,
   mode: "expression" | "query" = "expression"
 ): void => {
@@ -181,7 +140,6 @@ export const countTableReferences = (
 ): ReferenceCounts => {
   const counts: ReferenceCounts = {
     enumUsageByKey: new Map(),
-    columnEnumUsageByKey: new Map(),
     sequenceUsageByKey: new Map()
   }
   const visit = (sql: string) => collectExpressionReferences(sql, knownTypes, counts, fallbackSchemaName)
@@ -189,7 +147,6 @@ export const countTableReferences = (
     const key = columnTypeKey(column, knownTypes, table.schemaName)
     if (key !== undefined) {
       increment(counts.enumUsageByKey, key)
-      increment(counts.columnEnumUsageByKey, key)
     }
     if (column.defaultSql) visit(column.defaultSql)
     if (column.generatedSql) visit(column.generatedSql)

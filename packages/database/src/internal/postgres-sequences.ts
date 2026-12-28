@@ -4,7 +4,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import type * as SqlClient from "effect/sql/SqlClient"
 import * as SqlSchema from "effect/sql/SqlSchema"
-import { normalizeSequenceOptions, type DomainModel, type SchemaModel, type SequenceModel } from "effect-qb/postgres/metadata"
+import { normalizeSequenceOptions, type DomainModel, type SchemaModel, type SequenceModel, type ViewModel } from "effect-qb/postgres/metadata"
 
 import { dependencies } from "./postgres-catalog-graph.js"
 import { objectKey } from "./postgres-catalog-refs.js"
@@ -19,10 +19,13 @@ const textArray = (values?: readonly string[]) =>
 export const introspectSequences = (
   sql: SqlClient.SqlClient,
   filter?: FilterConfig,
-  domains: readonly DomainModel[] = []
+  domains: readonly DomainModel[] = [],
+  views: readonly ViewModel[] = []
 ) => {
-  const required = dependencies({ dialect: "postgres", tables: [], enums: [], domains })
-    .filter(edge => edge.kind === "sequence")
+  const required = dependencies({ dialect: "postgres", tables: [], enums: [], domains, views })
+    // A sequence referenced as a relation (e.g. SELECT last_value FROM ...)
+    // cannot be distinguished from a table until this catalog read.
+    .filter(edge => edge.kind === "sequence" || edge.kind === "relation")
     .map(edge => edge.requires)
   return SqlSchema.findAll({
     Request: Schema.Struct({}),

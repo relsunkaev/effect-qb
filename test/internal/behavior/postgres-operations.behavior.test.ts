@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { SchemaExpression } from "effect-qb/postgres"
 import type { ColumnModel, SchemaModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 
 import { planPostgresSchemaDiff as diff } from "../../../packages/database/src/internal/postgres-schema-diff.js"
@@ -306,4 +307,80 @@ test("PostgreSQL deparsed collated defaults and generated values compare structu
   expect(diff(changed, stored).changes.map(c => c.kind).sort()).toEqual(["manual", "setDefault"])
   const literal = fields(`(cast('foo collate "C"' as text) collate "C")`, `("email" collate "C")`)
   expect(diff(literal, stored).safeChanges[0]?.sql).toContain(`'foo collate "C"'`)
+})
+
+test("a differently named primary key waits for the old key and cannot leave the table unprotected", () => {
+  const observed = model(table("t", [{ ...primary, name: "old" }]))
+  const replace = { kind: "primaryKey", name: "new", columns: ["ref"] } as const
+  const plan = diff(model(table("t", [replace])), observed)
+  expect(plan.safeChanges).toEqual([])
+  expect(plan.executableChanges.map(c => c.kind)).toEqual(["dropConstraint", "addConstraint"])
+  expect(plan.executableChanges[1]!.blockedBy).toEqual([plan.executableChanges[0]!.id])
+
+  const needsManualTypeChange = model(table("t", [replace], [
+    col("id"), col("ref", { ddlType: "text", dbTypeKind: "text" })
+  ]))
+  const blocked = diff(needsManualTypeChange, observed)
+  expect(selectedPostgresSchemaChanges(blocked, true)).toEqual([])
+  expect(blocked.manualChanges.map(c => c.kind).sort()).toEqual(["addConstraint", "dropConstraint", "manual"])
+})
+
+test("conflicting new relation claims are both withheld, including implicit backing indexes", () => {
+  const index: TableOptionSpec = { kind: "index", name: "shared", columns: ["id"] }
+  const plan = diff(model(table("a", [index]), table("b", [index])), model())
+  expect(plan.manualChanges.map(c => c.kind)).toEqual(["createIndex", "createIndex"])
+  const names = diff(model(table("users", [primary]), table("users_pkey")), model())
+  expect(names.manualChanges.map(c => c.kind)).toEqual(["createTable", "createTable"])
+  const isolated = diff(model(table("a", [index]), { ...table("b", [index]), schemaName: "other" }), model())
+  expect(isolated.manualChanges).toEqual([])
+})
+
+test("renaming a table requires matching columns, not just the same series of SQL types", () => {
+  const plan = diff(model(table("prices", [], [col("cents"), col("tax")])), model(table("users")))
+  expect(plan.safeChanges.map(c => c.kind)).toEqual(["createTable"])
+  expect(plan.unsafeChanges.map(c => c.kind)).toEqual(["dropTable"])
+})
+
+test("generated expressions depend on identity columns regardless of alphabetical order", () => {
+  const db = model(table("t", [], [col("id")]))
+  for (const [id, derived] of [["a", "z"], ["z", "a"]] as const) {
+    const desired = model(table("t", [], [
+      col("id"),
+      col(id, { generated: true, identity: { generation: "always" } }),
+      col(derived, { generated: true, generatedSql: `${id} * 2` })
+    ]))
+    expect(diff(desired, db).safeChanges.map(c => c.member)).toEqual([id, derived])
+    expect(diff(db, desired).executableChanges.map(c => c.member)).toEqual([derived, id])
+  }
+})
+
+test("a new foreign key cannot be installed against a retiring or deferred unique key", () => {
+  const old = { kind: "index", columns: ["id"], unique: true } as const
+  const db = model(table("parent", [old]), table("child"))
+  const child = table("child", [fk("parent")])
+  const usable = diff(model(table("parent", [primary]), child), db)
+  const add = usable.changes.find(c => c.kind === "addConstraint" && c.after.kind === "foreignKey")!
+  const drop = usable.changes.find(c => c.kind === "dropIndex")!
+  expect(add.dependencies).toContain(drop.id)
+  expect(add.safe).toBe(false)
+
+  for (const replacement of [
+    [], [{ ...primary, deferrable: true }], [{ ...old, unique: false }],
+    [{ ...old, predicate: SchemaExpression.fromSql("id > 0") }]
+  ]) {
+    const blocked = diff(model(table("parent", replacement), child), db)
+    expect(blocked.manualChanges.some(c => c.kind === "dropIndex")).toBe(true)
+    expect(blocked.manualChanges.some(c => c.kind === "addConstraint" && c.after.kind === "foreignKey")).toBe(true)
+  }
+})
+
+test("same-named indexes and check constraints match and roll back independently", () => {
+  const check = { kind: "check", name: "shared", predicate: SchemaExpression.fromSql("id > 0") } as const
+  const index = { kind: "index", name: "shared", columns: ["id"] } as const
+  const initial = model(table("users", [check, index]))
+  const next = model(table("users", [{ ...check, name: "checked" }, { ...index, name: "indexed" }]))
+  const changes = diff(next, initial).safeChanges
+  expect(changes.map(c => c.kind).sort()).toEqual(["renameConstraint", "renameIndex"])
+  expect(changes.find(c => c.kind === "renameConstraint")?.rollbackSql).toContain('rename constraint "checked" to "shared"')
+  expect(changes.find(c => c.kind === "renameIndex")?.rollbackSql).toContain('"indexed" rename to "shared"')
 })

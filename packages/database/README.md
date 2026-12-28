@@ -123,8 +123,9 @@ By default the CLI selects only safe executable changes. Even a safe change
 may acquire a strong lock. Review every skipped change before adding
 `--allow-destructive` to `push` or `migrate generate`. That flag includes
 all executable changes, including those that can lose data. Manual changes
-stay excluded. For example, a statement that uses a newly added enum label
-may need to wait for the label's transaction to commit.
+stay excluded. If you add a label to an existing enum and then use it in a
+write, apply the addition in a separate batch and let it commit first.
+Splitting the SQL across two files in one transaction is insufficient.
 
 ## Compare snapshots offline
 
@@ -159,6 +160,8 @@ effectdb migrate verify --rollback --format json
 Verification executes all migrations, checks the resulting schema against
 your declarations and rolls back the verification transaction. Use only
 trusted scripts on a disposable server because SQL can have external effects.
+Replay uses a single transaction, so it cannot verify a sequence that needs
+a commit between adding an enum label and using it.
 The optional `--rollback` run also executes every down script in reverse
 order and checks for leftover relations, types and functions after removing
 the ledger. Every file needs a down script for that run. Empty schema

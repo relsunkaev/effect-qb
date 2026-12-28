@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 
+import { parseQualifiedIdentifier } from "./postgres-identifier.js"
 import { runNodePlatform } from "./node-platform.js"
 
 export type FilterConfig = {
@@ -81,63 +82,6 @@ const assertOptionalStringArray = (
   }
 }
 
-const parseIdentifierPart = (
-  input: string,
-  start: number
-): { readonly value: string; readonly next: number } | undefined => {
-  if (input[start] === "\"") {
-    let value = ""
-    for (let index = start + 1; index < input.length; index++) {
-      if (input[index] !== "\"") {
-        value += input[index]
-        continue
-      }
-      if (input[index + 1] === "\"") {
-        value += "\""
-        index++
-        continue
-      }
-      return {
-        value,
-        next: index + 1
-      }
-    }
-    return undefined
-  }
-  const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(input.slice(start))
-  return match === null
-    ? undefined
-    : {
-        value: match[0],
-        next: start + match[0].length
-      }
-}
-
-const parseQualifiedIdentifier = (value: string): readonly string[] | undefined => {
-  const input = value.trim()
-  if (input.length === 0) {
-    return undefined
-  }
-  const parts: string[] = []
-  let index = 0
-  while (index < input.length) {
-    const part = parseIdentifierPart(input, index)
-    if (part === undefined) {
-      return undefined
-    }
-    parts.push(part.value)
-    index = part.next
-    if (index === input.length) {
-      return parts
-    }
-    if (input[index] !== ".") {
-      return undefined
-    }
-    index += 1
-  }
-  return undefined
-}
-
 function validatePartialPostgresConfig(
   value: unknown,
   label = "config"
@@ -202,7 +146,8 @@ const validateResolvedPostgresConfig = (
     throw new Error(`${label}.migrations.table must be a non-empty string`)
   }
 
-  if (parseQualifiedIdentifier(config.migrations.table) === undefined) {
+  const ledger = parseQualifiedIdentifier(config.migrations.table)
+  if (!ledger || ledger.length > 2 || ledger.some(part => !part || part.includes("\0"))) {
     throw new Error(`${label}.migrations.table must be a valid qualified identifier`)
   }
 }
@@ -339,21 +284,17 @@ export const loadPostgresConfig = (
 ): Promise<LoadedPostgresConfig> =>
   runNodePlatform(loadPostgresConfigEffect(cwd, explicitPath))
 
+/** Verification can run without the live URL, but must compare it when available. */
+export const configuredDatabaseUrl = ({ db }: EffectDbConfig): string | undefined =>
+  db.url || (db.urlEnv ? process.env[db.urlEnv] : undefined)
+
 export const resolveDatabaseUrl = (
   config: EffectDbConfig,
   overrideUrl?: string
 ): string => {
-  if (overrideUrl) {
-    return overrideUrl
-  }
-  if (config.db.url) {
-    return config.db.url
-  }
+  const url = overrideUrl || configuredDatabaseUrl(config)
+  if (url) return url
   if (config.db.urlEnv) {
-    const value = process.env[config.db.urlEnv]
-    if (value) {
-      return value
-    }
     throw new Error(`Database URL env var '${config.db.urlEnv}' is not set`)
   }
   throw new Error("Database URL is required; set db.url, db.urlEnv, or pass --url")

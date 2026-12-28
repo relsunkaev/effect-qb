@@ -287,3 +287,96 @@ export { logs, marker as value, } // application API
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("pull uses only initialized prerequisites and reserves user bindings, even outside the filter", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-bindings-"))
+  try {
+    const file = join(directory, "schema.ts")
+    const source = { include: [relative(process.cwd(), file)] }
+    await Bun.write(file, `
+import { Table, Column } from "effect-qb"
+export const products = Table.make("products", { amount: Column.int() });const amount = 1
+export default products
+`)
+    const amount = Pg.domain("amount", Column.int())
+    const state = Pg.enum("state", ["ready", "paid"])
+    const counter = Pg.sequence("default")
+    const products = Table.make("products", {
+      amount: amount.column(),
+      state: state.column(),
+      id: Pg.Column.int8().pipe(Column.default(Pg.Function.nextVal(counter)))
+    })
+    const model = fromDiscoveredValues([amount, state, counter, products])
+    const discover = () => discoverSourceSchema(process.cwd(), source)
+    const plan = await planPostgresPull(process.cwd(), source, await discover(), model)
+    const updated = plan.updates[0]!.after
+    expect(updated).toContain("const amount_2 = Pg.domain(")
+    expect(updated).toContain("const _default = Pg.sequence(")
+    await Bun.write(file, updated)
+    const generated = await discover()
+    expect(generated.model.tables[0]?.columns.map(c => c.typeKind)).toEqual(["d", "e", undefined])
+    expect(generated.model.sequences?.[0]?.name).toBe("default")
+    expect((await planPostgresPull(process.cwd(), source, generated, model)).updates).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("pull reuses the schema builder for inline enums and sequences", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-inline-"))
+  try {
+    const tenant = Pg.Schema.make("tenant")
+    const model = fromDiscoveredValues([tenant.table("items", {
+      id: Pg.Column.int8().pipe(Column.default(Pg.Function.nextVal(tenant.sequence("ids")))),
+      state: tenant.enum("state", ["new", "done"]).column()
+    })])
+    const file = join(directory, "tenant.schema.ts")
+    await Bun.write(file, (await pull(model)).updates[0]!.after)
+    const source = { include: [relative(process.cwd(), file)] }
+    const generated = await discoverSourceSchema(process.cwd(), source)
+    expect((await planPostgresPull(process.cwd(), source, generated, model)).updates).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("successive pulls reuse cyclic foreign keys and preserve expressions that need raw SQL", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-cycle-"))
+  try {
+    const file = join(directory, "public.schema.ts")
+    const source = { include: [relative(process.cwd(), directory) + "/*.ts"] }
+    const model: Catalog.CatalogModel = {
+      ...empty,
+      tables: ["first", "second"].map((name, i) => ({
+        kind: "table",
+        name,
+        columns: [
+          { name: "id", ddlType: "int4", dbTypeKind: "int4", nullable: false, generated: false, hasDefault: false },
+          { name: "price", ddlType: "numeric", dbTypeKind: "numeric", nullable: false, generated: false,
+            hasDefault: true, defaultSql: "9007199254740993.12500" },
+          { name: "tag", ddlType: "uuid", dbTypeKind: "uuid", nullable: false, generated: false,
+            hasDefault: true, defaultSql: "gen_random_uuid()" }
+        ],
+        options: [
+          { kind: "foreignKey", columns: ["id"], references: () => ({ tableName: i ? "first" : "second", columns: ["id"] }) },
+          { kind: "check", name: "range", predicate: Pg.SchemaExpression.fromSql("id > 0 and id < 100 and id <> 50") },
+          { kind: "check", name: "limit", predicate: Pg.SchemaExpression.fromSql("length(id::text) < 10") }
+        ]
+      }))
+    }
+    const discover = () => discoverSourceSchema(process.cwd(), source)
+    const plan = await planPostgresPull(process.cwd(), source, await discover(), model)
+    await Bun.write(file, plan.updates[0]!.after)
+    const generated = await discover()
+    for (const table of generated.model.tables) {
+      expect(table.columns.map(field => field.defaultSql)).toEqual([undefined, "9007199254740993.12500", "gen_random_uuid()"])
+      expect(table.options.filter(o => o.kind === "foreignKey")).toHaveLength(1)
+      const constraints = Catalog.toTableSnapshot(table).options.filter(o => o.kind === "check")
+      expect(constraints.find(c => c.name === "limit")?.predicate).toBe("length(id::text) < 10")
+      expect(constraints.find(c => c.name === "range")?.predicate).toContain("50")
+    }
+    expect((await planPostgresPull(process.cwd(), source, generated, model)).updates).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

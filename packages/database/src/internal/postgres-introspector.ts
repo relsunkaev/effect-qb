@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema"
 import { SchemaExpression } from "effect-qb/postgres"
 import type { ColumnModel, DomainModel, EnumModel, SchemaModel, TableModel, ReferentialAction, TableOptionSpec } from "effect-qb/postgres/metadata"
 import type { FilterConfig } from "./postgres-config.js"
+import { objectKey as schemaObjectKey } from "./postgres-catalog-refs.js"
 import { qualify } from "./postgres-schema-sql.js"
 import { introspectSequences } from "./postgres-sequences.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "./postgres-type-utils.js"
@@ -286,16 +287,10 @@ const qualifiedName = (
     ? objectName
     : `${schemaName}.${objectName}`
 
-const schemaObjectKey = (
-  schemaName: string | undefined,
-  name: string
-): string =>
-  JSON.stringify([schemaName ?? "public", name])
-
 const makeColumnModel = (row: ColumnRow): ColumnModel => ({
   name: row.column_name,
   ddlType: row.type_kind === "d" ? qualify(row.type_schema, row.db_type_kind) : canonicalizePostgresTypeName(row.ddl_type),
-  dbTypeKind: row.type_kind === "d" ? row.db_type_kind : row.ddl_type.trim().endsWith("[]")
+  dbTypeKind: row.type_kind === "d" || row.type_kind === "e" ? row.db_type_kind : row.ddl_type.trim().endsWith("[]")
     ? inferPostgresTypeKind(row.ddl_type.trim().replace(/\s+/g, " ").toLowerCase())
     : inferPostgresTypeKind(row.db_type_kind),
   typeKind: row.type_kind,
@@ -326,8 +321,23 @@ const readTypes = (
         select a.atttypid from pg_catalog.pg_attribute a
           where a.attrelid = any($2::oid[]) and a.attnum > 0 and not a.attisdropped
         union
+        -- A cast in a default, predicate or view can depend on a type
+        -- even when no selected column has that type.
+        select d.refobjid from pg_depend d
+          left join pg_attrdef a on d.classid = 'pg_attrdef'::regclass and a.oid = d.objid
+          left join pg_constraint c on d.classid = 'pg_constraint'::regclass and c.oid = d.objid
+          left join pg_index i on d.classid = 'pg_class'::regclass and i.indexrelid = d.objid
+          left join pg_rewrite w on d.classid = 'pg_rewrite'::regclass and w.oid = d.objid and w.rulename = '_RETURN'
+          left join pg_class v on v.oid = w.ev_class and v.relkind in ('v', 'm')
+          left join pg_namespace vn on vn.oid = v.relnamespace
+          where d.refclassid = 'pg_type'::regclass and (
+            coalesce(a.adrelid, c.conrelid, i.indrelid) = any($2)
+            or (v.oid is not null and ($1::text[] is null or vn.nspname = any($1))
+                and ($3::text[] is null or v.relname = any($3)))
+          )
+        union
         select root.oid from pg_type root join pg_namespace rn on rn.oid = root.typnamespace
-          where $3::boolean and root.typtype in ('d', 'e')
+          where $3::text[] is null and root.typtype in ('d', 'e')
           and ($1::text[] is null or rn.nspname = any($1))
       )
       union
@@ -355,7 +365,7 @@ const readTypes = (
       and not exists (select 1 from pg_depend d
         where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')
     order by n.nspname, t.typname, con.conname, e.enumsortorder
-  `, [textArray(filter.schemas), oidArray(request.tableOids), filter.tables === null])
+  `, [textArray(filter.schemas), oidArray(request.tableOids), textArray(filter.tables)])
 })({ tableOids }).pipe(Effect.map(rows => {
   const domains = new Map<string, DomainModel>()
   const enums = new Map<string, EnumModel>()
@@ -412,7 +422,7 @@ export const introspectPostgresSchema = (
       const tableOids = tables.map((table) => table.table_oid)
       const { domains, enums } = yield* readTypes(sql, normalizedFilter, tableOids)
       const views = yield* readViews(filter)
-      const sequences = yield* introspectSequences(sql, filter, domains)
+      const sequences = yield* introspectSequences(sql, filter, domains, views)
       const objects = {
         ...(domains.length ? { domains } : {}),
         ...(views.length ? { views } : {}),

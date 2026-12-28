@@ -14,7 +14,8 @@ import * as Path from "effect/Path"
 import { Datatypes } from "effect-qb/postgres"
 import type { ColumnModel, EnumModel, SchemaModel, TableModel, DdlExpressionLike, IndexKeySpec, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { defaultConstraintName } from "../internal/postgres-schema-sql.js"
-import { enumKey, tableKey, renderDdlExpressionSql, normalizeDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
+import { parseQualifiedIdentifier } from "../internal/postgres-identifier.js"
+import { tableKey, renderDdlExpressionSql, normalizeDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
 import type { DiscoveredSourceSchema, SourceBinding, SourceDeclaration } from "../internal/postgres-source-discovery.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "../internal/postgres-type-utils.js"
 import { runNodePath, runNodePlatform } from "../internal/node-platform.js"
@@ -95,7 +96,7 @@ const renderQualifiedDdlType = (
     : `${renderSqlIdentifier(schemaName)}.${renderSqlIdentifier(name)}`
 
 const renderPropertyKey = (value: string): string =>
-  isIdentifier(value)
+  value === "__proto__" ? '["__proto__"]' : isIdentifier(value)
     ? value
     : renderStringLiteral(value)
 
@@ -175,15 +176,6 @@ type PulledAddition = {
   readonly value: unknown
   readonly model: PullObject
   readonly sourceIndex: number
-}
-
-const sortPulledAdditions = (
-  additions: readonly PulledAddition[]
-): readonly PulledAddition[] => {
-  if (additions.length <= 1) {
-    return additions
-  }
-  return [...additions].sort((left, right) => left.sourceIndex - right.sourceIndex)
 }
 
 const sortTableAdditionsByDependency = (
@@ -378,7 +370,7 @@ const renderQueryTypeExpression = (
     const elementColumn = {
       ...column,
       ddlType: elementType,
-      dbTypeKind: inferKindFromDdl(elementType),
+      dbTypeKind: inferPostgresTypeKind(elementType),
       typeKind: undefined,
       typeSchema: undefined
     }
@@ -412,45 +404,45 @@ type PipeRender = {
   readonly operations: readonly string[]
 }
 
+const isTextCastTarget = (value: unknown): boolean => {
+  if (typeof value !== "object" || value === null || !("name" in value)) {
+    return false
+  }
+  const name = String((value as { readonly name: unknown }).name).toLowerCase()
+  return name === "text" || name === "varchar" || name === "char" || name === "character varying" || name === "character" || name === "bpchar"
+}
+
+const extractStringLiteral = (value: PgSqlExpr): string | undefined => {
+  switch (value.type) {
+    case "string":
+      return value.value
+    case "cast":
+      return isTextCastTarget(value.to) ? extractStringLiteral(value.operand) : undefined
+    default:
+      return undefined
+  }
+}
+
+const extractStringArrayLiterals = (value: PgSqlExpr): readonly string[] | undefined => {
+  switch (value.type) {
+    case "array": {
+      const values = value.expressions.map((item) => extractStringLiteral(item))
+      return values.every((item): item is string => item !== undefined) ? values : undefined
+    }
+    case "cast":
+      return extractStringArrayLiterals(value.operand)
+    default:
+      return undefined
+  }
+}
+
+const renderJsonPathOperations = (members: readonly string[]): readonly string[] =>
+  members.map((member) => `${JSON_ALIAS}.key(${renderStringLiteral(member)})`)
+
 const renderPipeRender = (
   expression: PgSqlExpr,
   context: ExpressionRenderContext
 ): PipeRender | undefined => {
-  const isTextCastTarget = (value: unknown): boolean => {
-    if (typeof value !== "object" || value === null || !("name" in value)) {
-      return false
-    }
-    const name = String((value as { readonly name: unknown }).name).toLowerCase()
-    return name === "text" || name === "varchar" || name === "char" || name === "character varying" || name === "character" || name === "bpchar"
-  }
-
-  const extractStringLiteral = (value: PgSqlExpr): string | undefined => {
-    switch (value.type) {
-      case "string":
-        return value.value
-      case "cast":
-        return isTextCastTarget(value.to) ? extractStringLiteral(value.operand) : undefined
-      default:
-        return undefined
-    }
-  }
-
-  const extractStringArrayLiterals = (value: PgSqlExpr): readonly string[] | undefined => {
-    switch (value.type) {
-      case "array": {
-        const values = value.expressions.map((item) => extractStringLiteral(item))
-        return values.every((item): item is string => item !== undefined) ? values : undefined
-      }
-      case "cast":
-        return extractStringArrayLiterals(value.operand)
-      default:
-        return undefined
-    }
-  }
-
-  const renderJsonPathOperations = (members: readonly string[]): readonly string[] =>
-    members.map((member) => `${JSON_ALIAS}.key(${renderStringLiteral(member)})`)
-
   switch (expression.type) {
     case "cast": {
       const inner = renderPipeRender(expression.operand, context)
@@ -542,46 +534,8 @@ const renderSqlExpressionCode = (
   ): string => {
     const operands = collectBooleanOperands(value, operator.toUpperCase() as "AND" | "OR")
       .map((item) => renderSqlExpressionCode(item, context))
-    const base = `${STD_ROOT_ALIAS}.Query.${operator}(${operands.slice(0, 2).join(", ")})`
-    return operands.length > 2
-      ? `${base}.pipe(${operands.slice(2).join(", ")})`
-      : base
+    return `${STD_ROOT_ALIAS}.Query.${operator}(${operands.join(", ")})`
   }
-
-  const isTextCastTarget = (value: unknown): boolean => {
-    if (typeof value !== "object" || value === null || !("name" in value)) {
-      return false
-    }
-    const name = String((value as { readonly name: unknown }).name).toLowerCase()
-    return name === "text" || name === "varchar" || name === "char" || name === "character varying" || name === "character" || name === "bpchar"
-  }
-
-  const extractStringLiteral = (value: PgSqlExpr): string | undefined => {
-    switch (value.type) {
-      case "string":
-        return value.value
-      case "cast":
-        return isTextCastTarget(value.to) ? extractStringLiteral(value.operand) : undefined
-      default:
-        return undefined
-    }
-  }
-
-  const extractStringArrayLiterals = (value: PgSqlExpr): readonly string[] | undefined => {
-    switch (value.type) {
-      case "array": {
-        const values = value.expressions.map((item) => extractStringLiteral(item))
-        return values.every((item): item is string => item !== undefined) ? values : undefined
-      }
-      case "cast":
-        return extractStringArrayLiterals(value.operand)
-      default:
-        return undefined
-    }
-  }
-
-  const renderJsonPathOperations = (members: readonly string[]): readonly string[] =>
-    members.map((member) => `${JSON_ALIAS}.key(${renderStringLiteral(member)})`)
 
   if (allowPipe) {
     const pipeRender = renderPipeRender(expression, context)
@@ -599,9 +553,10 @@ const renderSqlExpressionCode = (
     case "string":
       return `${STD_ROOT_ALIAS}.Query.literal(${renderStringLiteral(expression.value)})`
     case "integer":
+      if (!Number.isSafeInteger(expression.value)) throw new Error("Preserve PostgreSQL integer precision")
       return `${STD_ROOT_ALIAS}.Query.literal(${String(expression.value)})`
     case "numeric":
-      return `${STD_ROOT_ALIAS}.Query.literal(${String(expression.value)})`
+      throw new Error("Preserve PostgreSQL decimal precision and scale")
     case "boolean":
       return `${STD_ROOT_ALIAS}.Query.literal(${String(expression.value)})`
     case "null":
@@ -674,8 +629,9 @@ const renderSqlExpressionCode = (
         case "localtimestamp":
           return `${PG_ALIAS}.Function.localTimestamp()`
         case "uuid_generate_v4":
-        case "gen_random_uuid":
           return `${PG_ALIAS}.Function.uuidGenerateV4()`
+        case "gen_random_uuid":
+          throw new Error("Preserve PostgreSQL gen_random_uuid")
         case "nextval": {
           const sequenceReference = args.length === 1
             ? extractSequenceReference(args[0]!)
@@ -984,54 +940,6 @@ const scanTopLevelExpression = <Value>(
 const isIdentifierBoundary = (value: string | undefined): boolean =>
   value === undefined || !/[A-Za-z0-9_$]/.test(value)
 
-const parseQualifiedIdentifier = (
-  value: string
-): readonly [string, ...string[]] | undefined => {
-  const trimmed = value.trim()
-  if (trimmed.length === 0) {
-    return undefined
-  }
-  const parts: string[] = []
-  let index = 0
-  while (index < trimmed.length) {
-    if (trimmed[index] === "\"") {
-      index += 1
-      let part = ""
-      while (index < trimmed.length) {
-        const char = trimmed[index]!
-        const next = trimmed[index + 1]
-        if (char === "\"" && next === "\"") {
-          part += "\""
-          index += 2
-          continue
-        }
-        if (char === "\"") {
-          index += 1
-          break
-        }
-        part += char
-        index += 1
-      }
-      parts.push(part)
-    } else {
-      const match = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(trimmed.slice(index))
-      if (match === null) {
-        return undefined
-      }
-      parts.push(match[0])
-      index += match[0].length
-    }
-    if (index === trimmed.length) {
-      break
-    }
-    if (trimmed[index] !== ".") {
-      return undefined
-    }
-    index += 1
-  }
-  return parts.length === 0 ? undefined : parts as unknown as readonly [string, ...string[]]
-}
-
 const tryRenderCollateExpressionCode = (
   sql: string,
   context: ExpressionRenderContext
@@ -1059,7 +967,9 @@ const tryRenderCollateExpressionCode = (
             : operator === ">"
               ? "gt"
               : "gte"
-    return `${STD_ROOT_ALIAS}.Query.${method}(${renderDdlExpressionCode(left, context)}, ${renderDdlExpressionCode(right, context)})`
+    const a = tryRenderDdlExpressionCode(left, context)
+    const b = tryRenderDdlExpressionCode(right, context)
+    return a && b ? `${STD_ROOT_ALIAS}.Query.${method}(${a}, ${b})` : undefined
   })
   if (binary !== undefined) {
     return binary
@@ -1082,7 +992,8 @@ const tryRenderCollateExpressionCode = (
     const renderedCollation = collationParts.length === 1
       ? renderStringLiteral(collationParts[0]!)
       : `[${collationParts.map((part) => renderStringLiteral(part)).join(", ")}]`
-    return `${STD_ROOT_ALIAS}.Query.collate(${renderDdlExpressionCode(expressionSql, context)}, ${renderedCollation})`
+    const expression = tryRenderDdlExpressionCode(expressionSql, context)
+    return expression && `${STD_ROOT_ALIAS}.Query.collate(${expression}, ${renderedCollation})`
   })
   if (collate !== undefined) {
     return collate
@@ -1091,20 +1002,18 @@ const tryRenderCollateExpressionCode = (
   return undefined
 }
 
-const renderDdlExpressionCode = (
-  sql: string,
-  context: ExpressionRenderContext
-): string => {
+const tryRenderDdlExpressionCode = (sql: string, context: ExpressionRenderContext): string | undefined => {
   try {
     return renderSqlExpressionCode(parse(sql, "expr") as PgSqlExpr, context)
   } catch {
-    const collateExpression = tryRenderCollateExpressionCode(sql, context)
-    if (collateExpression !== undefined) {
-      return collateExpression
-    }
-    return `${PG_ALIAS}.SchemaExpression.fromSql(${renderStringLiteral(sql)})`
+    return /\bcollate\b/i.test(sql) ? tryRenderCollateExpressionCode(sql, context) : undefined
   }
 }
+
+// A raw schema expression is valid at the DDL boundary only. Nested Query
+// helpers would treat it as a literal, changing the meaning of the predicate.
+const renderDdlExpressionCode = (sql: string, context: ExpressionRenderContext): string =>
+  tryRenderDdlExpressionCode(sql, context) ?? `${PG_ALIAS}.SchemaExpression.fromSql(${renderStringLiteral(sql)})`
 
 const renderTableScopedDdlExpressionCode = (
   table: TableModel,
@@ -1331,15 +1240,6 @@ const schemaNameOfTable = (table: TableModel): string =>
 const schemaNameOfEnum = (enumType: EnumModel): string =>
   enumType.schemaName ?? "public"
 
-const stripOuterQuotes = (value: string): string =>
-  value.startsWith("\"") && value.endsWith("\"")
-    ? value.slice(1, -1).replaceAll("\"\"", "\"")
-    : value
-
-const inferKindFromDdl = (ddlType: string): string => {
-  return inferPostgresTypeKind(ddlType)
-}
-
 const inferSchemaNameFromDdl = (ddlType: string): string | undefined => {
   const withoutParams = ddlType.trim().replace(/\(.+\)$/, "").replace(/\[\]$/, "")
   return parseQualifiedNameLiteral(withoutParams)?.schemaName
@@ -1382,7 +1282,7 @@ const makeDerivedColumn = (
   ddlType: string
 ): ColumnModel => {
   const schemaName = inferSchemaNameFromDdl(ddlType) ?? column.typeSchema
-  const dbTypeKind = inferKindFromDdl(ddlType)
+  const dbTypeKind = inferPostgresTypeKind(ddlType)
   return {
     ...column,
     ddlType,
@@ -2049,7 +1949,7 @@ const renderTableDeclaration = (
   const hasForeignKeys = normalizedOptions.some((option) => option.kind === "foreignKey" && !isInlineForeignKeyOption(table, option, context.cyclicTableKeys))
   const tableOptions = normalizedOptions.filter((option) =>
     !(declaration.kind === "tableClass" && option.kind === "primaryKey" && inlinePrimaryKey !== undefined) &&
-    option.kind !== "foreignKey" &&
+    (option.kind !== "foreignKey" || (declaration.kind === "tableClass" && !isInlineForeignKeyOption(table, option, context.cyclicTableKeys))) &&
     !(option.kind !== "primaryKey" && isInlineColumnOption(option))
   )
   const renderedOptions = tableOptions.map((option) => renderTableOption(table, option, context))
@@ -2061,27 +1961,12 @@ const renderTableDeclaration = (
 
   switch (declaration.kind) {
     case "tableFactory":
-      {
-        const base = `${hasForeignKeys ? "let" : "const"} ${declaration.identifier} = ${renderPipeChain(
-        `${TABLE_ALIAS}.make(${nameLiteral}, ${fields}${schemaLiteral})`,
-        renderedOptions
-        )}`
-        const update = hasForeignKeys
-          ? renderTableForeignKeyUpdate(declaration, table, context)
-          : undefined
-        return update === undefined ? base : `${base}\n${update}`
-      }
-    case "tableSchema":
-      {
-        const base = `${hasForeignKeys ? "let" : "const"} ${declaration.identifier} = ${renderPipeChain(
-        `${declaration.schemaBuilderIdentifier}.table(${nameLiteral}, ${fields})`,
-        renderedOptions
-        )}`
-        const update = hasForeignKeys
-          ? renderTableForeignKeyUpdate(declaration, table, context)
-          : undefined
-        return update === undefined ? base : `${base}\n${update}`
-      }
+    case "tableSchema": {
+      const make = declaration.kind === "tableFactory"
+        ? `${TABLE_ALIAS}.make(${nameLiteral}, ${fields}${schemaLiteral})`
+        : `${declaration.schemaBuilderIdentifier}.table(${nameLiteral}, ${fields})`
+      return `${hasForeignKeys ? "let" : "const"} ${declaration.identifier} = ${renderPipeChain(make, renderedOptions)}`
+    }
     case "tableClass": {
       const head = `class ${declaration.identifier} extends ${TABLE_ALIAS}.Class<${declaration.identifier}>(${nameLiteral}${schemaLiteral})(${fields})`
       if (renderedOptions.length === 0) {
@@ -2094,51 +1979,12 @@ const renderTableDeclaration = (
   }
 }
 
-const renderTableAdditionBase = (
-  declaration: SourceDeclaration,
-  table: TableModel,
-  context: RenderContext
-): string => {
-  const inlinePrimaryKey = inlinePrimaryKeyColumn(declaration, table)
-  const normalizedOptions = normalizedTableOptions(table)
-  const hasForeignKeys = normalizedOptions.some((option) => option.kind === "foreignKey" && !isInlineForeignKeyOption(table, option, context.cyclicTableKeys))
-  const tableOptions = normalizedOptions.filter((option) =>
-    option.kind !== "foreignKey" &&
-    !(option.kind !== "primaryKey" && isInlineColumnOption(option)) &&
-    !(declaration.kind === "tableClass" && option.kind === "primaryKey" && inlinePrimaryKey !== undefined)
-  )
-  const renderedOptions = tableOptions.map((option) => renderTableOption(table, option, context))
-  const fields = renderFieldBlock(declaration, table, context)
-  const nameLiteral = renderStringLiteral(table.name)
-  const schemaLiteral = table.schemaName && table.schemaName !== "public"
-    ? `, ${renderStringLiteral(table.schemaName)}`
-    : ""
-
-  switch (declaration.kind) {
-    case "tableFactory": {
-      return `${hasForeignKeys ? "let" : "const"} ${declaration.identifier} = ${renderPipeChain(
-        `${TABLE_ALIAS}.make(${nameLiteral}, ${fields}${schemaLiteral})`,
-        renderedOptions
-      )}`
-    }
-    case "tableClass":
-      return renderTableDeclaration(declaration, table, context)
-    case "tableSchema": {
-      return `${hasForeignKeys ? "let" : "const"} ${declaration.identifier} = ${renderPipeChain(
-        `${declaration.schemaBuilderIdentifier}.table(${nameLiteral}, ${fields})`,
-        renderedOptions
-      )}`
-    }
-    default:
-      throw new Error(`Cannot render table declaration for kind '${declaration.kind}'`)
-  }
-}
-
 const renderTableForeignKeyUpdate = (
   declaration: SourceDeclaration,
   table: TableModel,
   context: RenderContext
 ): string | undefined => {
+  if (declaration.kind === "tableClass") return undefined
   const foreignKeys = normalizedTableOptions(table).filter((option): option is Extract<TableOptionSpec, { readonly kind: "foreignKey" }> =>
     option.kind === "foreignKey" && !isInlineForeignKeyOption(table, option, context.cyclicTableKeys))
   if (foreignKeys.length === 0) {
@@ -2299,9 +2145,11 @@ const sanitizeIdentifier = (value: string): string => {
   if (normalized.length === 0) {
     return "item"
   }
-  return /^[A-Za-z_$]/.test(normalized)
-    ? normalized
-    : `_${normalized}`
+  const keyword = ts.identifierToKeywordKind(ts.factory.createIdentifier(normalized))
+  const reserved = keyword !== undefined && keyword <= ts.SyntaxKind.LastFutureReservedWord
+  return !/^[A-Za-z_$]/.test(normalized) || reserved || ["await", "eval", "arguments", "undefined"].includes(normalized)
+    ? `_${normalized}`
+    : normalized
 }
 
 const uniqueIdentifier = (
@@ -2345,19 +2193,14 @@ const countRenderedTableUsages = (
   enumKeys: ReadonlySet<string>
 ): {
   readonly enumUsageByKey: ReadonlyMap<string, number>
-  readonly columnEnumUsageByKey: ReadonlyMap<string, number>
   readonly sequenceUsageByKey: ReadonlyMap<string, number>
 } => {
   const enumUsageByKey = new Map<string, number>()
-  const columnEnumUsageByKey = new Map<string, number>()
   const sequenceUsageByKey = new Map<string, number>()
   for (const table of tables) {
     const usage = countTableReferences({ ...table, options: normalizedTableOptions(table) }, enumKeys, "public")
     for (const [key, count] of usage.enumUsageByKey) {
       enumUsageByKey.set(key, (enumUsageByKey.get(key) ?? 0) + count)
-    }
-    for (const [key, count] of usage.columnEnumUsageByKey) {
-      columnEnumUsageByKey.set(key, (columnEnumUsageByKey.get(key) ?? 0) + count)
     }
     for (const [key, count] of usage.sequenceUsageByKey) {
       sequenceUsageByKey.set(key, (sequenceUsageByKey.get(key) ?? 0) + count)
@@ -2365,7 +2208,6 @@ const countRenderedTableUsages = (
   }
   return {
     enumUsageByKey,
-    columnEnumUsageByKey,
     sequenceUsageByKey
   }
 }
@@ -2392,7 +2234,6 @@ const renderCanonicalNewModule = (
 
   const {
     enumUsageByKey,
-    columnEnumUsageByKey: _columnEnumUsageByKey,
     sequenceUsageByKey
   } = countRenderedTableUsages(
     tables.map((addition) => addition.model),
@@ -2465,7 +2306,7 @@ const renderCanonicalNewModule = (
   body.push(...hoistedSequences.map((sequence) => renderSequenceDeclaration(sequence, sequence.schemaName === schemaName ? schemaBuilderIdentifier : undefined)))
   body.push(...hoistedEnumDeclarations)
   body.push(...related.map(({ declaration, model }) => renderRelated(normalizeDeclaration(declaration), model, fileContext)))
-  body.push(...orderedTables.map((addition) => renderTableAdditionBase(normalizeDeclaration(addition.declaration), addition.model, fileContext)))
+  body.push(...orderedTables.map((addition) => renderTableDeclaration(normalizeDeclaration(addition.declaration), addition.model, fileContext)))
   body.push(...orderedTables.flatMap((addition) => {
     const update = renderTableForeignKeyUpdate(normalizeDeclaration(addition.declaration), addition.model, fileContext)
     return update === undefined ? [] : [update]
@@ -2499,6 +2340,43 @@ const inferSourceRoot = (
     return paths.resolve(cwd, paths.dirname(prefix))
   }
   return paths.resolve(cwd, prefix)
+}
+
+// Reserve all existing bindings, including declarations outside the pull filter.
+const moduleBindings = (file: ts.SourceFile): Set<string> => {
+  const names = new Set<string>()
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) ||
+        ts.isClassDeclaration(node) || ts.isEnumDeclaration(node) || ts.isNamespaceImport(node) ||
+        ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isExportSpecifier(node)) {
+      if (node.name && ts.isIdentifier(node.name)) names.add(node.name.text)
+    }
+    if (!ts.isBlock(node)) ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return names
+}
+
+// Multi-column and cyclic foreign keys are emitted as a separate assignment.
+// Reuse that exact statement on subsequent pulls, preserving unrelated code.
+const foreignKeyAssignments = (file: ts.SourceFile) => {
+  const assignments = new Map<string, ts.ExpressionStatement[]>()
+  for (const stmt of file.statements) {
+    if (!ts.isExpressionStatement(stmt) || !ts.isBinaryExpression(stmt.expression)) continue
+    const { left, operatorToken, right } = stmt.expression
+    if (!ts.isIdentifier(left) || operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue
+    let base = right
+    while (ts.isCallExpression(base) && ts.isPropertyAccessExpression(base.expression) &&
+           base.expression.name.text === "pipe" && base.arguments.length &&
+           base.arguments.every(argument => argument.getText(file).startsWith("ForeignKey.make("))) {
+      base = base.expression.expression
+    }
+    if (base === right || !ts.isIdentifier(base) || base.text !== left.text) continue
+    const entries = assignments.get(left.text) ?? []
+    entries.push(stmt)
+    assignments.set(left.text, entries)
+  }
+  return assignments
 }
 
 const renderDeclaredModule = (
@@ -2547,8 +2425,11 @@ export const planPostgresPullEffect = (
   const sourceRoot = inferSourceRoot(cwd, source.include, paths)
 
   const schemaFilePathByName = new Map<string, string>()
-  const builders = new Map<string, string>()
-  const builderFor = (filePath: string, schema?: string) => builders.get(JSON.stringify([filePath, schema ?? "public"]))
+  const builders = new Map<string, { identifier: string; firstUse: number }>()
+  const builderFor = (filePath: string, schema?: string, before = Infinity) => {
+    const builder = builders.get(JSON.stringify([filePath, schema ?? "public"]))
+    return builder && builder.firstUse <= before ? builder.identifier : undefined
+  }
   const schemaFile = (name: string) =>
     schemaFilePathByName.get(name) ?? paths.resolve(sourceRoot, `${encodeURIComponent(name)}.schema.ts`)
   for (const binding of discovered.bindings) {
@@ -2556,7 +2437,10 @@ export const planPostgresPullEffect = (
       ? schemaNameOfTable(toTableModel(binding.value as Parameters<typeof toTableModel>[0]))
       : (JSON.parse(binding.key) as [string, string])[0]
     if ("schemaBuilderIdentifier" in binding.declaration) {
-      builders.set(JSON.stringify([binding.declaration.filePath, schemaName]), binding.declaration.schemaBuilderIdentifier)
+      const key = JSON.stringify([binding.declaration.filePath, schemaName])
+      if (!builders.has(key)) {
+        builders.set(key, { identifier: binding.declaration.schemaBuilderIdentifier, firstUse: binding.declaration.start })
+      }
     }
     if (!schemaFilePathByName.has(schemaName)) {
       schemaFilePathByName.set(schemaName, binding.declaration.filePath)
@@ -2612,7 +2496,7 @@ export const planPostgresPullEffect = (
   ): Effect.Effect<void, unknown> => Effect.gen(function*() {
     const plan = yield* ensureFilePlan(binding.declaration.filePath)
     plan.replacements.push(binding)
-    bindingByKey.set(binding.key, binding)
+    bindingByKey.set(schemaObjectKey(model.schemaName, model.name), binding)
     replacementModels.set(binding, model)
   })
 
@@ -2668,17 +2552,6 @@ export const planPostgresPullEffect = (
     if (matchedDbTableKeys.has(key)) {
       continue
     }
-    const sourceBinding = discovered.bindings.find((binding) =>
-      binding.kind === "table" &&
-      !matchedSourceBindings.has(binding) &&
-      tableShapeSignature(toTableModel(binding.value as any)) === tableShapeSignature(table)
-    )
-    if (sourceBinding !== undefined) {
-      matchedSourceBindings.add(sourceBinding)
-      matchedDbTableKeys.add(key)
-      yield* scheduleReplacement(sourceBinding, table)
-      continue
-    }
     const schemaName = schemaNameOfTable(table)
     const filePath = schemaFile(schemaName)
     const list = newBindingsByFile.get(filePath) ?? []
@@ -2713,17 +2586,6 @@ export const planPostgresPullEffect = (
   for (const enumType of database.enums) {
     const key = schemaObjectKey(enumType.schemaName, enumType.name)
     if (matchedDbEnumKeys.has(key)) {
-      continue
-    }
-    const sourceBinding = discovered.bindings.find((binding) =>
-      binding.kind === "enum" &&
-      !matchedSourceBindings.has(binding) &&
-      enumShapeSignature(toEnumModel(binding.value as any)) === enumShapeSignature(enumType)
-    )
-    if (sourceBinding !== undefined) {
-      matchedSourceBindings.add(sourceBinding)
-      matchedDbEnumKeys.add(key)
-      yield* scheduleReplacement(sourceBinding, enumType)
       continue
     }
     const schemaName = schemaNameOfEnum(enumType)
@@ -2801,11 +2663,8 @@ export const planPostgresPullEffect = (
 
   const updates: PullFileUpdate[] = []
   for (const [filePath, plan] of filePlans) {
-    const usedIdentifiers = new Set(
-      discovered.bindings
-        .filter((binding) => binding.declaration.filePath === filePath)
-        .map((binding) => binding.declaration.identifier)
-    )
+    const sourceFile = ts.createSourceFile(filePath, plan.original, ts.ScriptTarget.Latest)
+    const usedIdentifiers = moduleBindings(sourceFile)
     for (const name of [...standardImports, ...namespaces.keys()]) usedIdentifiers.add(name)
     const syntheticAdditions = plan.additions.map(({ binding, model }, sourceIndex) => {
       const identifier = uniqueIdentifier(model.name, usedIdentifiers)
@@ -2824,17 +2683,8 @@ export const planPostgresPullEffect = (
         }
       }
     })
-    const syntheticBindings = syntheticAdditions.map(({ model: _model, sourceIndex: _sourceIndex, ...binding }) => binding)
     const combinedBindingByKey = new Map(bindingByKey)
-    for (const binding of syntheticBindings) {
-      combinedBindingByKey.set(binding.key, binding)
-    }
-    const combinedEnumKeys = new Set(context.enumKeys)
-    for (const binding of syntheticBindings) {
-      if (binding.kind === "enum") {
-        combinedEnumKeys.add(binding.key)
-      }
-    }
+    for (const binding of syntheticAdditions) combinedBindingByKey.set(binding.key, binding)
     const tableModelsToRender = [
       ...plan.replacements
         .filter((binding): binding is SourceBinding & { readonly kind: "table" } => binding.kind === "table")
@@ -2843,69 +2693,78 @@ export const planPostgresPullEffect = (
         .filter((binding): binding is PulledAddition & { readonly kind: "table"; readonly model: TableModel } => binding.kind === "table")
         .map((binding) => binding.model)
     ]
-    const fileUsage = countRenderedTableUsages(tableModelsToRender, combinedEnumKeys)
+    const fileUsage = countRenderedTableUsages(tableModelsToRender, context.enumKeys)
+    const firstUse = plan.replacements.reduce((start, binding) => Math.min(start, binding.declaration.start), Infinity)
+    const domainExpressionByKey = new Map<string, string>()
     const enumExpressionByKey = new Map<string, string>()
-    for (const binding of discovered.bindings) {
-      if (binding.declaration.filePath === filePath && binding.kind === "enum") {
-        enumExpressionByKey.set(binding.key, binding.declaration.identifier)
-      }
-    }
     const sequenceExpressionByKey = new Map<string, string>()
+    for (const [key, model] of databaseEnumsByKey) {
+      enumExpressionByKey.set(key, renderInlineEnumExpression(model, builderFor(filePath, model.schemaName, firstUse)))
+    }
     for (const key of fileUsage.sequenceUsageByKey.keys()) {
       const reference = sequenceReferenceOfKey(key)
-      sequenceExpressionByKey.set(key, renderSequenceExpression(reference, builderFor(filePath, reference.schemaName)))
-    }
-    const domainExpressionByKey = new Map<string, string>()
-    for (const binding of discovered.bindings) {
-      if (binding.declaration.filePath !== filePath) continue
-      if (binding.kind === "domain") domainExpressionByKey.set(binding.key, binding.declaration.identifier)
-      if (binding.kind === "sequence") sequenceExpressionByKey.set(binding.key, binding.declaration.identifier)
-    }
-    for (const addition of syntheticAdditions) {
-      if (addition.model.kind === "enum") {
-        enumExpressionByKey.set(
-          addition.key,
-          renderInlineEnumExpression(addition.model, builderFor(filePath, addition.model.schemaName))
-        )
-      }
+      sequenceExpressionByKey.set(key, renderSequenceExpression(reference, builderFor(filePath, reference.schemaName, firstUse)))
     }
     const fileContext: RenderContext = {
       domains: context.domains,
       domainExpressionByKey,
       bindingByKey: combinedBindingByKey,
-      enumKeys: combinedEnumKeys,
+      enumKeys: context.enumKeys,
       enumExpressionByKey,
       sequenceExpressionByKey,
       cyclicTableKeys: collectCyclicTableKeys(tableModelsToRender)
     }
 
+    const assignments = foreignKeyAssignments(sourceFile)
+    const edits: Array<{ start: number; end: number; text: string }> = []
+    // Evaluate eager references in source order. Inline any prerequisite whose
+    // declaration occurs later. Foreign key callbacks are lazy and may look ahead.
+    for (const binding of discovered.bindings) {
+      const { declaration } = binding
+      if (declaration.filePath !== filePath) continue
+      const model = replacementModels.get(binding)
+      if (model) {
+        const { start, end, identifier } = declaration
+        const original = plan.original.slice(start, end)
+        const rendered = model.kind === "table"
+          ? renderTableDeclaration(declaration, model, fileContext)
+          : model.kind === "enum" ? renderEnumDeclaration(declaration, model)
+          : renderRelated(declaration, model, fileContext)
+        const prefix = original.startsWith("export default ") ? "export default " : original.startsWith("export ") ? "export " : ""
+        let text = prefix + rendered
+        if (model.kind === "table") {
+          const update = renderTableForeignKeyUpdate(declaration, model, fileContext)
+          const previous = assignments.get(identifier) ?? []
+          if (update && !previous.length) text += "\n" + update
+          for (const [index, stmt] of previous.entries()) {
+            edits.push({ start: stmt.getStart(sourceFile), end: stmt.end,
+              text: index === 0 && update ? update + (stmt.getText(sourceFile).endsWith(";") ? ";" : "") : "" })
+          }
+        }
+        edits.push({ start, end, text: text + (original.endsWith(";") ? ";" : "") })
+      }
+      const key = model ? schemaObjectKey(model.schemaName, model.name) : binding.key
+      if (binding.kind === "domain") domainExpressionByKey.set(key, declaration.identifier)
+      if (binding.kind === "sequence") sequenceExpressionByKey.set(key, declaration.identifier)
+      if (binding.kind === "enum") enumExpressionByKey.set(key, declaration.identifier)
+    }
     let next = plan.original
-    for (const binding of [...plan.replacements].sort((left, right) => right.declaration.start - left.declaration.start)) {
-      const model = replacementModels.get(binding)!
-      const rendered = model.kind === "table"
-        ? renderTableDeclaration(binding.declaration, model, fileContext)
-        : model.kind === "enum" ? renderEnumDeclaration(binding.declaration, model)
-        : renderRelated(binding.declaration, model, fileContext)
-      const original = plan.original.slice(binding.declaration.start, binding.declaration.end)
-      const replacement = original.startsWith("export ") && !rendered.startsWith("export ") ? `export ${rendered}` : rendered
-      const start = binding.declaration.start
-      const end = binding.declaration.end
-      next = `${next.slice(0, start)}${replacement}${next.slice(end)}`
+    for (const { start, end, text } of edits.sort((a, b) => b.start - a.start)) {
+      next = next.slice(0, start) + text + next.slice(end)
     }
 
     if (plan.additions.length > 0) {
-      const orderedAdditions = sortPulledAdditions(syntheticAdditions)
       if (plan.original.trim().length === 0 && plan.replacements.length === 0) {
-        next = renderCanonicalNewModule(orderedAdditions, fileContext)
+        next = renderCanonicalNewModule(syntheticAdditions, fileContext)
       } else {
         const orderedTables = sortTableAdditionsByDependency(
-          orderedAdditions.filter((binding): binding is PulledAddition & { readonly kind: "table"; readonly model: TableModel } =>
+          syntheticAdditions.filter((binding): binding is PulledAddition & { readonly kind: "table"; readonly model: TableModel } =>
             binding.kind === "table")
         )
-        const renderedEnumAdditions = orderedAdditions.filter((binding): binding is PulledAddition & { readonly kind: "enum"; readonly model: EnumModel } =>
+        const renderedEnumAdditions = syntheticAdditions.filter((binding): binding is PulledAddition & { readonly kind: "enum"; readonly model: EnumModel } =>
           binding.kind === "enum" && (fileUsage.enumUsageByKey.get(binding.key) ?? 0) === 0
         )
-        const related = relatedAdditions(orderedAdditions)
+        const related = relatedAdditions(syntheticAdditions)
         for (const item of renderedEnumAdditions) enumExpressionByKey.set(item.key, item.declaration.identifier)
         for (const item of related) {
           if (item.kind === "domain") domainExpressionByKey.set(item.key, item.declaration.identifier)
@@ -2914,7 +2773,7 @@ export const planPostgresPullEffect = (
         const renderedAdditions = [
           ...renderedEnumAdditions.map((binding) => renderEnumDeclaration(binding.declaration, binding.model)),
           ...related.map((item) => renderRelated(item.declaration, item.model, fileContext)),
-          ...orderedTables.map((binding) => renderTableAdditionBase(
+          ...orderedTables.map((binding) => renderTableDeclaration(
             binding.declaration,
             binding.model as TableModel,
             fileContext

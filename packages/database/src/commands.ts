@@ -6,10 +6,10 @@ import * as Redacted from "effect/Redacted"
 import * as Runtime from "effect/Runtime"
 import * as Terminal from "effect/Terminal"
 
+import { databaseSnapshot } from "./internal/postgres-inspection.js"
 import { loadPostgresConfigEffect, resolveDatabaseUrl } from "./internal/postgres-config.js"
 import {
   checkDatabase,
-  databaseSnapshot,
   diffSnapshots,
   encodeSnapshot,
   planFromSnapshot,
@@ -131,7 +131,7 @@ export const push = Command.make(
       if (selected.length > 0) {
         yield* providePostgresUrl(
           databaseUrl,
-          applyStatements(selected.flatMap((change) => change.sql === undefined ? [] : [change.sql]))
+          applyStatements(selected.map((change) => change.sql))
         )
         yield* Effect.logInfo(`applied ${selected.length} statement(s)`)
       } else {
@@ -158,7 +158,7 @@ export const pull = Command.make(
         yield* discoverSourceSchemaEffect(loaded.cwd, loaded.config.source),
         loaded.config.filter
       )
-      const database = yield* databaseSnapshot(loaded, databaseUrl)
+      const database = yield* databaseSnapshot(loaded.config, databaseUrl)
       const plan = yield* planPostgresPullEffect(
         loaded.cwd, loaded.config.source, discovered, database, loaded.config.filter
       )
@@ -190,7 +190,7 @@ export const snapshot = Command.make(
       const loaded = yield* loadConfig(config)
       const model = source
         ? yield* sourceModel(loaded)
-        : yield* databaseSnapshot(loaded, resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url)))
+        : yield* databaseSnapshot(loaded.config, resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url)))
       const document = yield* encodeSnapshot(model)
       if (Option.isNone(out)) return yield* (yield* Terminal.Terminal).display(document)
       const fs = yield* FileSystem.FileSystem
@@ -298,8 +298,8 @@ const migrateNew = Command.make(
       const fs = yield* FileSystem.FileSystem
       const directory = yield* migrationDirFromConfigEffect(loaded.cwd, loaded.config.migrations.dir)
       const up = yield* fs.readFileString(upFile)
-      const down = Option.isSome(downFile) ? yield* fs.readFileString(downFile.value) : undefined
-      const file = yield* writeSqlMigrationFileEffect(directory, name, { up, down })
+      const migration = Option.isSome(downFile) ? { up, down: yield* fs.readFileString(downFile.value) } : { up }
+      const file = yield* writeSqlMigrationFileEffect(directory, name, migration)
       yield* outputLines([file])
     })
 )
@@ -317,9 +317,9 @@ const migrateUp = Command.make(
       const applied = yield* withPostgresMigrationState(
         loaded,
         databaseUrl,
-        ({ pending }) => Effect.gen(function*() {
+        ({ pending }, table) => Effect.gen(function*() {
           if (pending.length > 0) {
-            yield* applyMigrationFiles(loaded.config.migrations.table, pending)
+            yield* applyMigrationFiles(table, pending)
           }
           return pending
         })
@@ -364,25 +364,29 @@ export const migrateDown = Command.make(
   },
   ({ config, url, dryRun, steps }) =>
     Effect.gen(function*() {
+      const stepCount = Option.getOrElse(steps, () => 1)
+      if (!Number.isSafeInteger(stepCount) || stepCount < 1) {
+        return yield* Effect.fail(new Error("--steps must be a positive safe integer"))
+      }
       const loaded = yield* loadConfig(config)
       const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
-      const stepCount = Math.max(1, Option.getOrElse(steps, () => 1))
-      const selected = yield* withPostgresMigrationState(loaded, databaseUrl, ({ appliedRows, files }) =>
+      const selected = yield* withPostgresMigrationState(loaded, databaseUrl, ({ appliedRows, files }, table) =>
         Effect.gen(function*() {
           const applied = appliedRows.slice(-stepCount).reverse()
           const fileByName = new Map(files.map((file) => [file.name, file]))
-          const selected = applied.map((row) => {
+          const selected = []
+          for (const row of applied) {
             const file = fileByName.get(row.name)
             if (file === undefined) {
-              throw new Error(`Migration file '${row.name}' is missing from '${loaded.config.migrations.dir}'`)
+              return yield* Effect.fail(new Error(`Migration file '${row.name}' is missing from '${loaded.config.migrations.dir}'`))
             }
             if (file.downSql === undefined) {
-              throw new Error(`Migration '${row.name}' does not have a rollback section`)
+              return yield* Effect.fail(new Error(`Migration '${row.name}' does not have a rollback section`))
             }
-            return file
-          })
+            selected.push(file)
+          }
           if (selected.length > 0 && !dryRun) {
-            yield* rollbackMigrationFiles(loaded.config.migrations.table, selected)
+            yield* rollbackMigrationFiles(table, selected)
           }
           return selected
         }), { readOnly: dryRun }
@@ -411,12 +415,15 @@ export const migrateRepair = Command.make(
     Effect.gen(function*() {
       const loaded = yield* loadConfig(config)
       const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
-      const orphanNames = yield* withPostgresMigrationState(loaded, databaseUrl, ({ appliedRows, files }) =>
+      const orphanNames = yield* withPostgresMigrationState(loaded, databaseUrl, ({ appliedRows, files, directoryMissing }, table) =>
         Effect.gen(function*() {
+          if (directoryMissing && appliedRows.length > 0) {
+            return yield* Effect.fail(new Error(`Migration directory '${loaded.config.migrations.dir}' is missing. Refusing to remove ledger entries.`))
+          }
           const fileNames = new Set(files.map((file) => file.name))
           const orphanNames = appliedRows.map((row) => row.name).filter((name) => !fileNames.has(name))
           if (orphanNames.length > 0 && !dryRun) {
-            yield* deleteAppliedMigrationNames(loaded.config.migrations.table, orphanNames)
+            yield* deleteAppliedMigrationNames(table, orphanNames)
           }
           return orphanNames
         }), { readOnly: dryRun }

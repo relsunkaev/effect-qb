@@ -1,17 +1,14 @@
-import type { SchemaModel } from "effect-qb/postgres/metadata"
 import * as Effect from "effect/Effect"
 
-import { objectKey } from "./catalog.js"
-import { parseQualifiedIdentifier } from "../internal/postgres-schema-sql.js"
-import { introspectPostgresSchema } from "../internal/postgres-introspector.js"
+import { databaseSnapshot } from "../internal/postgres-inspection.js"
 import { runNodePlatform, type PlatformServices } from "../internal/node-platform.js"
 import type { EffectDbConfig } from "../internal/postgres-config.js"
-import { providePostgresUrl } from "../internal/postgres-runtime.js"
 import { planPostgresSchemaDiff, type SchemaChange, type SchemaPlan } from "../internal/postgres-schema-diff.js"
 import type { ExecutableChange } from "../internal/postgres-operation.js"
 import { discoverSourceSchemaEffect, type DiscoveredSourceSchema } from "../internal/postgres-source-discovery.js"
 import { filterDiscoveredSourceSchema } from "../internal/postgres-source-filter.js"
 
+export { managedMigrationTableKey, withoutManagedMigrationTable } from "../internal/postgres-inspection.js"
 export { planPostgresSchemaDiff }
 export type { SchemaChange, SchemaPlan, ExecutableChange, ChangeRisk, LockEstimate } from "../internal/postgres-operation.js"
 
@@ -42,24 +39,6 @@ export const skippedPostgresSchemaChanges = (
     ? plan.manualChanges
     : plan.unsafeChanges
 
-export const managedMigrationTableKey = (tableName: string): string => {
-  const parts = parseQualifiedIdentifier(tableName) ?? tableName.split(".")
-  return parts.length === 1
-    ? objectKey(undefined, parts[0]!)
-    : objectKey(parts[0], parts.slice(1).join("."))
-}
-
-export const withoutManagedMigrationTable = (
-  model: SchemaModel,
-  migrationTableName: string
-): SchemaModel => {
-  const ignoredKey = managedMigrationTableKey(migrationTableName)
-  return {
-    ...model,
-    tables: model.tables.filter((table) => objectKey(table.schemaName, table.name) !== ignoredKey)
-  }
-}
-
 export const loadPostgresSchemaPlanEffect = (
   cwd: string,
   config: EffectDbConfig,
@@ -73,10 +52,7 @@ export const loadPostgresSchemaPlanEffect = (
       yield* discoverSourceSchemaEffect(cwd, config.source),
       config.filter
     )
-    const database = withoutManagedMigrationTable(
-      yield* providePostgresUrl(databaseUrl, introspectPostgresSchema(config.filter)),
-      config.migrations.table
-    )
+    const database = yield* databaseSnapshot(config, databaseUrl)
     return {
       plan: planPostgresSchemaDiff(discovered.model, database),
       discovered

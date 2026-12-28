@@ -39,3 +39,19 @@ if (change.kind === "createIndex") {
 declare const plan: SchemaPlan
 const sql: readonly string[] = selectedPostgresSchemaChanges(plan, false).map(item => item.sql)
 void sql
+
+if (change.transaction === "manual") {
+  const unavailable: undefined = change.sql
+  const inverse: undefined = change.rollbackSql
+  const reversible: false = change.reversible
+  void [unavailable, inverse, reversible]
+} else {
+  const executable: string = change.sql
+  // @ts-expect-error Manual operations never enter an executable transaction.
+  const manual = change.kind === "manual"
+  void [executable, manual]
+}
+const safe: true = plan.safeChanges[0]!.safe
+const unsafe: false = plan.unsafeChanges[0]!.safe
+const manual: "manual" = plan.manualChanges[0]!.transaction
+void [safe, unsafe, manual]

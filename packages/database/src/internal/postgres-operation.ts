@@ -48,29 +48,38 @@ export type ChangeRisk =
 
 export type LockEstimate = "none" | "share" | "shareRowExclusive" | "accessExclusive" | "unknown"
 
-export type SchemaChange = PendingChange & {
+type Assessment = {
   readonly id: string
   readonly dependencies: readonly string[]
   /** Direct prerequisites excluded from the default plan. */
   readonly blockedBy: readonly string[]
   readonly risks: readonly ChangeRisk[]
-  readonly reversible: boolean
   /** Conservative estimate for existing relations, not a guarantee about lock acquisition. */
   readonly lock: LockEstimate
-  readonly transaction: "allowed" | "separate" | "manual"
 }
 
-export type ExecutableChange = SchemaChange & {
+export type ExecutableChange = Exclude<PendingChange, { readonly kind: "manual" }> & Assessment & {
   readonly transaction: "allowed" | "separate"
   readonly sql: string
+  readonly reversible: boolean
 }
+
+type ManualChange = PendingChange & Assessment & {
+  readonly transaction: "manual"
+  readonly sql?: never
+  readonly rollbackSql?: never
+  readonly reversible: false
+  readonly safe: false
+}
+
+export type SchemaChange = ExecutableChange | ManualChange
 
 export interface SchemaPlan {
   readonly changes: readonly SchemaChange[]
-  readonly safeChanges: readonly ExecutableChange[]
-  readonly unsafeChanges: readonly SchemaChange[]
+  readonly safeChanges: readonly (ExecutableChange & { readonly safe: true })[]
+  readonly unsafeChanges: readonly (SchemaChange & { readonly safe: false })[]
   readonly executableChanges: readonly ExecutableChange[]
-  readonly manualChanges: readonly SchemaChange[]
+  readonly manualChanges: readonly ManualChange[]
 }
 
 export const operationId = ({ object, kind, member }: PendingChange) =>
@@ -100,7 +109,6 @@ export const assessChange = (
   const blocked = prerequisites.filter(c =>
     !c.safe || (c.transaction === "separate" && !boundary))
   // PostgreSQL forbids using a new enum label before the adding transaction commits.
-  const manual = reason !== undefined || change.sql === undefined || blocked.some(c => c.transaction !== "allowed")
   const lock = estimateLock(change)
   const risks: ChangeRisk[] = []
   if (lock === "accessExclusive" || lock === "shareRowExclusive") risks.push("strongLock")
@@ -119,20 +127,27 @@ export const assessChange = (
     risks.push("rewrite")
   }
   if (boundary) risks.push("transactionBoundary")
-  if (manual) risks.push("manual")
-  const reversible = change.rollbackSql !== undefined && !manual
-  if (!reversible) risks.push("irreversible")
-  return {
-    ...change,
-    ...(manual ? { sql: undefined, rollbackSql: undefined } : {}),
-    ...(reason ? { summary: `${change.summary} (${reason})` } : {}),
+  const assessment = {
     id: operationId(change),
     dependencies: prerequisites.map(operationId),
     blockedBy: blocked.map(operationId),
-    risks,
-    reversible,
-    lock,
-    transaction: manual ? "manual" : boundary ? "separate" : "allowed",
-    safe: change.safe && !manual && blocked.length === 0
+    risks, lock
+  }
+  if (reason !== undefined || change.kind === "manual" || change.sql === undefined ||
+    blocked.some(c => c.transaction !== "allowed")) {
+    risks.push("manual", "irreversible")
+    const { sql: _sql, rollbackSql: _rollback, ...pending } = change
+    return {
+      ...pending, ...assessment,
+      summary: reason ? `${change.summary} (${reason})` : change.summary,
+      transaction: "manual", safe: false, reversible: false
+    }
+  }
+  const reversible = change.rollbackSql !== undefined
+  if (!reversible) risks.push("irreversible")
+  return {
+    ...change, ...assessment, reversible, sql: change.sql,
+    transaction: boundary ? "separate" : "allowed",
+    safe: change.safe && blocked.length === 0
   }
 }

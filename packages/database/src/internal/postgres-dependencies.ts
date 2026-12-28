@@ -1,12 +1,12 @@
 import * as Graph from "effect/Graph"
-import type { SchemaModel } from "effect-qb/postgres/metadata"
+import type { SchemaModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import {
   dependencies, identity, objectKey, type ObjectId, type OptionSnapshot
 } from "../postgres/catalog.js"
 import { optionName } from "./postgres-catalog-graph.js"
 import { countTableReferences } from "./postgres-catalog-refs.js"
 import {
-  assessChange, operationId, type ExecutableChange, type PendingChange, type SchemaChange, type SchemaPlan
+  assessChange, operationId, type PendingChange, type SchemaChange, type SchemaPlan
 } from "./postgres-operation.js"
 
 const compare = (a: PendingChange, b: PendingChange) => {
@@ -30,10 +30,10 @@ const usesColumn = (option: OptionSnapshot, name: string) => {
     option.columns?.includes(name) || option.keys?.some(k => k.kind === "expression" || k.column === name)
 }
 
-const supportsForeignKey = (option: OptionSnapshot, columns: readonly string[]) => {
+const supportsForeignKey = (option: OptionSnapshot | TableOptionSpec, columns: readonly string[]) => {
   const same = (keys: readonly string[]) =>
     keys.length === columns.length && keys.every(key => columns.includes(key))
-  if (option.kind === "primaryKey" || option.kind === "unique") return same(option.columns)
+  if (option.kind === "primaryKey" || option.kind === "unique") return !option.deferrable && same(option.columns)
   if (option.kind !== "index" || !option.unique || option.predicate) return false
   if (!option.keys) return same(option.columns ?? [])
   return option.keys.length === columns.length &&
@@ -125,20 +125,25 @@ const orderMembers = (order: Ordering) => {
         if (other.kind === "dropIndex" || other.kind === "dropConstraint") {
           if (change.kind === "dropTable" ||
             (change.kind === "dropColumn" && usesColumn(other.before, change.member!)) ||
-            (change.member === other.member && (
-              change.kind === "createIndex" && other.kind === "dropIndex" ||
-              change.kind === "addConstraint" && other.kind === "dropConstraint"
-            ))) order.prepare(change, other)
+            (change.kind === "createIndex" && other.kind === "dropIndex" && change.member === other.member) ||
+            (change.kind === "addConstraint" && other.kind === "dropConstraint" &&
+              (change.member === other.member ||
+                // A table can only have one primary key, regardless of its name.
+                (change.after.kind === "primaryKey" && other.before.kind === "primaryKey")))) {
+            order.prepare(change, other)
+          }
           if (other.before.kind === "primaryKey" && change.kind === "dropNotNull" &&
             other.before.columns.includes(change.member!)) order.after(change, other)
         }
         if ((change.kind === "addConstraint" || change.kind === "createIndex") &&
           (isColumnDefinition(other) || (change.after.kind === "primaryKey" && other.kind === "setNotNull")) &&
           usesColumn(change.after, columnName(other)!)) order.after(change, other)
-        if (change.kind === "dropColumn" && !change.before.generated &&
-          other.kind === "dropColumn" && other.before.generated) order.after(change, other)
-        if (change.kind === "addColumn" && change.after.generated && isColumnDefinition(other) &&
-          !(other.kind === "addColumn" && other.after.generated)) order.after(change, other)
+        // Only generation expressions read other columns. An always-generated
+        // identity is a possible input, just like an ordinary column.
+        if (change.kind === "dropColumn" && !change.before.generatedSql &&
+          other.kind === "dropColumn" && other.before.generatedSql) order.after(change, other)
+        if (change.kind === "addColumn" && change.after.generatedSql && isColumnDefinition(other) &&
+          !(other.kind === "addColumn" && other.after.generatedSql)) order.after(change, other)
       }
     }
   }
@@ -146,14 +151,23 @@ const orderMembers = (order: Ordering) => {
 
 // Follow the actual inline or deferred FK, not just its table. This lets both
 // tables in a cycle exist before we install either constraint.
-const orderForeignKeys = (order: Ordering, database: SchemaModel) => {
+const orderForeignKeys = (order: Ordering, source: SchemaModel, database: SchemaModel) => {
+  const tables = new Map(source.tables.map(table => [objectKey(table.schemaName, table.name), table]))
   for (const change of order.changes) {
     const options = change.kind === "createTable" ? change.after.options
       : change.kind === "addConstraint" ? [change.after] : []
     for (const option of options) {
       if (option.kind !== "foreignKey") continue
       const { schemaName: schema, tableName: name, columns } = option.references
+      const parent = tables.get(objectKey(schema, name))
+      if (parent && !parent.options.some(key => supportsForeignKey(key, columns))) {
+        order.manual.set(change, `no immediate unique key on ${schema}.${name} (${columns.join(", ")})`)
+      }
       for (const target of order.operations({ kind: "table", schema, name })) {
+        // Bind only to a surviving key. Otherwise PostgreSQL can select the
+        // retiring index and then reject its DROP, even with a replacement.
+        if ((target.kind === "dropConstraint" || target.kind === "dropIndex") &&
+          supportsForeignKey(target.before, columns)) order.prepare(change, target)
         if (target.kind === "createTable" || target.kind === "renameTable" ||
           (isColumnDefinition(target) && columns.includes(columnName(target)!)) ||
           ((target.kind === "addConstraint" || target.kind === "createIndex") &&
@@ -187,8 +201,12 @@ const orderForeignKeys = (order: Ordering, database: SchemaModel) => {
 const orderNames = (order: Ordering, database: SchemaModel) => {
   // Tables and views claim both a relation and a composite type name. Each
   // primary or unique constraint also claims the name of its backing index.
-  const relations = new Map<string, PendingChange | undefined>()
-  const types = new Map<string, PendingChange | undefined>()
+  const namespace = () => ({
+    occupied: new Map<string, PendingChange | undefined>(),
+    claimed: new Map<string, PendingChange>()
+  })
+  const relations = namespace()
+  const types = namespace()
   for (const item of [...database.tables, ...database.views ?? [], ...database.sequences ?? [],
     ...database.domains ?? [], ...database.enums]) {
     const key = objectKey(item.schemaName, item.name)
@@ -196,8 +214,8 @@ const orderNames = (order: Ordering, database: SchemaModel) => {
     const release = group.find(c => c.kind === "renameTable" || c.kind === "renameEnum" ||
       c.kind === "dropTable" || c.kind === "dropView" || c.kind === "dropSequence" ||
       c.kind === "dropEnum" || c.kind === "dropDomain")
-    if (item.kind !== "enum" && item.kind !== "domain") relations.set(key, release)
-    if (item.kind !== "sequence") types.set(key, release)
+    if (item.kind !== "enum" && item.kind !== "domain") relations.occupied.set(key, release)
+    if (item.kind !== "sequence") types.occupied.set(key, release)
     if (item.kind !== "table") continue
     for (const option of item.options) {
       if (option.kind !== "index" && option.kind !== "primaryKey" && option.kind !== "unique") continue
@@ -205,16 +223,22 @@ const orderNames = (order: Ordering, database: SchemaModel) => {
       const drop = group.find(c => c.member === name && (option.kind === "index"
         ? c.kind === "dropIndex" || c.kind === "renameIndex"
         : c.kind === "dropConstraint" || c.kind === "renameConstraint"))
-      relations.set(objectKey(item.schemaName, name), drop ?? (release?.kind === "dropTable" ? release : undefined))
+      relations.occupied.set(objectKey(item.schemaName, name), drop ?? (release?.kind === "dropTable" ? release : undefined))
     }
   }
 
-  const claim = (change: PendingChange, namespace: typeof relations, name: string) => {
+  const claim = (change: PendingChange, { occupied, claimed }: typeof relations, name: string) => {
     const { schema } = change.object
     const key = objectKey(schema, name)
-    const release = namespace.get(key)
+    const claimant = claimed.get(key)
+    if (claimant) {
+      const reason = `conflicting claims for ${schema}.${name}`
+      order.manual.set(change, reason)
+      order.manual.set(claimant, reason)
+    } else claimed.set(key, change)
+    const release = occupied.get(key)
     if (release) order.prepare(change, release)
-    else if (namespace.has(key)) order.manual.set(change, `name already occupied: ${schema}.${name}`)
+    else if (occupied.has(key)) order.manual.set(change, `name already occupied: ${schema}.${name}`)
   }
   for (const change of order.changes) {
     const { name } = change.object
@@ -358,12 +382,11 @@ const review = (order: Ordering): SchemaPlan => {
       : scheduled)
   }
   const ordered = [...reviewed.values()]
-  const executableChanges = ordered.filter((change): change is ExecutableChange =>
-    change.transaction !== "manual" && change.sql !== undefined)
+  const executableChanges = ordered.filter(change => change.transaction !== "manual")
   return {
     changes: ordered,
-    safeChanges: executableChanges.filter(change => change.safe),
-    unsafeChanges: ordered.filter(change => !change.safe),
+    safeChanges: executableChanges.filter((change): change is SchemaPlan["safeChanges"][number] => change.safe),
+    unsafeChanges: ordered.filter((change): change is SchemaPlan["unsafeChanges"][number] => !change.safe),
     executableChanges,
     manualChanges: ordered.filter(change => change.transaction === "manual")
   }
@@ -376,7 +399,7 @@ export const scheduleChanges = (
 ): SchemaPlan => {
   const order = new Ordering(changes)
   orderMembers(order)
-  orderForeignKeys(order, database)
+  orderForeignKeys(order, source, database)
   orderNames(order, database)
   orderObjects(order, source, database)
   return review(order)
