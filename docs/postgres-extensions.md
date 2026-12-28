@@ -1,0 +1,134 @@
+# PostgreSQL extensions
+
+## Search by similarity
+
+Install `pg_trgm` in your database through a migration. Import its query
+helpers only where you need them.
+
+```ts
+import { Column, Query, Table, Type } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+import * as Trigram from "effect-qb/postgres/trigram"
+
+const books = Table.make("books", {
+  id: Column.int(),
+  title: Column.text()
+})
+
+const search = (term: string) =>
+  Query.select({
+    id: books.id,
+    title: books.title,
+    score: Trigram.similarity(books.title, term)
+  }).pipe(
+    Query.from(books),
+    Query.where(Trigram.matches(books.title, term)),
+    Query.orderBy(Trigram.distance(books.title, term)),
+    Query.limit(10)
+  )
+
+const query = search("southern")
+const { sql, params } = Pg.Renderer.make().render(query)
+const required = Query.analyze(query).extensions // ["pg_trgm"]
+```
+
+The default helpers rely on PostgreSQL's `search_path`, the schemas it searches
+for unqualified names. If you installed `pg_trgm` in a different schema, use
+`const trgm = Trigram.make("extensions")` and call `trgm.similarity` and the
+other helpers. This qualifies both functions and operators.
+
+| Comparison | Score | Threshold predicate | Distance |
+| --- | --- | --- | --- |
+| Entire strings | `similarity` | `matches` | `distance` |
+| Best extent in the second string | `wordSimilarity` | `wordMatches` | `wordDistance` |
+| Whole words in the second string | `strictWordSimilarity` | `strictWordMatches` | `strictWordDistance` |
+
+For the word variants, pass the search term first and the text to search
+second. Each helper takes two text arguments. If either argument is SQL
+`NULL`, PostgreSQL returns `NULL`. The result type reflects nullable columns
+and optional joins.
+
+## Describe your own SQL operations
+
+Use the same public builders as the trigram module. This example defines
+typed calls for a PostgreSQL function, an operator and an aggregate. The
+SQL objects must already exist when the database executes the query.
+
+```ts
+const similarity = Pg.Function.define({
+  extension: "pg_trgm",
+  readOnly: true,
+  name: "similarity",
+  parameters: [Type.text(), Type.text()],
+  returns: Pg.Type.float4(),
+  nullability: "propagate"
+})
+const matches = Pg.Operator.binary({
+  extension: "pg_trgm",
+  readOnly: true,
+  operator: "%",
+  left: Type.text(),
+  right: Type.text(),
+  result: Pg.Type.bool(),
+  nullability: "propagate"
+})
+const best = Pg.Function.defineAggregate({
+  name: "max",
+  readOnly: true,
+  parameters: [Pg.Type.float4()],
+  returns: Pg.Type.float4()
+})
+
+const top = Query.select({ score: best(similarity(books.title, "sea")) }).pipe(
+  Query.from(books),
+  Query.where(matches(books.title, "sea"))
+)
+type Top = Query.ResultRow<typeof top> // { readonly score: number | null }
+```
+
+- Supply `schema` separately from a function name or operator. Identifiers
+  are quoted, operator tokens are validated and literal inputs are bound as
+  parameters cast to the declared SQL type.
+- Use `extension` for the installed extension name. Query analysis includes
+  the requirement without opening a connection.
+- By default, analysis treats custom functions, operators and aggregates
+  as opaque. `Executor.readOnly` rejects them before execution. Set
+  `readOnly: true` only when you know the installed operation cannot write.
+  The supplied trigram helpers make this assertion. Nested calls are checked
+  separately.
+- The default `nullability: "maybe"` permits a null result, including an
+  aggregate over zero rows. Choose `"never"` for a guaranteed non-null
+  result. Choose `"propagate"` only for scalar functions and operators that
+  return null exactly when at least one argument is null.
+- An empty parameter list renders `fn()` for a function and `fn(*)` for an
+  aggregate. Result types and nullability are declarations you make about
+  the installed operation.
+
+## Map a PostgreSQL type to an Effect value
+
+`Pg.Type.define` connects a type name with an Effect codec. Use the same
+definition for columns, casts and operation signatures. Here PostgreSQL
+stores numeric keys in text form and the application works with numbers.
+
+```ts
+import * as Schema from "effect/Schema"
+import { Cast } from "effect-qb"
+
+const key = Pg.Type.define({
+  name: "pg_catalog.text",
+  schema: Schema.NumberFromString
+})
+const keys = Table.make("keys", { id: key.column() })
+const write = Query.insert(keys, { id: 42 })
+const stored = Pg.Renderer.make().render(write).params // ["42"]
+
+const read = Query.select({ id: keys.id, other: Cast.to("13", key) }).pipe(
+  Query.from(keys)
+)
+type Row = Query.ResultRow<typeof read> // { readonly id: number, readonly other: number }
+```
+
+Use an unquoted lowercase name such as `token` or `search.token`. For
+extension-provided types, set `extension` on the definition. The codec
+decodes the value returned by the driver and encodes application values on
+write. Use `driverValueMapping` for driver-specific transport conversions.

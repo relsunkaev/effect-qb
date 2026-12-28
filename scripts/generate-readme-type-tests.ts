@@ -108,3 +108,13 @@ for (let index = 0; index < groups.length; index++) {
 }
 
 console.log(`Generated ${groups.length} README type test group(s) in ${path.relative(root, outDir)}`);
+
+// Each companion guide is one TypeScript module. Examples later on the page
+// can refer to declarations from earlier sections, including their imports.
+for (const source of ["packages/database/README.md", "docs/query-compilation.md", "docs/postgres-extensions.md"]) {
+  const document = await Bun.file(path.join(root, source)).text()
+  const examples = Array.from(document.matchAll(/^```ts\n([\s\S]*?)^```$/gm), match => match[1])
+  if (!examples.length) throw new Error(`No TypeScript examples found in ${source}`)
+  const name = source.replaceAll("/", "-").replace(/\.md$/, ".ts")
+  await Bun.write(path.join(outDir, name), [`// Generated from ${source}.`, ...examples, "export {}\n"].join("\n"))
+}

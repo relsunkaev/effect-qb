@@ -22,6 +22,8 @@ examples and database-specific boundaries:
 - [Filter, group, join, and compose queries](https://github.com/relsunkaev/effect-qb#writing-queries).
 - [Compare compiler check times and type instantiations for joined queries](https://github.com/relsunkaev/effect-qb#query-inference-benchmark).
 - [Execute, stream, and require one result](https://github.com/relsunkaev/effect-qb#executing-queries).
+- [Compile a reusable statement and bind named inputs](https://github.com/relsunkaev/effect-qb#reusable-statements).
+- [Inspect plans, derive result schemas and apply execution policies](https://github.com/relsunkaev/effect-qb/blob/main/docs/query-compilation.md).
 - [Branch queries, paginate, and update stored JSON](https://github.com/relsunkaev/effect-qb#recipes).
 
 Install the SQL client for your runtime separately. Rendering a plan needs no
@@ -31,12 +33,18 @@ driver. Node.js SQLite uses `@effect/sql-sqlite-node` and requires Node 22.16+.
 ## Entry points
 
 - `effect-qb`
+- `effect-qb/query`
+- `effect-qb/statement`
+- `effect-qb/inspection`
 - `effect-qb/postgres`
 - `effect-qb/mysql`
 - `effect-qb/sqlite`
 - `effect-qb/postgres/metadata`
+- `effect-qb/postgres/trigram`
 
-`effect-qb/postgres/metadata` exposes normalized table and enum metadata helpers used by `effectdb`.
+`effect-qb/postgres/metadata` exposes normalized tables, enums, domains,
+sequences and views for `effectdb`. The optional trigram module shows how to
+[define SQL extensions](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-extensions.md).
 
 Use the root modules from `effect-qb` for portable query plans that should render through the built-in SQL renderers.
 

@@ -1,0 +1,54 @@
+// Generated from docs/query-compilation.md.
+import { Analysis, Column, Executor, Projection, Query, Statement, Table } from "effect-qb"
+import * as Inspection from "effect-qb/inspection"
+import * as Pg from "effect-qb/postgres"
+import * as Schema from "effect/Schema"
+
+const products = Table.make("products", {
+  sku: Column.text().pipe(Column.primaryKey),
+  details: Column.json(Schema.Struct({ stock: Schema.NumberFromString }))
+})
+
+const bySku = Statement.make({ sku: products.sku }, ({ sku }) =>
+  Query.select({ sku: products.sku, details: products.details }).pipe(
+    Query.from(products),
+    Query.where(Query.eq(products.sku, sku))
+  )
+)
+
+const lookup = Pg.Compiler.compile(bySku)
+const a = lookup.bind({ sku: "a" })
+const b = lookup.bind({ sku: "b" })
+const executor = Pg.Executor.make()
+const one = executor.execute(a)
+const two = executor.prepare(lookup).execute({ sku: "b" })
+
+type Engines = Query.DialectsOf<typeof bySku.plan>
+type Syntax = Query.RequirementsOf<typeof bySku.plan>
+
+const info = Query.analyze(bySku.plan)
+const fields = Analysis.projections(bySku.plan)
+const sources = new Set<string>()
+Query.visit(bySku.plan, { table: ({ physicalName }) => { sources.add(physicalName) } })
+
+const rowSchema = Query.resultSchema(bySku.plan)
+const valid = Schema.is(rowSchema)({ sku: "a", details: { stock: 12 } })
+const projection = Projection.compile(bySku.plan)
+const columns = projection.columns
+
+const target = {
+  dialect: "postgres", serverVersion: [16], extensions: ["pg_trgm"]
+} as const
+
+const problems = Inspection.check(info, target)
+const events: Executor.ExecutionEvent[] = []
+const reader = executor.pipe(
+  Executor.readOnly,
+  Executor.withPolicy(Inspection.allows(target), "deployment"),
+  Executor.withObserver(event => events.push(event)),
+  Executor.withTracing()
+)
+const result = reader.prepare(bySku).execute({ sku: "a" })
+const writer = executor.pipe(Executor.requireMutationFilter)
+
+export {}

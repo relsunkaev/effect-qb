@@ -6,6 +6,12 @@ topics; they are not required reading before your first query.
 
 ## Using effect-qb
 
+- [Query compilation](query-compilation.md) covers reusable statements, plan
+  analysis, typed rows and execution policies.
+- [PostgreSQL extensions](postgres-extensions.md) shows how to use and define
+  SQL types, operators, scalar functions and aggregates.
+- [PostgreSQL schema management](../packages/database/README.md) covers
+  schema snapshots, change plans, drift detection and migration replay.
 - [SQLite on Node.js](sqlite-node.md): client setup, runtime requirements, and
   streaming limits.
 - [JSON transport](json-transport.md): stored values, driver representations,
