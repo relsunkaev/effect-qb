@@ -153,6 +153,70 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   await run([tsgo, "-p", "tsconfig.schema-consumer.json"], consumerDir)
 }
 
+const packedCli = (consumerDir: string, path = process.env.PATH) => async (args: readonly string[]) => {
+  const cli = Bun.spawn([
+    join(consumerDir, "node_modules", ".bin", "effectdb"),
+    ...args
+  ], {
+    cwd: consumerDir,
+    env: {
+      ...process.env,
+      PATH: path
+    },
+    stdout: "pipe",
+    stderr: "pipe"
+  })
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(cli.stdout).text(),
+    new Response(cli.stderr).text(),
+    cli.exited
+  ])
+  return { stdout, stderr, exitCode }
+}
+
+const verifyDryRun = async (consumerDir: string, runCli: ReturnType<typeof packedCli>) => {
+  const liveWorkspace = join(consumerDir, "packed-cli-live")
+  const schemaName = `pack_smoke_${crypto.randomUUID().replaceAll("-", "")}`
+  await mkdir(liveWorkspace)
+  await Bun.write(join(liveWorkspace, "effectdb.config.mjs"), `
+import { defineConfig } from "effect-db"
+
+export default defineConfig({
+  dialect: "postgres",
+  db: { urlEnv: "EFFECT_DB_SMOKE_POSTGRES_URL" },
+  source: { include: ["schema.mjs"] },
+  filter: { schemas: [${JSON.stringify(schemaName)}] },
+  migrations: { dir: "migrations", table: ${JSON.stringify(`${schemaName}.effect_qb_migrations`)} },
+  safety: { nonDestructiveDefault: true }
+})
+`)
+  await Bun.write(join(liveWorkspace, "schema.mjs"), `
+import { Column, Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const db = Pg.Schema.make(${JSON.stringify(schemaName)})
+const users = db.table("users", {
+  id: Column.uuid()
+}).pipe(Table.primaryKey((table) => table.id))
+
+export { users }
+`)
+  const push = await runCli([
+    "push",
+    "--config",
+    join(liveWorkspace, "effectdb.config.mjs"),
+    "--dry-run"
+  ])
+  if (
+    push.exitCode !== 0 ||
+    !push.stdout.includes(`create schema ${schemaName}`) ||
+    !push.stdout.includes(`create table ${schemaName}.users`)
+  ) {
+    throw new Error(`Packed effect-db CLI live smoke failed under Node.js:\n${push.stdout}${push.stderr}`)
+  }
+  console.log("Packed effectdb push --dry-run planned the expected PostgreSQL schema and table")
+}
+
 const verifyPnpmCli = async (effectVersion: string, packedTarball: string, packedDatabaseTarball: string) => {
   const consumerDir = await mkdtemp(join(tmpdir(), "effect-db-pnpm-smoke-"))
   try {
@@ -192,7 +256,8 @@ overrides:
         throw new Error(`pnpm hoisted the transitive parser dependency to ${modules}`)
       }
     }
-    await run([join(consumerDir, "node_modules", ".bin", "effectdb"), "push", "--dry-run", "--help"], consumerDir)
+    if (postgresUrl !== undefined) await verifyDryRun(consumerDir, packedCli(consumerDir))
+    else await run([join(consumerDir, "node_modules", ".bin", "effectdb"), "push", "--dry-run", "--help"], consumerDir)
   } finally {
     await rm(consumerDir, { recursive: true, force: true })
   }
@@ -471,27 +536,7 @@ if (await readFile(pulledPath, "utf8") !== "export {}\\n") throw new Error("fail
       })
       await run([nodePath, `${fixture}.mjs`], consumerDir)
     }
-    const runCli = async (args: readonly string[]) => {
-      const cli = Bun.spawn([
-        join(consumerDir, "node_modules", ".bin", "effectdb"),
-        ...args
-      ], {
-        cwd: consumerDir,
-        env: {
-          ...process.env,
-          PATH: nodeOnlyBinDir
-        },
-        stdout: "pipe",
-        stderr: "pipe"
-      })
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(cli.stdout).text(),
-        new Response(cli.stderr).text(),
-        cli.exited
-      ])
-      return { stdout, stderr, exitCode }
-    }
-
+    const runCli = packedCli(consumerDir, nodeOnlyBinDir)
     const help = await runCli(["--help"])
     if (help.exitCode !== 0 || !help.stdout.includes("effectdb")) {
       throw new Error(`Packed effect-db CLI failed under Node.js:\n${help.stdout}${help.stderr}`)
@@ -526,45 +571,7 @@ if (!bodySucceeded || !Result.isFailure(result) || !(result.failure instanceof E
 }
 `)
       await run([nodePath, "postgres-transaction.mjs"], consumerDir)
-      const liveWorkspace = join(consumerDir, "packed-cli-live")
-      const schemaName = `pack_smoke_${crypto.randomUUID().replaceAll("-", "")}`
-      await mkdir(liveWorkspace)
-      await Bun.write(join(liveWorkspace, "effectdb.config.mjs"), `
-import { defineConfig } from "effect-db"
-
-export default defineConfig({
-  dialect: "postgres",
-  db: { url: ${JSON.stringify(postgresUrl)} },
-  source: { include: ["schema.mjs"] },
-  filter: { schemas: [${JSON.stringify(schemaName)}] },
-  migrations: { dir: "migrations", table: ${JSON.stringify(`${schemaName}.effect_qb_migrations`)} },
-  safety: { nonDestructiveDefault: true }
-})
-`)
-      await Bun.write(join(liveWorkspace, "schema.mjs"), `
-import { Column, Table } from "effect-qb"
-import * as Pg from "effect-qb/postgres"
-
-const db = Pg.Schema.make(${JSON.stringify(schemaName)})
-const users = db.table("users", {
-  id: Column.uuid()
-}).pipe(Table.primaryKey((table) => table.id))
-
-export { users }
-`)
-      const push = await runCli([
-        "push",
-        "--config",
-        join(liveWorkspace, "effectdb.config.mjs"),
-        "--dry-run"
-      ])
-      if (
-        push.exitCode !== 0 ||
-        !push.stdout.includes(`create schema ${schemaName}`) ||
-        !push.stdout.includes(`create table ${schemaName}.users`)
-      ) {
-        throw new Error(`Packed effect-db CLI live smoke failed under Node.js:\n${push.stdout}${push.stderr}`)
-      }
+      await verifyDryRun(consumerDir, runCli)
     }
   } finally {
     await rm(consumerDir, { recursive: true, force: true })
@@ -577,7 +584,7 @@ const packedTarball = await querybuilderTarballPath()
 const packedDatabaseTarball = await databaseTarballPath()
 try {
   await verifyPnpmCli(workspace.devDependencies.effect!, packedTarball, packedDatabaseTarball)
-  for (const version of new Set([workspace.devDependencies.effect!, "4.0.0", "4.2.0"])) {
+  for (const version of new Set([workspace.devDependencies.effect!, "4.0.0", "4.1.5", "4.2.0", "4.2.2"])) {
     await verifyConsumer(version, packedTarball, packedDatabaseTarball)
   }
 } finally {

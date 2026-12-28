@@ -2,12 +2,65 @@ import { expect, test } from "bun:test"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import * as SqlClient from "effect/sql/SqlClient"
-import { Cast, Column, Query } from "effect-qb"
+import { Cast, Column, Json, Query } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import { introspectPostgresSchema } from "../../../packages/database/src/internal/postgres-introspector.js"
 import { planPostgresSchemaDiff } from "../../../packages/database/src/internal/postgres-schema-diff.js"
 import { executePostgresScript } from "../../../packages/database/src/internal/postgres-script.js"
 import { runPostgres, withPostgresLock } from "./helpers.ts"
+
+test("pg_jsonschema enforces the encoded JSONB domain across clients and survives introspection", async () => {
+  const app = Pg.Schema.make("qb_json_domain")
+  const codec = Schema.Struct({ quantity: Schema.NumberFromString })
+  const payload = app.domain("payload", Pg.Column.jsonb(codec).pipe(
+    Pg.Column.checkJsonSchema({ extensionSchema: "qb_json_checks" })
+  ))
+  const orders = app.table("orders", { payload: payload.column() })
+  const digits = app.domain("digits", Pg.Column.jsonb(codec), value => Pg.Jsonb.matchesSchema(value, {
+    type: "object",
+    required: ["quantity"],
+    properties: { quantity: { type: "string", pattern: "^[0-9]+$" } }
+  }, { extensionSchema: "qb_json_checks" }))
+  const model = Pg.Metadata.fromDiscoveredValues([orders, digits])
+  const inspect = introspectPostgresSchema({ schemas: [app.schemaName] })
+  await withPostgresLock(() => runPostgres(Pg.Executor.withTransaction(Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql.unsafe("create schema qb_json_checks")
+    yield* sql.unsafe("create extension pg_jsonschema with schema qb_json_checks")
+    const plan = planPostgresSchemaDiff(model, yield* inspect)
+    for (const change of plan.safeChanges) yield* executePostgresScript(change.sql)
+    const executor = Pg.Executor.make()
+    yield* executor.execute(Query.insert(orders, { payload: { quantity: 42 } }))
+    const rows = yield* executor.execute(Query.select({
+      decoded: orders.payload,
+      stored: orders.payload.quantity
+    }).pipe(Query.from(orders)))
+    expect(rows).toEqual([{ decoded: { quantity: 42 }, stored: "42" }])
+    // Bypass the column codec to exercise PostgreSQL's own constraint.
+    const invalid = yield* Effect.flip(sql.withTransaction(
+      sql.unsafe(`insert into qb_json_domain.orders values ('{"quantity":42}')`)
+    ))
+    expect(Pg.Errors.normalizePostgresDriverError(invalid)).toMatchObject({
+      condition: "check_violation", constraintName: "payload_json_schema_check"
+    })
+    // NumberFromString's generated JSON Schema describes a string. The Effect
+    // decoder performs the numeric conversion when the whole column is read.
+    yield* sql.unsafe(`insert into qb_json_domain.orders values ('{"quantity":"abc"}')`)
+    const decoded = yield* executor.execute(Query.select({ decoded: orders.payload }).pipe(
+      Query.from(orders), Query.where(Query.eq(orders.payload.quantity.pipe(Json.text), "abc"))
+    ))
+    expect(decoded).toEqual([{ decoded: { quantity: NaN } }])
+    const notDigits = yield* Effect.flip(sql.withTransaction(
+      sql.unsafe(`select '{"quantity":"abc"}'::qb_json_domain.digits`)
+    ))
+    expect(Pg.Errors.normalizePostgresDriverError(notDigits)).toMatchObject({
+      condition: "check_violation", constraintName: "digits_check"
+    })
+    expect(planPostgresSchemaDiff(model, yield* inspect).changes).toEqual([])
+    yield* sql.unsafe("drop schema qb_json_domain cascade")
+    yield* sql.unsafe("drop schema qb_json_checks cascade")
+  }))))
+})
 
 test("PostgreSQL domains round-trip defaults, validation, JSONB codecs, casts and reversible alterations", async () => {
   const app = Pg.Schema.make("qb_domain_test")
