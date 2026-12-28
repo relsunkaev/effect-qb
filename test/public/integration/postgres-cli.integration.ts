@@ -624,14 +624,14 @@ export const users = db.table("users", {
     const safePush = await runCli("push", "--config", config)
     expect(safePush.exitCode, safePush.stdout + safePush.stderr).toBe(0)
     expect(safePush.stdout).toContain(`add column ${schemaName}.users.notes`)
-    expect(safePush.stderr).toContain("applied 1 statement(s)")
+    expect(safePush.stderr).toContain("applied 2 statement(s)")
     expect(safePush.stdout).toContain(`drop constraint ${schemaName}.users.users_email_check`)
     expect(safePush.stdout).toContain(`drop constraint ${schemaName}.users.users_email_key`)
     expect(safePush.stdout).toContain(`drop index ${schemaName}.users.users_email_idx`)
-    expect(safePush.stdout).toContain(`replace column ${schemaName}.users.displayName (drop)`)
-    expect(safePush.stdout).toContain(`replace column ${schemaName}.users.email (drop)`)
-    expect(safePush.stdout).toContain(`replace column ${schemaName}.users.emailLower (drop)`)
-    expect(safePush.stdout).toContain(`replace column ${schemaName}.users.nickname (drop)`)
+    expect(safePush.stdout).toContain(`set default for ${schemaName}.users.displayName`)
+    expect(safePush.stdout).toContain(`manual column migration required for ${schemaName}.users.email`)
+    expect(safePush.stdout).toContain(`manual column migration required for ${schemaName}.users.emailLower`)
+    expect(safePush.stdout).toContain(`set not null for ${schemaName}.users.nickname`)
     expect(safePush.stderr).toContain("skipped changes:")
 
     expect(await listColumns(schemaName, "users")).toEqual([
@@ -646,7 +646,7 @@ export const users = db.table("users", {
     const columns = await describeColumns(schemaName, "users")
     expect(columns.find((column) => column.column_name === "email")?.data_type).toBe("text")
     expect(columns.find((column) => column.column_name === "nickname")?.is_nullable).toBe("YES")
-    expect(columns.find((column) => column.column_name === "displayName")?.column_default).toContain("'guest'")
+    expect(columns.find((column) => column.column_name === "displayName")?.column_default).toContain("'member'")
     expect(columns.find((column) => column.column_name === "emailLower")?.is_generated).toBe("ALWAYS")
     expect(columns.find((column) => column.column_name === "emailLower")?.generation_expression).toContain("lower(")
 
@@ -668,7 +668,7 @@ export const users = db.table("users", {
     expect(secondSafePush.stderr).toContain("skipped changes:")
     expect(secondSafePush.stdout).toContain(`drop constraint ${schemaName}.users.users_email_check`)
     expect(secondSafePush.stdout).toContain(`drop index ${schemaName}.users.users_email_idx`)
-    expect(secondSafePush.stdout).toContain(`replace column ${schemaName}.users.email (drop)`)
+    expect(secondSafePush.stdout).toContain(`manual column migration required for ${schemaName}.users.email`)
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })

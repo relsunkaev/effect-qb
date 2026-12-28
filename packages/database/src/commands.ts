@@ -1,16 +1,27 @@
-import { Command, Flag } from "effect/cli"
+import { Argument, Command, Flag } from "effect/cli"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
+import * as Redacted from "effect/Redacted"
+import * as Runtime from "effect/Runtime"
 import * as Terminal from "effect/Terminal"
 
-import { loadPostgresConfigEffect, resolveDatabaseUrl, type EffectDbConfig } from "./internal/postgres-config.js"
+import { loadPostgresConfigEffect, resolveDatabaseUrl } from "./internal/postgres-config.js"
+import {
+  checkDatabase,
+  databaseSnapshot,
+  diffSnapshots,
+  encodeSnapshot,
+  planFromSnapshot,
+  reviewPlan,
+  sourceModel,
+  verifyDatabase
+} from "./internal/postgres-review.js"
 import {
   loadPostgresSchemaPlanEffect,
   selectedPostgresSchemaChanges,
   skippedPostgresSchemaChanges,
-  summarizeSelectedPostgresPlan,
-  withoutManagedMigrationTable
+  summarizeSelectedPostgresPlan
 } from "./postgres/push.js"
 import {
   deleteAppliedMigrationNames,
@@ -26,7 +37,6 @@ import {
 } from "./postgres/migrate.js"
 import { planPostgresPullEffect, applyPullPlanEffect, summarizePullPlanEffect } from "./postgres/pull.js"
 import { providePostgresUrl } from "./internal/postgres-runtime.js"
-import { introspectPostgresSchema } from "./internal/postgres-introspector.js"
 import { filterDiscoveredSourceSchema } from "./internal/postgres-source-filter.js"
 import { discoverSourceSchemaEffect } from "./internal/postgres-source-discovery.js"
 
@@ -47,9 +57,15 @@ const configOption = Flag.String("config").pipe(
   Flag.withDescription("Path to effectdb.config.ts")
 )
 
-const urlOption = Flag.String("url").pipe(
+const urlOption = Flag.Redacted("url").pipe(
+  Flag.map(Redacted.value),
   Flag.optional,
   Flag.withDescription("Override the Postgres connection URL")
+)
+
+const formatOption = Flag.Literals("format", ["text", "json"]).pipe(
+  Flag.withDefault("text"),
+  Flag.withDescription("Output a human-readable summary or a versioned JSON report")
 )
 
 const dryRunOption = Flag.Boolean("dry-run").pipe(
@@ -80,25 +96,11 @@ const loadConfig = (explicitConfigPath: Option.Option<string>) =>
     }))
   )
 
-const withLoadedConfig = <A, E, R>(
-  explicitConfigPath: Option.Option<string>,
-  explicitUrl: Option.Option<string>,
-  f: (args: {
-    readonly cwd: string
-    readonly configPath?: string
-    readonly databaseUrl: string
-    readonly config: EffectDbConfig
-  }) => Effect.Effect<A, E, R>
-) =>
-  Effect.gen(function*() {
-    const loaded = yield* loadConfig(explicitConfigPath)
-    return yield* f({
-      cwd: loaded.cwd,
-      configPath: loaded.path,
-      databaseUrl: resolveDatabaseUrl(loaded.config, Option.getOrUndefined(explicitUrl)),
-      config: loaded.config
-    })
-  })
+const outputJson = (value: unknown) => outputLines([JSON.stringify(value)])
+
+class DriftDetected extends Error {
+  override readonly [Runtime.errorExitCode] = 2
+}
 
 export const push = Command.make(
   "push",
@@ -106,30 +108,30 @@ export const push = Command.make(
     config: configOption,
     url: urlOption,
     dryRun: dryRunOption,
-    allowDestructive: allowDestructiveOption
+    allowDestructive: allowDestructiveOption,
+    format: formatOption
   },
-  ({ config, url, dryRun, allowDestructive }) =>
+  ({ config, url, dryRun, allowDestructive, format }) =>
     Effect.gen(function*() {
-      const { plan, discovered } = yield* withLoadedConfig(config, url, ({ cwd, config, databaseUrl }) =>
-        loadPostgresSchemaPlanEffect(cwd, config, databaseUrl)
-      )
+      const loaded = yield* loadConfig(config)
+      const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
+      const { plan, discovered } = yield* loadPostgresSchemaPlanEffect(loaded.cwd, loaded.config, databaseUrl)
       const selected = selectedPostgresSchemaChanges(plan, allowDestructive)
       const skipped = skippedPostgresSchemaChanges(plan, allowDestructive)
-      yield* outputLines([
-        `discovered ${discovered.model.tables.length} table(s) and ${discovered.model.enums.length} enum(s)`,
-        ...summarizeSelectedPostgresPlan("planned changes", plan.changes)
-      ])
-      if (dryRun) {
-        return yield* outputLines(skipped.length === 0
-          ? []
-          : summarizeSelectedPostgresPlan("skipped changes", skipped))
+      if (format === "json") {
+        yield* outputJson({ ...reviewPlan(plan, allowDestructive), dryRun })
+      } else {
+        yield* outputLines([
+          `discovered ${discovered.model.tables.length} table(s) and ${discovered.model.enums.length} enum(s)`,
+          ...summarizeSelectedPostgresPlan("planned changes", plan.changes),
+          ...(dryRun && skipped.length > 0 ? summarizeSelectedPostgresPlan("skipped changes", skipped) : [])
+        ])
       }
+      if (dryRun) return
       if (selected.length > 0) {
-        yield* withLoadedConfig(config, url, ({ databaseUrl }) =>
-          providePostgresUrl(
-            databaseUrl,
-            applyStatements(selected.map((change) => change.sql!).filter((sql): sql is string => sql !== undefined))
-          )
+        yield* providePostgresUrl(
+          databaseUrl,
+          applyStatements(selected.flatMap((change) => change.sql === undefined ? [] : [change.sql]))
         )
         yield* Effect.logInfo(`applied ${selected.length} statement(s)`)
       } else {
@@ -150,22 +152,16 @@ export const pull = Command.make(
   },
   ({ config, url, dryRun }) =>
     Effect.gen(function*() {
-      const { loaded, database, discovered, plan } = yield* Effect.gen(function*() {
-        const loaded = yield* loadConfig(config)
-        const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
-        const discovered = filterDiscoveredSourceSchema(
-          yield* discoverSourceSchemaEffect(loaded.cwd, loaded.config.source),
-          loaded.config.filter
-        )
-        const database = withoutManagedMigrationTable(
-          yield* providePostgresUrl(databaseUrl, introspectPostgresSchema(loaded.config.filter)),
-          loaded.config.migrations.table
-        )
-        const plan = yield* planPostgresPullEffect(loaded.cwd, loaded.config.source, discovered, database)
-        return { loaded, database, discovered, plan }
-      })
-      void database
-      void discovered
+      const loaded = yield* loadConfig(config)
+      const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
+      const discovered = filterDiscoveredSourceSchema(
+        yield* discoverSourceSchemaEffect(loaded.cwd, loaded.config.source),
+        loaded.config.filter
+      )
+      const database = yield* databaseSnapshot(loaded, databaseUrl)
+      const plan = yield* planPostgresPullEffect(
+        loaded.cwd, loaded.config.source, discovered, database, loaded.config.filter
+      )
       if (plan.updates.length === 0) {
         return yield* Effect.logInfo("schema definitions are already up to date")
       }
@@ -177,24 +173,100 @@ export const pull = Command.make(
     })
 )
 
+export const snapshot = Command.make(
+  "snapshot",
+  {
+    config: configOption,
+    url: urlOption,
+    source: Flag.Boolean("source").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Capture local schema declarations instead of connecting to PostgreSQL")
+    ),
+    out: Flag.String("out").pipe(Flag.optional, Flag.withDescription("Write a new file instead of stdout"))
+  },
+  ({ config, url, source, out }) =>
+    Effect.gen(function*() {
+      if (source && Option.isSome(url)) return yield* Effect.fail(new Error("Use --source or --url, not both"))
+      const loaded = yield* loadConfig(config)
+      const model = source
+        ? yield* sourceModel(loaded)
+        : yield* databaseSnapshot(loaded, resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url)))
+      const document = yield* encodeSnapshot(model)
+      if (Option.isNone(out)) return yield* (yield* Terminal.Terminal).display(document)
+      const fs = yield* FileSystem.FileSystem
+      yield* fs.writeFileString(out.value, document, { flag: "wx" })
+      yield* Effect.logInfo(`wrote ${out.value}`)
+    })
+)
+
+export const diff = Command.make(
+  "diff",
+  {
+    from: Argument.String("from"),
+    to: Argument.String("to"),
+    format: formatOption
+  },
+  ({ from, to, format }) =>
+    Effect.gen(function*() {
+      const plan = yield* diffSnapshots(from, to)
+      return format === "json"
+        ? yield* outputJson(reviewPlan(plan, false))
+        : yield* outputLines(summarizeSelectedPostgresPlan("planned changes", plan.changes))
+    })
+)
+
+export const check = Command.make(
+  "check",
+  { config: configOption, url: urlOption, format: formatOption },
+  ({ config, url, format }) =>
+    Effect.gen(function*() {
+      const loaded = yield* loadConfig(config)
+      const { plan, ledger, drift } = yield* checkDatabase(
+        loaded, resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
+      )
+      if (format === "json") {
+        yield* outputJson({ ...reviewPlan(plan, false), ledger, drift })
+      } else {
+        yield* outputLines([
+          ...summarizeSelectedPostgresPlan("schema drift", plan.changes),
+          ...Object.entries(ledger).map(([kind, names]) => `${kind}: ${names.join(", ") || "none"}`)
+        ])
+      }
+      if (drift) return yield* Effect.fail(new DriftDetected("Schema or migration ledger drift detected"))
+    })
+)
+
 export const migrateGenerate = Command.make(
   "generate",
   {
     config: configOption,
     url: urlOption,
     allowDestructive: allowDestructiveOption,
-    name: nameOption
+    name: nameOption,
+    from: Flag.String("from").pipe(Flag.optional, Flag.withDescription("Plan offline from a catalog snapshot")),
+    dryRun: dryRunOption,
+    format: formatOption
   },
-  ({ config, url, allowDestructive, name }) =>
+  ({ config, url, allowDestructive, name, from, dryRun, format }) =>
     Effect.gen(function*() {
-      const { loaded, plan } = yield* Effect.gen(function*() {
-        const loaded = yield* loadConfig(config)
-        const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
-        const { plan } = yield* loadPostgresSchemaPlanEffect(loaded.cwd, loaded.config, databaseUrl)
-        return { loaded, plan }
-      })
+      if (Option.isSome(from) && Option.isSome(url)) return yield* Effect.fail(new Error("Use --from or --url, not both"))
+      const loaded = yield* loadConfig(config)
+      const plan = Option.isSome(from)
+        ? yield* planFromSnapshot(loaded, from.value)
+        : (yield* loadPostgresSchemaPlanEffect(
+            loaded.cwd, loaded.config, resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
+          )).plan
       const selected = selectedPostgresSchemaChanges(plan, allowDestructive)
       const skipped = skippedPostgresSchemaChanges(plan, allowDestructive)
+      if (format === "json") {
+        yield* outputJson({ ...reviewPlan(plan, allowDestructive), dryRun })
+      } else if (dryRun) {
+        yield* outputLines([
+          ...summarizeSelectedPostgresPlan("selected changes", selected),
+          ...summarizeSelectedPostgresPlan("skipped changes", skipped)
+        ])
+      }
+      if (dryRun) return
       if (selected.length === 0) {
         yield* Effect.logInfo("no executable migration changes selected")
       } else {
@@ -240,11 +312,8 @@ const migrateUp = Command.make(
   },
   ({ config, url }) =>
     Effect.gen(function*() {
-      const { loaded, databaseUrl } = yield* Effect.gen(function*() {
-        const loaded = yield* loadConfig(config)
-        const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
-        return { loaded, databaseUrl }
-      })
+      const loaded = yield* loadConfig(config)
+      const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
       const applied = yield* withPostgresMigrationState(
         loaded,
         databaseUrl,
@@ -273,19 +342,9 @@ const migrateStatus = Command.make(
   },
   ({ config, url }) =>
     Effect.gen(function*() {
-      const { loaded, databaseUrl, appliedRows, pending } = yield* Effect.gen(function*() {
-        const loaded = yield* loadConfig(config)
-        const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
-        const state = yield* loadPostgresMigrationStateEffect(loaded, databaseUrl)
-        return {
-          loaded,
-          databaseUrl,
-          appliedRows: state.appliedRows,
-          pending: state.pending
-        }
-      })
-      void loaded
-      void databaseUrl
+      const loaded = yield* loadConfig(config)
+      const databaseUrl = resolveDatabaseUrl(loaded.config, Option.getOrUndefined(url))
+      const { appliedRows, pending } = yield* loadPostgresMigrationStateEffect(loaded, databaseUrl)
       yield* outputLines([
         `applied migrations (${appliedRows.length}):`,
         ...appliedRows.map((row) => `  - ${row.name}`),
@@ -326,7 +385,7 @@ export const migrateDown = Command.make(
             yield* rollbackMigrationFiles(loaded.config.migrations.table, selected)
           }
           return selected
-        })
+        }), { readOnly: dryRun }
       )
       if (selected.length === 0) {
         return yield* Effect.logInfo("no applied migrations")
@@ -360,7 +419,7 @@ export const migrateRepair = Command.make(
             yield* deleteAppliedMigrationNames(loaded.config.migrations.table, orphanNames)
           }
           return orphanNames
-        })
+        }), { readOnly: dryRun }
       )
       if (orphanNames.length === 0) {
         return yield* Effect.logInfo("migration ledger is already aligned")
@@ -375,10 +434,44 @@ export const migrateRepair = Command.make(
     })
 )
 
+export const migrateVerify = Command.make(
+  "verify",
+  {
+    config: configOption,
+    disposableUrl: Flag.Redacted("disposable-url").pipe(
+      Flag.optional,
+      Flag.withDescription("Empty PostgreSQL database for replay. Defaults to EFFECTDB_DISPOSABLE_URL")
+    ),
+    rollback: Flag.Boolean("rollback").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Exercise every down migration after validating the forward schema")
+    ),
+    format: formatOption
+  },
+  ({ config, disposableUrl, rollback, format }) =>
+    Effect.gen(function*() {
+      const target = Option.isSome(disposableUrl)
+        ? Redacted.value(disposableUrl.value)
+        : process.env.EFFECTDB_DISPOSABLE_URL
+      if (!target) return yield* Effect.fail(new Error("Set EFFECTDB_DISPOSABLE_URL or pass --disposable-url for verification"))
+      const loaded = yield* loadConfig(config)
+      const { plan, migrations, drift } = yield* verifyDatabase(loaded, target, rollback)
+      if (format === "json") {
+        yield* outputJson({ ...reviewPlan(plan, false), migrations, rollback, drift })
+      } else {
+        yield* outputLines([
+          `replayed ${migrations.length} migration(s)${rollback ? " and their rollback scripts" : ""}`,
+          ...summarizeSelectedPostgresPlan("schema drift", plan.changes)
+        ])
+      }
+      if (drift) return yield* Effect.fail(new DriftDetected("Replayed migrations differ from the declared schema"))
+    })
+)
+
 const migrate = Command.make("migrate", {}, () => Effect.void).pipe(
-  Command.withSubcommands([migrateGenerate, migrateNew, migrateStatus, migrateUp, migrateDown, migrateRepair])
+  Command.withSubcommands([migrateGenerate, migrateNew, migrateStatus, migrateUp, migrateDown, migrateRepair, migrateVerify])
 )
 
 export const root = Command.make("effectdb", {}, () => Effect.void).pipe(
-  Command.withSubcommands([push, pull, migrate])
+  Command.withSubcommands([push, pull, migrate, snapshot, diff, check])
 )

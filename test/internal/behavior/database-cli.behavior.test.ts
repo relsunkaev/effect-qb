@@ -66,7 +66,7 @@ const scriptedTerminal = (prompts: readonly (readonly string[])[]) => {
 
 const checkWizard = <Name extends string, Input, E, R>(command: Command.Command<Name, Input, {}, E, R>) => {
   test(`${command.name}: wizard preserves optional flag defaults`, async () => {
-    const count = command.name === "pull" ? 3 : 4
+    const count = command.name === "pull" ? 3 : command.name === "push" ? 5 : 7
     const args = await run(Command.wizard(command).pipe(
       Effect.provideService(Terminal.Terminal, scriptedTerminal(Array.from({ length: count }, () => ["return"])))
     ))
@@ -85,7 +85,7 @@ checkWizard(migrateGenerate)
 test("wizard-generated dry-run flags keep destructive changes disabled", async () => {
   const args = await run(Command.wizard(push).pipe(
     Effect.provideService(Terminal.Terminal, scriptedTerminal([
-      ["return"], ["return"], ["y"], ["y"], ["return"]
+      ["return"], ["return"], ["y"], ["y"], ["return"], ["return"]
     ]))
   ))
   expect(args).toEqual(["push", "--dry-run", "true"])
@@ -100,7 +100,7 @@ test("root wizard can be declined or cancelled without running the database hand
   // No config/database services are mocked: running the real handler would fail.
   await run(Command.runWith(root, { version: "test" })(["push", "--wizard"]).pipe(
     Effect.provideService(Terminal.Terminal, scriptedTerminal([
-      ["return"], ["return"], ["return"], ["return"], ["right", "return"]
+      ["return"], ["return"], ["return"], ["return"], ["return"], ["right", "return"]
     ]))
   ))
   await run(Command.runWith(root, { version: "test" })(["pull", "--wizard"]).pipe(
