@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Select fields with Effect’s `Struct` functions and use `Selection.optional` to distinguish a missing joined row from an object containing null values.
+- Match normalized failures across PostgreSQL, MySQL and SQLite with `effect-qb/errors`. Opt into `Executor.withNormalizedTransaction` on each dialect to include transaction setup and cleanup.
+- Inspect the encoded document and its limitations with `effect-qb/postgres/json-schema`. Use `deriveStrict` to require review when the generated constraint may differ from the decoder.
+
 ## 0.27.0 - 2026-12-28
 
 ### Query compilation and execution

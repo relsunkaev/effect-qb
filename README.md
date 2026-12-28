@@ -560,6 +560,7 @@ Core query surfaces include:
 
 Choose the SQL operation you need:
 
+- **Shape a joined row** with [column selection and optional groups](#column-selection-and-optional-groups).
 - **Filter and label:** [predicates](#predicate-combinators), [CASE/MATCH](#conditional-expressions).
 - **Summarize and rank:** [aggregates](#functions-and-aggregates), [windows](#window-functions).
 - **Compose sources:** [CTEs](#common-table-expressions), [correlated subqueries](#correlated-subqueries), [set operators](#set-operators).
@@ -570,6 +571,62 @@ The examples below build plans; they do not run SQL unless they explicitly call
 an executor. Use the client setup in [Quick Start](#quick-start) to execute them.
 Repeated `where` calls add conditions with AND. An UPDATE or DELETE without a
 `where` affects every row; add the predicate before executing a mutation.
+
+#### Column Selection and Optional Groups
+
+Use Effect’s `Struct` directly on `table.columns` or an alias’s `.columns`.
+Pick, omit and rename fields before building the query. For a left join,
+`Selection.optional` lets the entire nested object become `null` when the
+joined row is missing.
+
+```ts
+import { pipe } from "effect/Function"
+import * as Struct from "effect/Struct"
+import { Column, Query, Selection, Table } from "effect-qb"
+
+const authors = Table.make("authors", {
+  id: Column.int(), username: Column.text(), email: Column.text()
+})
+const profiles = Table.make("profiles", {
+  authorId: Column.int(), bio: Column.text().pipe(Column.nullable)
+})
+
+const author = pipe(
+  authors.columns,
+  Struct.pick(["id", "username"]),
+  Struct.renameKeys({ username: "handle" })
+)
+const profile = pipe(
+  profiles.columns,
+  Struct.omit(["authorId"]),
+  Selection.optional(profiles.authorId)
+)
+const read = Query.select({ author, profile }).pipe(
+  Query.from(authors),
+  Query.leftJoin(profiles, Query.eq(profiles.authorId, authors.id))
+)
+
+type Profile = Query.ResultRow<typeof read>["profile"]
+// { readonly bio: string | null } | null
+```
+
+A real profile with an empty biography returns `{ bio: null }`. A missing
+profile returns `null`. An ordinary nested selection returns `{ bio: null }`
+in both cases. You can also write `Selection.optional(profiles.authorId, { bio: profiles.bio })`.
+
+Choose a non-nullable column from the joined source as the witness. It can be
+omitted from the selected fields. The query adds one `IS NOT NULL` expression
+per group and reserves `$present` inside it. This Boolean participates in
+`DISTINCT` and grouping. It stays out of the decoded row. A `WHERE` clause
+proving the source is present also removes `null` from the group type.
+
+To conditionally select a group, spread `...Query.includeIf(showProfile, { profile })`
+into the selection. Keep the whole group under its key so the other selected
+fields stay available when the profile is absent.
+
+The grouping applies when decoding results, including prepared statements.
+Derived tables, views and CTEs expose individual columns with their SQL nullability.
+Apply the group in the outermost selection where you want it decoded.
 
 #### Predicate Combinators
 
@@ -1006,7 +1063,14 @@ Prefer `Executor.withTransaction` for scoped transaction composition. A nested
 `withTransaction` call uses the underlying transaction implementation's
 savepoint behavior.
 
-Concurrency failures use the dialect's error names.
+Use `Pg.Executor.withNormalizedTransaction`, `Mysql.Executor.withNormalizedTransaction`
+or `Sqlite.Executor.withNormalizedTransaction` to get dialect errors from
+transaction setup, savepoints, commit and rollback as well as statements.
+The [database error predicates](docs/database-errors.md) distinguish unique
+and foreign key violations, serialization failures, deadlocks, lock contention
+and connection failures across engines. They preserve dialect details.
+
+The default `withTransaction` behavior depends on the dialect.
 
 | Dialect | Typed errors from executor queries | Transaction setup and commit |
 | --- | --- | --- |
@@ -1015,6 +1079,8 @@ Concurrency failures use the dialect's error names.
 | SQLite | `@sqlite/sqlite_busy` for lock contention or `@sqlite/sqlite_busy_snapshot` for a stale WAL snapshot, when the driver reports the result code | The Effect SQL client owns errors from `BEGIN` and `COMMIT`. |
 
 Apply retries outside the transaction so each attempt starts a new one.
+Only retry a unit of work that is safe to repeat. A lost connection during
+commit can leave the outcome unknown.
 
 See [Rollback After a Failed Write](#rollback-after-a-failed-write) for a runnable
 example that checks the database after a rejected transaction.
@@ -1025,6 +1091,7 @@ example that checks the database after a rejected transaction.
 ```ts
 import { Effect } from "effect"
 import { Column, Query, Table } from "effect-qb"
+import * as Errors from "effect-qb/errors"
 import * as Pg from "effect-qb/postgres"
 
 const memberships = Table.make("memberships", {
@@ -1065,10 +1132,10 @@ const writeMembership = Effect.gen(function* () {
   yield* writeAuditLog // nested transaction uses a savepoint
   return yield* executor.execute(readMembership)
 }).pipe(
-  Pg.Executor.withTransaction({ isolationLevel: "serializable" }),
+  Pg.Executor.withNormalizedTransaction({ isolationLevel: "serializable" }),
   Effect.retry({
     times: 3,
-    while: (error) => error instanceof Pg.Errors.SerializationFailureError
+    while: Errors.isSerializationFailure
   })
 )
 ```
@@ -2161,8 +2228,12 @@ const quantity = Pg.Column.jsonb(payloadCodec).pipe(
 )
 ```
 
-An explicit document replaces the generated one. Some Effect filters and
-transforms still require application validation.
+An explicit document replaces the generated one. To review generated checks,
+import `effect-qb/postgres/json-schema`. Its `derive` function returns the
+document and diagnostics with stored field paths. `deriveStrict` fails in
+Effect’s error channel when the conversion needs review. The default column
+modifier skips this inspection. See [Inspect PostgreSQL JSON Schema checks](docs/postgres-json-schema.md)
+for strict derivation and explicit overrides.
 
 The default constraint name is `<column>_json_schema_check`. Pass `{ name }`
 to set it explicitly. Use `Column.nullable` to allow SQL `NULL`. A JSON `null`
@@ -2806,6 +2877,7 @@ Root modules:
 | `Query` | query construction, required SQL features and inferred results |
 | `Analysis` | dependencies, reads, writes and bind occurrences |
 | `Statement` | named parameters for reusable SQL |
+| `Selection` | optional nested groups for joined rows |
 | `Projection` | result schemas, column metadata and driver row decoders |
 | `Type` | portable database-type witnesses for casts and typed references |
 | `Cast` | checked explicit database-type conversion |
@@ -2824,6 +2896,9 @@ Concrete modules:
 | Module | Purpose |
 | --- | --- |
 | `effect-qb/query` | direct imports of query builders |
+| `effect-qb/selection` | group joined fields behind a presence check |
+| `effect-qb/errors` | typed predicates for normalized database errors |
+| `effect-qb/postgres/json-schema` | inspect generated JSON Schema checks and require review |
 | `effect-qb/statement` | direct imports of statement builders |
 | `effect-qb/inspection` | server version, extension and feature checks |
 | `effect-qb/postgres/trigram` | operators and functions for pg_trgm |
