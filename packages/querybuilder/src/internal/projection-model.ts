@@ -4,6 +4,7 @@ import * as Expression from "./scalar.js"
 import * as ExpressionAst from "./expression-ast.js"
 import { resolveImplicationScope, type ImplicationScope } from "./implication-runtime.js"
 import { jsonMergeOperandNullability } from "./json/merge.js"
+import type { PredicateFormula } from "./predicate/formula.js"
 import { analyzeFormula, caseResults, predicateKeyOfExpression, type RuntimeContext } from "./predicate/runtime.js"
 import { columnResultSchema } from "./result-schema.js"
 import { flattenSelection, validateProjections, type FlattenedProjection, type Projection } from "./projections.js"
@@ -33,14 +34,50 @@ export interface ProjectionColumn extends Projection {
 const astOf = (expression: Expression.Any): ExpressionAst.Any =>
   (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
 
+export interface ProjectionScope extends ImplicationScope {
+  readonly nullabilityOf: (value: Expression.Any) => Expression.Nullability
+  readonly branches: (ast: ExpressionAst.CaseNode) => readonly CaseResult[]
+  readonly scalar: (plan: Query.Plan.Any) => ProjectionColumn
+}
+interface CaseResult {
+  readonly expression: Expression.Any
+  readonly context: ProjectionScope
+}
+
+// A CASE branch has its own join and predicate facts. Use the same reachable
+// branches for the driver codec, effective nullability and decoded row schema.
+const projectionScope = (
+  available: Readonly<Record<string, RowSet.Source>>,
+  assumptions: PredicateFormula
+): ProjectionScope => {
+  let cases: Map<ExpressionAst.CaseNode, readonly CaseResult[]> | undefined
+  const scope: ProjectionScope = {
+    ...resolveImplicationScope(available, assumptions),
+    nullabilityOf: (value) => effectiveNullability(value, scope),
+    scalar: (plan) => projectionColumns(plan)[0]!,
+    branches: (ast) => {
+      const cached = cases?.get(ast)
+      if (cached) return cached
+      const results = caseResults(ast, scope.assumptions, scope.nullabilityOf).map((branch) => ({
+        expression: branch.expression,
+        context: projectionScope(available, branch.assumptions)
+      }))
+      cases ??= new Map()
+      cases.set(ast, results)
+      return results
+    }
+  }
+  return scope
+}
+
 /** Mirrors expression nullability after the join and predicate facts of this scope. */
 const effectiveNullability = (
   expression: Expression.Any,
-  scope: ImplicationScope
+  scope: ProjectionScope
 ): Expression.Nullability => {
   const { nullability, dialect, dependencies } = expression[Expression.TypeId]
   const ast = astOf(expression)
-  const resolve = (value: Expression.Any) => effectiveNullability(value, scope)
+  const resolve = scope.nullabilityOf
   if (ast.kind === "customSql" && "resultNullability" in ast && "arguments" in ast && Array.isArray(ast.arguments)) {
     return ast.resultNullability === "propagate"
       ? ast.arguments.reduce((n: Expression.Nullability, arg: Expression.Any) =>
@@ -91,10 +128,14 @@ const effectiveNullability = (
     case "max":
     case "sum":
     case "avg":
+    case "scalarSubquery":
+      // An inner query can return a value even for a missing outer join
+      // (for example, a correlated count), or NULL when it has no row.
       return nullability
-    case "case":
-      // A branch can return a non-null fallback even if its predicate names an absent source.
-      return nullability
+    case "case": {
+      const modes = scope.branches(ast).map(({ expression, context }) => context.nullabilityOf(expression))
+      return modes.every(mode => mode === modes[0]) ? modes[0]! : "maybe"
+    }
   }
   if (nullability === "always") return "always"
   const key = predicateKeyOfExpression(expression)
@@ -168,11 +209,11 @@ export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColu
   }
   const projections = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
   validateProjections(projections)
-  const scope = resolveImplicationScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions)
+  const scope = projectionScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions)
   let facts: RuntimeContext | undefined
   const describe = (
     { path, alias, expression }: FlattenedProjection,
-    current: ImplicationScope
+    current: ProjectionScope
   ): ProjectionColumn => {
     const state = expression[Expression.TypeId]
     const ast = astOf(expression)
@@ -180,24 +221,18 @@ export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColu
     const column: ProjectionColumn = {
       alias,
       path: Object.freeze(path),
-      codec: expressionRuntimeSchema(expression, {
-        assumptions: current.assumptions,
-        nullabilityOf: (input) => effectiveNullability(input, current)
-      }) ?? Schema.Unknown,
+      codec: expressionRuntimeSchema(expression, current) ?? Schema.Unknown,
       get resultSchema() {
         if (ast.kind === "case") {
-          return schema ??= unionSchema(caseResults(ast, current.assumptions).map((branch) =>
-            describe(
-              { path, alias, expression: branch.expression },
-              resolveImplicationScope(plan[RowSet.TypeId].available, branch.assumptions)
-            ).resultSchema
+          return schema ??= unionSchema(current.branches(ast).map((branch) =>
+            describe({ path, alias, expression: branch.expression }, branch.context).resultSchema
           ))
         }
         return schema ??= columnResultSchema(
           column,
           predicateKeyOfExpression(expression),
           current === scope ? facts ??= analyzeFormula(scope.assumptions) : analyzeFormula(current.assumptions),
-          inherited.get(state)?.resultSchema
+          ast.kind === "scalarSubquery" ? current.scalar(ast.plan).resultSchema : inherited.get(state)?.resultSchema
         )
       },
       dbType: state.dbType,

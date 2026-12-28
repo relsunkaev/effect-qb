@@ -1,8 +1,7 @@
-import * as Effect from "effect/Effect"
-import * as SqlClient from "effect/sql/SqlClient"
-import type * as SqlError from "effect/sql/SqlError"
-import * as Stream from "effect/Stream"
+import type * as Effect from "effect/Effect"
+import type * as SqlClient from "effect/sql/SqlClient"
 
+import { sqlClientDriver } from "../internal/execution/sql-client.js"
 import * as CoreExecutor from "../internal/executor.js"
 import type { ErrorFor } from "../internal/execution/contract.js"
 import { driverExecutor, driverFor, type DialectDriver } from "../internal/execution/driver.js"
@@ -85,7 +84,7 @@ export function make<Error = never, Context = never>(
     (plan) => renderSqlitePlan(plan, { valueMappings: options.valueMappings })
   )
   if (options.driver) return fromDriver(renderer, options.driver, options)
-  return fromDriver(renderer, sqlClientDriver(), options)
+  return fromDriver(renderer, sqlClientDriver("sqlite"), options)
 }
 
 /** Creates a SQLite-specialized executor from a typed implementation callback. */
@@ -107,21 +106,10 @@ const fromDriver = <Error, Context>(
   driver: Driver<Error, Context>,
   decode: RowDecoder.DecodeOptions
 ): QueryExecutor<Context> => driverExecutor(renderer, driver, {
+  dialect: "sqlite",
   decode,
   normalize(error, rendered, write) {
     const normalized = normalizeSqliteDriverError(error, rendered)
     return write ? normalized : narrowSqliteDriverErrorForReadQuery(normalized)
   }
 })
-
-const executeSql = (query: CoreRenderer.RenderedQuery<unknown, "sqlite">) =>
-  SqlClient.SqlClient.pipe(
-    Effect.flatMap((sql) => sql.unsafe<FlatRow>(query.sql, [...query.params]))
-  )
-
-const sqlClientDriver = (): Driver<SqlError.SqlError, SqlClient.SqlClient> =>
-  driver({
-    execute: executeSql,
-    // SQLite reads are buffered; this does not acquire a streaming cursor.
-    stream: (query) => executeSql(query).pipe(Stream.fromIterableEffect)
-  })

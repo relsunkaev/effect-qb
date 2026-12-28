@@ -6,8 +6,7 @@ import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
 import * as Query from "../query/plan.js"
 import * as JsonPath from "../json/path.js"
-import type { PredicateFormula } from "../predicate/formula.js"
-import { caseResults } from "../predicate/runtime.js"
+import type { ProjectionScope } from "../projection-model.js"
 import { flattenSelection } from "../projections.js"
 import { isJsonDbType } from "./driver-value-mapping.js"
 import {
@@ -24,11 +23,6 @@ import {
 import type { RuntimeTag } from "../datatypes/shape.js"
 
 export type RuntimeSchema = Schema.Top
-
-type SchemaContext = {
-  readonly assumptions: PredicateFormula
-  readonly nullabilityOf?: (expression: Expression.Any) => Expression.Nullability
-}
 
 const schemaCache = new WeakMap<Expression.Any, RuntimeSchema | undefined>()
 
@@ -328,14 +322,14 @@ const jsonCompatibleSchema = (schema: RuntimeSchema | undefined): RuntimeSchema 
 
 const jsonInputRuntimeSchema = (
   expression: Expression.Any,
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema | undefined => {
   const schema = expressionRuntimeSchema(expression, context)
   const { dbType, runtimeSchema } = expression[Expression.TypeId]
   const stored = schema !== undefined && (isJsonDbType(dbType) || runtimeSchema !== undefined)
     ? Schema.toEncoded(schema)
     : schema
-  const mode = context?.nullabilityOf?.(expression) ?? expression[Expression.TypeId].nullability
+  const mode = context?.nullabilityOf(expression) ?? expression[Expression.TypeId].nullability
   if (mode === "always") return Schema.Null
   return stored !== undefined && mode === "maybe"
     ? Schema.NullOr(stored)
@@ -344,7 +338,7 @@ const jsonInputRuntimeSchema = (
 
 const buildStructSchema = (
   entries: readonly { readonly key: string; readonly value: Expression.Any }[],
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema => {
   const fields = Object.fromEntries(
     entries.map((entry) => [entry.key, jsonInputRuntimeSchema(entry.value, context) ?? JsonValueSchema])
@@ -352,12 +346,12 @@ const buildStructSchema = (
   return Schema.Struct(fields as Record<string, RuntimeSchema>)
 }
 
-const buildTupleSchema = (values: readonly Expression.Any[], context?: SchemaContext): RuntimeSchema =>
+const buildTupleSchema = (values: readonly Expression.Any[], context?: ProjectionScope): RuntimeSchema =>
   Schema.Tuple(values.map((value) => jsonInputRuntimeSchema(value, context) ?? JsonValueSchema))
 
 const deriveCaseSchema = (
   ast: ExpressionAst.CaseNode,
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema | undefined => {
   if (context === undefined) {
     return unionSchemas([
@@ -366,22 +360,21 @@ const deriveCaseSchema = (
     ])
   }
 
-  return unionSchemas(caseResults(ast, context.assumptions).map(({ expression, assumptions }) =>
-    expressionRuntimeSchema(expression, { ...context, assumptions })
+  return unionSchemas(context.branches(ast).map(({ expression, context }) =>
+    expressionRuntimeSchema(expression, context)
   ))
 }
 
 const deriveRuntimeSchema = (
   expression: Expression.Any,
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema | undefined => {
   const state = expression[Expression.TypeId]
-  if (state.runtimeSchema !== undefined) {
-    return state.runtimeSchema
-  }
   const ast = (expression as Expression.Any & {
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
   })[ExpressionAst.TypeId]
+  if (context && ast.kind === "scalarSubquery") return context.scalar(ast.plan).codec
+  if (state.runtimeSchema !== undefined) return state.runtimeSchema
   switch (ast.kind) {
     case "column":
     case "excluded":
@@ -451,7 +444,7 @@ const deriveRuntimeSchema = (
     case "scalarSubquery":
       {
         const selection = firstSelectedExpression(ast.plan)
-        return selection === undefined ? undefined : expressionRuntimeSchema(selection, context)
+        return selection === undefined ? undefined : expressionRuntimeSchema(selection)
       }
     case "window":
       return ast.function === "over" && ast.value !== undefined
@@ -503,7 +496,7 @@ const deriveRuntimeSchema = (
 
 export const expressionRuntimeSchema = (
   expression: Expression.Any,
-  context?: SchemaContext
+  context?: ProjectionScope
 ): RuntimeSchema | undefined => {
   if (context !== undefined) {
     return deriveRuntimeSchema(expression, context) ?? runtimeSchemaForDbType(expression[Expression.TypeId].dbType)

@@ -6,13 +6,15 @@ import * as Stream from "effect/Stream"
 
 import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
-import type { FlatRow } from "./row-decoder.js"
-import type { CompileError } from "./compiler.js"
+import type { FlatRow, RowDecodeError } from "./row-decoder.js"
+import { QueryRenderError, type CompileError } from "./compiler.js"
 import type { Executor } from "./execution/contract.js"
 import { driver, driverExecutor } from "./execution/driver.js"
 import { makeExecutor } from "./execution/runtime.js"
+import { sqlClientDriver } from "./execution/sql-client.js"
 
 export { driver }
+export { streamFromSqlClient } from "./execution/sql-client.js"
 export { hasWriteCapability } from "./query/analysis.js"
 export { explainQuery } from "./execution/explain.js"
 export type { Executor, PreparedStatement, Guarded } from "./execution/contract.js"
@@ -144,16 +146,20 @@ export const withResultContracts = <
 >(
   base: ExecutorBase<Dialect, Error, Context>
 ): Executor<Dialect, Error, Context> => {
+  // Plan callbacks have no way to receive bound SQL or a statement's input.
+  const unsupported = () => new QueryRenderError(new TypeError("Custom executors accept query plans only"))
   return makeExecutor({
     dialect: base.dialect,
     explain: base.explain !== undefined,
-    execute({ plan, operation, options, notify }) {
+    execute({ request, plan, operation, options, notify }) {
+      if (request !== plan) return Effect.fail(unsupported())
       notify({ stage: "executing" })
       if (operation === "executeResult" && base.executeResult) return base.executeResult(plan as never)
       const result = operation === "explain" && base.explain ? base.explain(plan, options) : base.execute(plan as never)
       return Effect.map(result, (rows) => ({ rows }))
     },
-    stream({ plan, notify }) {
+    stream({ request, plan, notify }) {
+      if (request !== plan) return Stream.fail(unsupported())
       notify({ stage: "executing" })
       return base.stream(plan as never)
     }
@@ -183,10 +189,10 @@ export const make = <
 /**
  * Creates an executor by composing a renderer with a rendered-query driver.
  *
- * This is the concrete render -> run -> remap pipeline:
+ * This is the concrete render -> run -> decode pipeline:
  * 1. render a complete query plan into SQL + params
  * 2. execute that rendered query through the driver
- * 3. remap flat alias-keyed rows back into nested objects
+ * 3. normalize and decode flat alias-keyed rows into nested objects
  */
 export const fromDriver = <
   Dialect extends string,
@@ -195,36 +201,13 @@ export const fromDriver = <
 >(
   renderer: Renderer.Renderer<Dialect>,
   sqlDriver: Driver<NoInfer<Dialect>, Error, Context>
-): Executor<Dialect, Error | CompileError, Context, Error | CompileError, undefined> =>
+): Executor<Dialect, Error | CompileError | RowDecodeError, Context, Error | CompileError | RowDecodeError, undefined> =>
   driverExecutor(renderer, sqlDriver)
-
-export const streamFromSqlClient = <Dialect extends string>(
-  query: Renderer.RenderedQuery<unknown, Dialect>
-): Stream.Stream<FlatRow, SqlError.SqlError, SqlClient.SqlClient> =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    const connection = yield* connectionForStream(sql)
-    return connection.executeStream(query.sql, [...query.params], undefined)
-  }).pipe(Stream.unwrap)
-
-const connectionForStream = (sql: SqlClient.SqlClient) =>
-  Effect.serviceOption(sql.transactionService).pipe(
-    Effect.flatMap(Option.match({
-      onNone: () => sql.reserve,
-      onSome: ([connection]) => Effect.succeed(connection)
-    }))
-  )
 
 export const fromSqlClient = <Dialect extends string>(
   renderer: Renderer.Renderer<Dialect>
-): Executor<Dialect, SqlError.SqlError | CompileError, SqlClient.SqlClient, SqlError.SqlError | CompileError, undefined> =>
-  fromDriver(renderer, driver(renderer.dialect, {
-    execute: (query) =>
-      SqlClient.SqlClient.pipe(
-        Effect.flatMap((sql) => sql.unsafe<FlatRow>(query.sql, [...query.params]))
-      ),
-    stream: (query) => streamFromSqlClient(query)
-  }))
+): Executor<Dialect, SqlError.SqlError | CompileError | RowDecodeError, SqlClient.SqlClient, SqlError.SqlError | CompileError | RowDecodeError, undefined> =>
+  fromDriver(renderer, sqlClientDriver(renderer.dialect))
 
 /**
  * Runs an effect within the ambient `effect/sql` transaction service.

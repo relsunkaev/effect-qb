@@ -98,3 +98,21 @@ void customResult
 declare const mysqlDriver: My.Executor.Driver
 // @ts-expect-error A driver cannot consume SQL from a different dialect.
 Executor.fromDriver(Pg.Renderer.make(), mysqlDriver)
+// @ts-expect-error A factory cannot relabel a different dialect's existing driver.
+Pg.Executor.driver(mysqlDriver)
+// @ts-expect-error The supplied dialect is authoritative even for the generic factory.
+Executor.driver("postgres", mysqlDriver)
+
+declare const pgDriver: Pg.Executor.Driver
+const genericRead = Executor.fromDriver(Pg.Renderer.make(), pgDriver).execute(read)
+const genericClient = Executor.fromSqlClient(Pg.Renderer.make()).prepare(statement).execute({ id: 1 })
+declare const decodeFailure: Executor.RowDecodeError
+const driverFailure: Effect.Error<typeof genericRead> = decodeFailure
+const clientFailure: Effect.Error<typeof genericClient> = decodeFailure
+void [driverFailure, clientFailure]
+
+declare const custom: Pg.Executor.Executor
+// @ts-expect-error A plan callback has no parameter binding channel.
+custom.execute(bound)
+// @ts-expect-error Only rendered driver executors can prepare named statements.
+custom.prepare(statement)

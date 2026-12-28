@@ -1,7 +1,7 @@
-import * as Effect from "effect/Effect"
-import * as SqlClient from "effect/sql/SqlClient"
-import type * as SqlError from "effect/sql/SqlError"
+import type * as Effect from "effect/Effect"
+import type * as SqlClient from "effect/sql/SqlClient"
 
+import { sqlClientDriver } from "../internal/execution/sql-client.js"
 import * as CoreExecutor from "../internal/executor.js"
 import type { ErrorFor } from "../internal/execution/contract.js"
 import { driverExecutor, driverFor, type DialectDriver } from "../internal/execution/driver.js"
@@ -78,6 +78,7 @@ const fromDriver = <Error, Context>(
   driver: Driver<Error, Context>,
   decode: RowDecoder.DecodeOptions
 ): QueryExecutor<Context> => driverExecutor(renderer, driver, {
+  dialect: "postgres",
   decode,
   normalize(error, rendered, write) {
     const normalized = normalizePostgresDriverError(error, rendered)
@@ -85,26 +86,16 @@ const fromDriver = <Error, Context>(
   }
 })
 
-const sqlClientDriver = (): Driver<SqlError.SqlError, SqlClient.SqlClient> =>
-  driver({
-    execute: (query) =>
-      Effect.flatMap(SqlClient.SqlClient, (sql) =>
-        sql.unsafe<FlatRow>(query.sql, [...query.params])),
-    executeResult: (query) =>
-      Effect.flatMap(SqlClient.SqlClient, (sql) =>
-        Effect.map(sql.unsafe<FlatRow>(query.sql, [...query.params]).raw, (raw) => {
-          const result = raw as {
-            readonly rows?: ReadonlyArray<FlatRow>
-            readonly rowCount?: number | null
-          }
-          return {
-            rows: result.rows ?? [],
-            ...(typeof result.rowCount === "number" ? { affectedRows: result.rowCount } : {})
-          }
-        })),
-    stream: (query) =>
-      CoreExecutor.streamFromSqlClient(query)
-  })
+const toResult = (raw: unknown): CoreExecutor.DriverResult => {
+  const result = raw as {
+    readonly rows?: ReadonlyArray<FlatRow>
+    readonly rowCount?: number | null
+  }
+  return {
+    rows: result.rows ?? [],
+    ...(typeof result.rowCount === "number" ? { affectedRows: result.rowCount } : {})
+  }
+}
 
 /**
  * Creates the standard Postgres executor pipeline.
@@ -127,7 +118,7 @@ export function make<Error = never, Context = never>(
     (plan) => renderPostgresPlan(plan, { valueMappings: options.valueMappings })
   )
   if (options.driver) return fromDriver(renderer, options.driver, options)
-  return fromDriver(renderer, sqlClientDriver(), options)
+  return fromDriver(renderer, sqlClientDriver("postgres", toResult), options)
 }
 
 /** Creates a Postgres-specialized executor from a typed implementation callback. */

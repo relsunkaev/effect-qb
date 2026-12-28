@@ -10,6 +10,8 @@ export type DriverValueMappings = Expression.DriverValueMappings
 export interface DriverValueContext {
   readonly dialect?: string
   readonly dbType?: Expression.DbType.Any
+  /** A non-nullable JSON target can represent null as a JSON value only. */
+  readonly nullable?: boolean | undefined
   readonly runtimeSchema?: Schema.Top
   readonly driverValueMapping?: DriverValueMapping
   readonly valueMappings?: DriverValueMappings
@@ -85,6 +87,9 @@ const findMapping = <Key extends MappingKey>(
   return undefined
 }
 
+export const hasDriverDecoder = (context: DriverValueContext): boolean =>
+  findMapping(context, "fromDriver") !== undefined
+
 export const isJsonDbType = (dbType: Expression.DbType.Any | undefined): boolean => {
   if (dbType === undefined) {
     return false
@@ -150,7 +155,7 @@ export const toDriverValue = (
   value: unknown,
   context: DriverValueContext
 ): unknown => {
-  if (value === null) return null
+  if (value === null && (context.nullable !== false || !isJsonDbType(context.dbType))) return null
   validateDate(value)
   const encoded = encodeWithSchema(context.runtimeSchema, value)
   return transport(encoded.value, context, findMapping(context, "toDriver"), encoded.encoded)

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
+import { SqliteClient } from "@effect/sql-sqlite-bun"
 import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import { Column, Executor, Query as Q, Statement, Table } from "#standard"
 import * as Pg from "#postgres"
@@ -163,6 +165,28 @@ test("interrupted Effects and stream subscriptions finish observation exactly on
   expect(events.some((event) => event.stage === "failure" || event.stage === "success")).toBe(false)
 })
 
+test("rejected asynchronous observations cannot surface as unhandled rejections after success", async () => {
+  const observed: string[] = []
+  const executor = Pg.Executor.make({ driver: Pg.Executor.driver(() => Effect.succeed([])) }).pipe(
+    Executor.withObserver(async ({ stage, operation }) => {
+      if (stage === "success") {
+        await Promise.resolve()
+        observed.push(operation)
+        throw new Error("diagnostic sink failed")
+      }
+    })
+  )
+  expect(await Effect.runPromise(executor.execute(write))).toEqual([])
+  expect(await Effect.runPromise(Stream.runCollect(executor.stream(read)))).toEqual([])
+  const invalid = executor.pipe(Executor.withPolicy((async () => {
+    throw new Error("expected a synchronous policy")
+  }) as never))
+  expect(fail(invalid.execute(read))).toMatchObject({ _tag: "QueryPolicyError" })
+  // Give Bun's unhandled rejection hook a turn to fail the test.
+  await Bun.sleep(0)
+  expect(observed).toEqual(["execute", "stream"])
+})
+
 test("policies apply to custom executors and a throwing policy fails closed", () => {
   const cause = new Error("policy is unavailable")
   let calls = 0
@@ -201,6 +225,67 @@ test("the generic driver path supports statements and EXPLAIN with bound paramet
   const bound = Pg.Compiler.compile(byId).bind({ id: 41 })
   expect(Effect.runSync(executor.explain(bound))).toEqual([{ id: 41 }])
   expect(sql[1]).toStartWith("explain ")
+})
+
+test("generic executors decode driver rows and reject absent columns in every result path", () => {
+  const orders = Table.make("orders", {
+    data: Column.json(Schema.Struct({ amount: Schema.NumberFromString }))
+  })
+  const plan = Q.select({ data: orders.data }).pipe(Q.from(orders))
+  const raw = { data: { amount: "42" } }
+  const decoded = { data: { amount: 42 } }
+  const make = (row: Pg.Executor.FlatRow) => Executor.fromDriver(
+    Pg.Renderer.make(), Pg.Executor.driver(() => Effect.succeed([row]))
+  ).prepare(plan)
+  const valid = make(raw)
+  expect(Effect.runSync(valid.execute)).toEqual([decoded])
+  expect(Effect.runSync(valid.executeResult)).toEqual({ rows: [decoded] })
+  expect(Effect.runSync(Stream.runCollect(valid.stream))).toEqual([decoded])
+  const invalid = make({})
+  for (const op of [invalid.execute, invalid.executeResult, Stream.runCollect(invalid.stream)]) {
+    expect(fail(op)).toMatchObject({ _tag: "RowDecodeError", projection: { alias: "data" } })
+  }
+})
+
+test("generic and dialect SQLite streams both use the client's buffered result", async () => {
+  const lookup = Statement.make({ id: Column.int() }, ({ id }) => Q.select({ id }))
+  const generic = Executor.fromSqlClient(Lite.Renderer.make()).prepare(lookup)
+  const dialect = Lite.Executor.make().prepare(lookup)
+  const rows = await Effect.runPromise(Effect.all([
+    Stream.runCollect(generic.stream({ id: 11 })),
+    Stream.runCollect(dialect.stream({ id: 22 }))
+  ]).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))))
+  expect(rows).toEqual([[{ id: 11 }], [{ id: 22 }]])
+})
+
+test("plan-only callbacks cannot silently discard statement bindings", () => {
+  let calls = 0
+  const executor = Pg.Executor.custom(() => {
+    calls++
+    return Effect.succeed([])
+  })
+  const statement = Pg.Compiler.compile(byId)
+  const bound = statement.bind({ id: 10 })
+  expect(fail(executor.execute(bound as never))).toMatchObject({ _tag: "QueryRenderError" })
+  expect(fail(Stream.runCollect(executor.stream(bound as never)))).toMatchObject({ _tag: "QueryRenderError" })
+  expect(calls).toBe(0)
+})
+
+test("dialect drivers normalize synchronous operation failures without catching Effect defects", () => {
+  const raise = (): never => { throw { code: "42601", message: "invalid SQL" } }
+  const driver = Pg.Executor.driver({ execute: raise, executeResult: raise, stream: raise })
+  const executor = Pg.Executor.make({ driver })
+  const prepared = executor.prepare(byId)
+  const input = { id: 25 }
+  for (const op of [
+    prepared.execute(input), prepared.executeResult(input), Stream.runCollect(prepared.stream(input)),
+    executor.explain(Pg.Compiler.compile(byId).bind(input))
+  ]) {
+    expect(fail(op)).toMatchObject({ condition: "syntax_error", query: { params: [25] } })
+  }
+  const defect = Pg.Executor.make({ driver: Pg.Executor.driver(() => Effect.die("driver defect")) })
+  // Effect.result captures typed failures only.
+  expect(Effect.runSyncExit(Effect.result(defect.execute(read)))._tag).toBe("Failure")
 })
 
 test("driver methods retain their receiver and report affected rows", () => {
@@ -255,6 +340,23 @@ test("the generic driver path rejects a mismatched dialect before sending SQL", 
     return Effect.succeed([])
   })
   const executor = Executor.fromDriver(Pg.Renderer.make(), mysql as unknown as Pg.Executor.Driver)
+  expect(fail(executor.execute(read))).toMatchObject({ _tag: "QueryRenderError" })
+  expect(calls).toBe(0)
+})
+
+test("a dialect executor rejects a relabeled driver or a mismatched pair of overrides", () => {
+  let calls = 0
+  const mysql = My.Executor.driver(() => {
+    calls++
+    return Effect.succeed([])
+  })
+  expect(() => Pg.Executor.driver(mysql as never)).toThrow(TypeError)
+  expect(() => Pg.Executor.driver("mysql" as never, () => Effect.succeed([]))).toThrow(TypeError)
+  const executor = Pg.Executor.make({
+    renderer: My.Renderer.make() as unknown as Pg.Executor.Renderer,
+    driver: mysql as unknown as Pg.Executor.Driver
+  })
+  expect(executor.dialect).toBe("postgres")
   expect(fail(executor.execute(read))).toMatchObject({ _tag: "QueryRenderError" })
   expect(calls).toBe(0)
 })

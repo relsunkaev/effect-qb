@@ -33,7 +33,7 @@ export interface Settings {
   readonly spanName?: string
 }
 
-/** Observe every execution synchronously. Observer exceptions do not change query outcomes. */
+/** Observers run on each event. Returned promises are not awaited. Failures leave query outcomes unchanged. */
 export const withObserver = (observer: ExecutionObserver) =>
   <E extends Configurable>(executor: E): E =>
     executor[Config].configure((settings) => ({

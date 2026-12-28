@@ -2,6 +2,7 @@ import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Pipeable from "effect/Pipeable"
+import { isPromise } from "effect/Predicate"
 import * as Stream from "effect/Stream"
 import { isStatement, type Statement } from "../../statement.js"
 import {
@@ -33,6 +34,12 @@ interface Backend {
   readonly stream: (call: Invocation) => Stream.Stream<unknown, unknown, unknown>
 }
 
+// Observers run independently of the query. Policies must return a synchronous
+// boolean, even when an untyped caller supplies an async function.
+const ignoreRejection = (result: unknown) => {
+  if (isPromise(result)) void result.catch(() => undefined)
+}
+
 const start = (
   settings: Settings,
   dialect: string,
@@ -46,7 +53,7 @@ const start = (
   const notify: Invocation["notify"] = (event) => {
     for (const observer of settings.observers) {
       try {
-        observer({ dialect, operation, statement, ...event })
+        ignoreRejection(observer({ dialect, operation, statement, ...event }))
       } catch {
         // Diagnostic callbacks cannot change an already committed write's outcome.
       }
@@ -60,7 +67,9 @@ const start = (
       const disallowedWrite = requiresRead && hasWriteCapability(analysis)
       for (const { name, allow } of settings.policies) {
         try {
-          if (allow(analysis) === true) continue
+          const allowed = allow(analysis)
+          if (allowed === true) continue
+          ignoreRejection(allowed)
           return { _tag: "QueryPolicyError", policy: name, statement } satisfies QueryPolicyError
         } catch (cause) {
           return { _tag: "QueryPolicyError", policy: name, statement, cause } satisfies QueryPolicyError

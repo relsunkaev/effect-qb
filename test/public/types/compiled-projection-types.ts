@@ -54,6 +54,15 @@ const absent = read.pipe(Query.where(Query.isNull(children.id)))
 const absentSchema = Query.resultSchema(absent)
 type Absent = Expect<Equal<typeof absentSchema.Type["child"]["id"], null>>
 
+const titles = Table.make("titles", { id: Column.int(), title: Column.text().pipe(Column.nullable) })
+const labels = Query.select({
+  title: Query.case().when(Query.isNotNull(titles.title), Pg.Function.upper(titles.title)).else("missing"),
+  child: Query.case().when(Query.eq(parents.id, 1), titles.id).else(parents.id)
+}).pipe(Query.from(parents), Query.leftJoin(titles, Query.eq(parents.id, titles.id)))
+const labelsSchema = Query.resultSchema(labels)
+type NonNullLabel = Expect<Equal<typeof labelsSchema.Type["title"], string>>
+type NullableChild = Expect<Equal<typeof labelsSchema.Type["child"], number | null>>
+
 const base = Query.select({ parent: parents.id, child: { id: children.id, payload: children.payload } }).pipe(
   Query.from(parents), Query.leftJoin(children, Query.eq(parents.id, children.id))
 )

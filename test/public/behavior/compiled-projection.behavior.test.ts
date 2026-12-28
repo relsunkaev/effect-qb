@@ -133,6 +133,111 @@ test("a case branch can rule out null, and JSON filters compare the stored discr
   expect(check({ label: "title", payload: { category: "closed" } })).toBe(false)
 })
 
+test("CASE keeps optional join values and SQL UNKNOWN fallthrough through a CTE", () => {
+  const choose = Q.case().when(Q.eq(users.id, 1), posts.id).else(users.id)
+  const source = Q.select({
+    id: users.id,
+    chosen: choose,
+    fallback: Q.case().when(Q.eq(posts.id, 1), 99).else(posts.id),
+    present: Q.case().when(Q.isNotNull(posts.id), posts.id).else(0),
+    nested: Json.buildObject({ chosen: choose }),
+    label: Q.case().when(Q.gt(users.id, 1), "large").else("small")
+  }).pipe(
+    Q.from(users), Q.leftJoin(posts, Q.eq(users.id, posts.id)),
+    Q.where(Q.isNotNull(users.id)), Q.with("results")
+  )
+  const read = Q.select(source.columns).pipe(Q.from(source), Q.orderBy(source.id))
+  const projection = Projection.compile(read)
+  expect(projection.columns.map(c => c.nullability)).toEqual(["never", "maybe", "maybe", "never", "never", "never"])
+  const sqlite = new Database(":memory:")
+  try {
+    sqlite.exec(`
+      create table authors(id int);
+      create table posts(id int);
+      insert into authors values(1),(2);
+      insert into posts values(2);
+    `)
+    const statement = Sq.Renderer.make().render(read)
+    const rows = sqlite.query<Projection.FlatRow, Array<string | number>>(statement.sql)
+      .all(...statement.params as (string | number)[])
+    const decoded = projection.decodeRows(statement, rows)
+    expect(decoded).toEqual([
+      { id: 1, chosen: null, fallback: null, present: 0, nested: { chosen: null }, label: "small" },
+      { id: 2, chosen: 2, fallback: 2, present: 2, nested: { chosen: 2 }, label: "large" }
+    ])
+    expect(decoded.every(Schema.is(projection.schema))).toBe(true)
+  } finally {
+    sqlite.close()
+  }
+})
+
+test("negated comparisons and null-safe comparisons retain distinct SQL null semantics", () => {
+  const query = Q.select({ id: users.id, child: posts.id }).pipe(
+    Q.from(users), Q.leftJoin(posts, Q.eq(users.id, posts.id)),
+    Q.where(Q.not(Q.gt(users.id, 2))), Q.where(Q.isDistinctFrom(posts.id, 3)), Q.orderBy(users.id)
+  )
+  const projection = Projection.compile(query)
+  const sqlite = new Database(":memory:")
+  try {
+    sqlite.exec(`
+      create table authors(id int);
+      create table posts(id int);
+      insert into authors values(1),(2),(3);
+      insert into posts values(2);
+    `)
+    const statement = Sq.Renderer.make().render(query)
+    const rows = sqlite.query<Projection.FlatRow, number[]>(statement.sql).all(...statement.params as number[])
+    const decoded = projection.decodeRows(statement, rows)
+    expect(decoded).toEqual([{ id: 1, child: null }, { id: 2, child: 2 }])
+    expect(decoded.every(Schema.is(projection.schema))).toBe(true)
+    const narrowed = query.pipe(Q.where(Q.not(Q.gt(posts.id, 2))))
+    expect(Schema.is(Q.resultSchema(narrowed))({ id: 1, child: null })).toBe(false)
+  } finally {
+    sqlite.close()
+  }
+})
+
+test("scalar subqueries own their CASE assumptions and may count a missing outer source", () => {
+  const label = Q.select({ label: Q.case().when(Q.eq(users.id, 2), "two").else("one") }).pipe(
+    Q.from(users), Q.where(Q.eq(users.id, 2)), Q.limit(1)
+  )
+  const count = Q.select({ n: F.count(users.id) }).pipe(Q.from(users), Q.where(Q.eq(users.id, posts.id)))
+  const read = Q.select({ label: Q.scalar(label), total: Q.scalar(count) }).pipe(
+    Q.from(users), Q.leftJoin(posts, Q.eq(users.id, posts.id)),
+    Q.where(Q.and(Q.eq(users.id, 1), Q.isNull(posts.id)))
+  )
+  const sqlite = new Database(":memory:")
+  try {
+    sqlite.exec("create table authors(id int); create table posts(id int); insert into authors values(1),(2)")
+    const statement = Sq.Renderer.make().render(read)
+    const rows = sqlite.query<Projection.FlatRow, Array<string | number>>(statement.sql)
+      .all(...statement.params as (number | string)[])
+    const projection = Projection.compile(read)
+    const result = projection.decodeRows(statement, rows)
+    expect(result).toEqual([{ label: "two", total: "0" }])
+    expect(result.every(Schema.is(projection.schema))).toBe(true)
+    expect(Schema.is(projection.schema)({ label: "one", total: "0" })).toBe(false)
+    expect(Schema.is(projection.schema)({ label: null, total: "0" })).toBe(true)
+  } finally {
+    sqlite.close()
+  }
+})
+
+test("failed encoded scalar checks cannot fall back to an overlapping decoded string", () => {
+  const tagged = Schema.String.check(Schema.isPattern(/^tag:/)).pipe(Schema.decodeTo(Schema.String, {
+    decode: SchemaGetter.transform(value => value.slice(4)),
+    encode: SchemaGetter.transform(value => "tag:" + value)
+  }))
+  const tags = Table.make("tags", { label: Column.text().pipe(Column.schema(tagged)) })
+  const read = Q.select({ label: tags.label }).pipe(Q.from(tags))
+  const projection = Projection.compile(read)
+  const statement = Pg.Renderer.make().render(read)
+  expect(projection.decode(statement, { label: "tag:ok" })).toEqual({ label: "ok" })
+  expect(() => projection.decode(statement, { label: "bad" })).toThrow()
+  const valueMappings = { text: { fromDriver: () => "decoded" } }
+  expect(projection.decode(statement, { label: "raw" }, { valueMappings })).toEqual({ label: "decoded" })
+})
+
 test("a decoded result cannot recover the spelling of a transformed SQL discriminator", () => {
   const docs = Table.make("amounts", {
     data: Column.json(Schema.Struct({ amount: Schema.NumberFromString, kind: Schema.String }))

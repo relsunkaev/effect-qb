@@ -11,7 +11,7 @@ import { setProjectionPath, validateProjections, type Projection } from "./proje
 import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
 import { buildResultSchema } from "./result-schema.js"
-import { fromDriverValue, isJsonDbType } from "./runtime/driver-value-mapping.js"
+import { fromDriverValue, hasDriverDecoder, isJsonDbType } from "./runtime/driver-value-mapping.js"
 import { isJsonValue } from "./runtime/normalize.js"
 
 export type { ProjectionColumn, ProjectionOrigin } from "./projection-model.js"
@@ -287,8 +287,13 @@ const decodeValue = (
   if (!transform && accepts(normalized)) return normalized
   const result = decode(normalized, { reportInput: options.reportInput ?? false })
   if (Exit.isSuccess(result)) return result.value
-  // Native scalar normalization can already produce a codec's type-side value.
-  if (transform && !json && accepts(normalized)) return normalized
+  // An explicit driver mapping can supply an already-decoded scalar. Raw
+  // values must pass the wire codec even when both sides are strings.
+  if (transform && !json && accepts(normalized) && hasDriverDecoder({
+    dbType: column.dbType,
+    driverValueMapping: column.driverValueMapping,
+    valueMappings: options.valueMappings ?? rendered.valueMappings
+  })) return normalized
   const cause = Option.match(Exit.findErrorOption(result), {
     onNone: () => result.cause,
     onSome: (schemaError) => schemaError

@@ -1,7 +1,7 @@
-import * as Effect from "effect/Effect"
-import * as SqlClient from "effect/sql/SqlClient"
-import type * as SqlError from "effect/sql/SqlError"
+import type * as Effect from "effect/Effect"
+import type * as SqlClient from "effect/sql/SqlClient"
 
+import { sqlClientDriver } from "../internal/execution/sql-client.js"
 import * as CoreExecutor from "../internal/executor.js"
 import type { ErrorFor } from "../internal/execution/contract.js"
 import { driverExecutor, driverFor, type DialectDriver } from "../internal/execution/driver.js"
@@ -85,6 +85,7 @@ const fromDriver = <Error, Context>(
   driver: Driver<Error, Context>,
   decode: RowDecoder.DecodeOptions
 ): QueryExecutor<Context> => driverExecutor(renderer, driver, {
+  dialect: "mysql",
   decode,
   normalize(error, rendered, write) {
     const normalized = normalizeMysqlDriverError(error, rendered)
@@ -92,30 +93,20 @@ const fromDriver = <Error, Context>(
   }
 })
 
-const sqlClientDriver = (): Driver<SqlError.SqlError, SqlClient.SqlClient> =>
-  driver({
-    execute: (query) =>
-      Effect.flatMap(SqlClient.SqlClient, (sql) =>
-        sql.unsafe<FlatRow>(query.sql, [...query.params])),
-    executeResult: (query) =>
-      Effect.flatMap(SqlClient.SqlClient, (sql) =>
-        Effect.map(sql.unsafe<FlatRow>(query.sql, [...query.params]).raw, (raw) => {
-          if (Array.isArray(raw)) {
-            return { rows: raw as ReadonlyArray<FlatRow> }
-          }
-          const header = raw as {
-            readonly affectedRows?: number
-            readonly insertId?: number | string
-          } | null
-          return {
-            rows: [],
-            ...(typeof header?.affectedRows === "number" ? { affectedRows: header.affectedRows } : {}),
-            ...(header?.insertId === undefined ? {} : { insertId: header.insertId })
-          }
-        })),
-    stream: (query) =>
-      CoreExecutor.streamFromSqlClient(query)
-  })
+const toResult = (raw: unknown): CoreExecutor.DriverResult => {
+  if (Array.isArray(raw)) {
+    return { rows: raw as ReadonlyArray<FlatRow> }
+  }
+  const header = raw as {
+    readonly affectedRows?: number
+    readonly insertId?: number | string
+  } | null
+  return {
+    rows: [],
+    ...(typeof header?.affectedRows === "number" ? { affectedRows: header.affectedRows } : {}),
+    ...(header?.insertId === undefined ? {} : { insertId: header.insertId })
+  }
+}
 
 /**
  * Creates the standard MySQL executor pipeline.
@@ -138,7 +129,7 @@ export function make<Error = never, Context = never>(
     (plan) => renderMysqlPlan(plan, { valueMappings: options.valueMappings })
   )
   if (options.driver) return fromDriver(renderer, options.driver, options)
-  return fromDriver(renderer, sqlClientDriver(), options)
+  return fromDriver(renderer, sqlClientDriver("mysql", toResult), options)
 }
 
 /** Creates a MySQL-specialized executor from a typed implementation callback. */
