@@ -29,10 +29,16 @@ export * as Metadata from "./postgres/metadata.js"
 export * as SchemaExpression from "./postgres/schema-expression.js"
 /** Postgres schema-scoped table and enum builder helpers. */
 export * as Schema from "./postgres/schema.js"
+/** Read-only query projections backed by PostgreSQL views. */
+export * as View from "./postgres/view.js"
+export type { View as TypedView, ViewDefinition, ViewModel } from "./postgres/view.js"
 export type { SchemaNamespace } from "./postgres/schema.js"
 /** Postgres enum and sequence definition helpers. */
 export { enumType as enum, sequence } from "./postgres/schema-management.js"
 export type { EnumDefinition, SequenceDefinition } from "./postgres/schema-management.js"
+export type { SequenceOptions, SequenceModel } from "./postgres/sequence.js"
+/** Schema-scoped PostgreSQL domains and their column constructors. */
+export { domain, type DomainDefinition, type DomainColumn, type DomainFactory, type DomainOptions } from "./postgres/domain.js"
 /** Postgres-specific primary-key option modifiers. */
 export * as PrimaryKey from "./postgres/primary-key.js"
 /** Postgres-specific unique-constraint option modifiers. */

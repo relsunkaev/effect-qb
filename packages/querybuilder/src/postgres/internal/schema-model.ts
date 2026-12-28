@@ -1,10 +1,15 @@
+import { domainOf, isDomainDefinition, type DomainDefinition } from "../domain.js"
+import { isSequenceDefinition, toSequenceModel, type SequenceModel } from "../sequence.js"
+import { isViewDefinition, toViewModel, type ViewModel } from "./view-model.js"
+import { renderPortableDatatypeDdlType } from "../../internal/datatypes/matrix.js"
+import { isArray } from "../../internal/datatypes/guards.js"
 import * as Table from "../../internal/table.js"
 import type { AnyColumnDefinition } from "../../internal/column-state.js"
-import type { RenderState } from "../../internal/dialect.js"
+import { quoteDoubleQuotedIdentifier as quote, type RenderState } from "../../internal/dialect.js"
 import * as Casing from "../../internal/casing.js"
 import * as Expression from "../../internal/scalar.js"
 import * as SchemaExpression from "../../internal/schema-expression.js"
-import { normalizeDdlExpressionSql, renderDdlExpressionSql } from "./schema-ddl.js"
+import { renderDdlExpressionSql } from "./schema-ddl.js"
 import { validateOptions, type ColumnList, type DdlExpressionLike, type IndexKeySpec, type TableOptionSpec } from "../../internal/table-options.js"
 import type { EnumDefinition } from "../schema-management.js"
 import { EnumTypeId } from "../schema-management.js"
@@ -14,6 +19,36 @@ export interface EnumModel {
   readonly schemaName?: string
   readonly name: string
   readonly values: readonly string[]
+}
+
+export interface DomainModel {
+  readonly kind: "domain"
+  readonly managed: boolean
+  readonly schemaName?: string
+  readonly name: string
+  readonly baseType: string
+  readonly nullable: boolean
+  readonly defaultSql?: string
+  readonly checks: readonly { readonly name: string; readonly sql: string }[]
+}
+
+const elementType = (dbType: Expression.DbType.Any): Expression.DbType.Any =>
+  isArray(dbType) ? elementType(dbType.element) : dbType
+
+export const toDomainModel = (domain: DomainDefinition): DomainModel => {
+  const { dbType, ddlType, defaultValue, enum: baseEnum } = domain.base.metadata
+  return {
+    kind: "domain",
+    managed: domain.managed,
+    name: domain.name,
+    schemaName: domain.schemaName,
+    baseType: baseEnum
+      ? `${quote(baseEnum.schemaName ?? "public")}.${quote(baseEnum.name)}${isArray(dbType) ? "[]" : ""}`
+      : ddlType ?? renderPortableDatatypeDdlType("postgres", dbType.kind) ?? dbType.kind,
+    nullable: !domain.notNull,
+    ...(defaultValue ? { defaultSql: renderDdlExpressionSql(defaultValue) } : {}),
+    checks: domain.checks.map(({ name, predicate }) => ({ name, sql: renderDdlExpressionSql(predicate) }))
+  }
 }
 
 export interface ColumnModel {
@@ -45,13 +80,16 @@ export interface TableModel {
 export interface SchemaModel {
   readonly dialect: "postgres"
   readonly enums: readonly EnumModel[]
+  readonly domains?: readonly DomainModel[]
+  readonly views?: readonly ViewModel[]
+  readonly sequences?: readonly SequenceModel[]
   readonly tables: readonly TableModel[]
 }
 
 export const isTableDefinition = (value: unknown): value is Table.AnyTable =>
   value !== null &&
   (typeof value === "object" || typeof value === "function") &&
-  Table.TypeId in value
+  Table.TypeId in value && !isViewDefinition(value)
 
 export const isEnumDefinition = (value: unknown): value is EnumDefinition =>
   typeof value === "object" && value !== null && EnumTypeId in value
@@ -94,7 +132,7 @@ const mapDdlExpression = (
   expression: DdlExpressionLike,
   state: Partial<RenderState>
 ): SchemaExpression.SchemaExpression =>
-  SchemaExpression.fromSql(normalizeDdlExpressionSql(expression, state))
+  SchemaExpression.fromSql(renderDdlExpressionSql(expression, state))
 
 function mapOptionName(
   name: string,
@@ -285,22 +323,23 @@ export const toTableModel = (table: Table.AnyTable): TableModel => {
   const columns = Object.entries(fields).map(([name, column]) => {
     const metadata = column.metadata
     const enumDefinition = metadata.enum
+    const domain = domainOf(metadata.dbType)
     const ddlType = metadata.ddlType ?? metadata.dbType.kind
     return {
       name: columnNames.get(name) ?? name,
       ddlType,
-      dbTypeKind: enumDefinition?.name ?? column.metadata.dbType.kind,
-      typeKind: enumDefinition === undefined ? undefined : "e",
-      typeSchema: enumDefinition?.schemaName,
+      dbTypeKind: domain?.name ?? enumDefinition?.name ?? column.metadata.dbType.kind,
+      typeKind: domain ? "d" : enumDefinition === undefined ? undefined : "e",
+      typeSchema: domain?.schemaName ?? enumDefinition?.schemaName,
       nullable: column.metadata.nullable,
-      hasDefault: column.metadata.hasDefault,
+      hasDefault: domain ? metadata.defaultValue !== undefined : column.metadata.hasDefault,
       generated: column.metadata.generated,
       defaultSql: column.metadata.defaultValue === undefined
         ? undefined
-        : normalizeDdlExpressionSql(column.metadata.defaultValue, expressionState),
+        : renderDdlExpressionSql(column.metadata.defaultValue, expressionState),
       generatedSql: column.metadata.generatedValue === undefined
         ? undefined
-        : normalizeDdlExpressionSql(column.metadata.generatedValue, expressionState),
+        : renderDdlExpressionSql(column.metadata.generatedValue, expressionState),
       identity: column.metadata.identity,
       column
     }
@@ -349,27 +388,53 @@ const enumModelsOfTable = (table: Table.AnyTable): readonly EnumModel[] => {
 
 export const fromDiscoveredValues = (values: ReadonlyArray<unknown>): SchemaModel => {
   const tables = values.filter(isTableDefinition).map(toTableModel)
+  const sequences = values.filter(isSequenceDefinition).map(toSequenceModel)
+  const views = values.filter(isViewDefinition).map(toViewModel)
+  const domains = new Map<string, DomainModel>()
   const enums = new Map<string, EnumModel>()
-  for (const value of values) {
-    if (isEnumDefinition(value)) {
-      enums.set(modelIdentityKey(value.schemaName, value.name), toEnumModel(value))
-    } else if (isTableDefinition(value)) {
-      for (const enumModel of enumModelsOfTable(value)) {
-        const key = modelIdentityKey(enumModel.schemaName, enumModel.name)
-        const existing = enums.get(key)
-        if (existing === undefined) {
-          enums.set(key, enumModel)
-          continue
-        }
-        if (JSON.stringify(existing.values) !== JSON.stringify(enumModel.values)) {
-          throw new Error(`Conflicting enum definitions discovered for '${enumKey(enumModel.schemaName, enumModel.name)}'`)
-        }
+  const addEnum = (model: EnumModel) => {
+    const key = modelIdentityKey(model.schemaName, model.name)
+    const existing = enums.get(key)
+    if (existing && JSON.stringify(existing.values) !== JSON.stringify(model.values)) {
+      throw new Error(`Conflicting enum definitions discovered for '${enumKey(model.schemaName, model.name)}'`)
+    }
+    enums.set(key, model)
+  }
+  const addDomain = (domain: DomainDefinition) => {
+    const model = toDomainModel(domain)
+    const key = modelIdentityKey(model.schemaName, model.name)
+    const existing = domains.get(key)
+    if (existing !== undefined) {
+      if (JSON.stringify(existing) !== JSON.stringify(model)) {
+        throw new Error(`Conflicting domain definitions discovered for '${domain.qualifiedName()}'`)
       }
+      return
+    }
+    domains.set(key, model)
+    const parent = domainOf(elementType(domain.base.metadata.dbType))
+    if (parent) addDomain(parent)
+    const baseEnum = domain.base.metadata.enum
+    if (baseEnum) addEnum({ kind: "enum", ...baseEnum })
+  }
+  for (const value of values) {
+    if (isDomainDefinition(value)) {
+      addDomain(value)
+    } else if (isEnumDefinition(value)) {
+      addEnum(toEnumModel(value))
+    } else if (isTableDefinition(value)) {
+      for (const column of Object.values(value[Table.TypeId].fields)) {
+        const domain = domainOf(elementType(column.metadata.dbType))
+        if (domain) addDomain(domain)
+      }
+      for (const enumModel of enumModelsOfTable(value)) addEnum(enumModel)
     }
   }
   return {
     dialect: "postgres",
     enums: [...enums.values()],
+    ...(domains.size ? { domains: [...domains.values()] } : {}),
+    ...(views.length ? { views } : {}),
+    ...(sequences.length ? { sequences } : {}),
     tables
   }
 }

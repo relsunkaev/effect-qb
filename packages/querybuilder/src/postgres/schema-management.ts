@@ -4,9 +4,12 @@ import { pipeArguments, type Pipeable } from "effect/Pipeable"
 import type * as Expression from "../internal/scalar.js"
 import { makeColumnDefinition, type ColumnDefinition } from "../internal/column-state.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
+import type { DomainDefinition } from "./domain.js"
+import { sequence, type SequenceDefinition, type AnySequenceDefinition, type SequenceOptions } from "./sequence.js"
+
+export * from "./sequence.js"
 
 export const EnumTypeId: unique symbol = Symbol.for("effect-qb/SchemaManagement/Enum")
-export const SequenceTypeId: unique symbol = Symbol.for("effect-qb/SchemaManagement/Sequence")
 
 type QualifiedName<
   Name extends string,
@@ -160,17 +163,6 @@ const EnumProto = {
   }
 }
 
-const SequenceProto = {
-  pipe(this: Pipeable) {
-    return pipeArguments(this, arguments)
-  },
-  qualifiedName(this: SequenceDefinition) {
-    return this.schemaName === undefined || this.schemaName === "public"
-      ? this.name
-      : `${this.schemaName}.${this.name}`
-  }
-}
-
 export interface EnumDefinition<
   Name extends string = string,
   Values extends readonly [string, ...string[]] = readonly [string, ...string[]],
@@ -190,23 +182,8 @@ export interface EnumDefinition<
   readonly column: () => EnumColumn<Name, Values, SchemaName>
 }
 
-export interface SequenceDefinition<
-  Name extends string = string,
-  SchemaName extends string | undefined = undefined
-> extends Pipeable {
-  readonly name: Name
-  readonly schemaName: SchemaName
-  readonly [SequenceTypeId]: {
-    readonly kind: "sequence"
-    readonly name: Name
-    readonly schemaName: SchemaName
-  }
-  readonly qualifiedName: () => QualifiedName<Name, SchemaName>
-}
-
 export type AnyEnumDefinition = EnumDefinition<string, readonly [string, ...string[]], string | undefined>
-export type AnySequenceDefinition = SequenceDefinition<string, string | undefined>
-export type AnyDefinition = AnyEnumDefinition | AnySequenceDefinition
+export type AnyDefinition = AnyEnumDefinition | AnySequenceDefinition | DomainDefinition
 
 export function enumType<
   Name extends string,
@@ -242,28 +219,6 @@ export function enumType(
   return definition
 }
 
-export function sequence<Name extends string>(
-  name: NonEmptyStringInput<Name>
-): SequenceDefinition<Name, undefined>
-export function sequence<Name extends string, SchemaName extends string>(
-  name: NonEmptyStringInput<Name>,
-  schemaName: NonEmptyStringInput<SchemaName>
-): SequenceDefinition<Name, SchemaName>
-export function sequence(
-  name: string,
-  schemaName?: string
-): SequenceDefinition<string, string | undefined> {
-  const definition = Object.create(SequenceProto)
-  definition.name = name
-  definition.schemaName = schemaName
-  definition[SequenceTypeId] = {
-    kind: "sequence",
-    name,
-    schemaName
-  }
-  return definition
-}
-
 export const schema = <SchemaName extends string>(
   schemaName: NonEmptyStringInput<SchemaName>
 ) => ({
@@ -279,13 +234,11 @@ export const schema = <SchemaName extends string>(
   sequence: <
     Name extends string
   >(
-    name: NonEmptyStringInput<Name>
+    name: NonEmptyStringInput<Name>,
+    options?: SequenceOptions
   ): SequenceDefinition<Name, SchemaName> =>
-    sequence(name, schemaName) as SequenceDefinition<Name, SchemaName>
+    sequence(name, schemaName, options) as SequenceDefinition<Name, SchemaName>
 })
 
 export const isEnumDefinition = (value: unknown): value is AnyEnumDefinition =>
   typeof value === "object" && value !== null && EnumTypeId in value
-
-export const isSequenceDefinition = (value: unknown): value is AnySequenceDefinition =>
-  typeof value === "object" && value !== null && SequenceTypeId in value
