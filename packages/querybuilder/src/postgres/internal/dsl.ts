@@ -174,6 +174,7 @@ import { postgresDatatypes } from "../datatypes/index.js"
 
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
 import { makeCteSource,makeDerivedSource,makeLateralSource,recursiveCte,type RecursiveCteApi } from "../../internal/derived-table.js"
+import { changeCase, extremum, nullTest } from "../../internal/query/unary.js"
 import * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
 import { presenceWitnessesOfSourceLike } from "../../internal/implication-runtime.js"
@@ -660,21 +661,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     DependenciesOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     ExpressionAst.UnaryNode<"isNull", DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-  > => {
-    const expression = toDialectExpression(value)
-    return CoreQuery.makeExpression({
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "never",
-      dialect: expression[Expression.TypeId].dialect,
-      kind: expression[Expression.TypeId].kind as Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-
-      dependencies: expression[Expression.TypeId].dependencies
-    }, {
-      kind: "isNull",
-      value: expression
-    })
-  }
+  > => nullTest("isNull", toDialectExpression(value), profile.boolDb)
 
   const isNotNull = <Value extends CoreQuery.ExpressionInput>(
     value: Value
@@ -686,21 +673,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     DependenciesOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     ExpressionAst.UnaryNode<"isNotNull", DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-  > => {
-    const expression = toDialectExpression(value)
-    return CoreQuery.makeExpression({
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "never",
-      dialect: expression[Expression.TypeId].dialect,
-      kind: expression[Expression.TypeId].kind as Expression.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-
-      dependencies: expression[Expression.TypeId].dependencies
-    }, {
-      kind: "isNotNull",
-      value: expression
-    })
-  }
+  > => nullTest("isNotNull", toDialectExpression(value), profile.boolDb)
 
   const upper = <Value extends CoreQuery.ExpressionInput>(
     value: Value & FunctionConstraint.CaseConversionInput<
@@ -717,21 +690,8 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     CoreQuery.KindOf<DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     DependenciesOfDialectStringInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     ExpressionAst.UnaryNode<"upper", DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-  > => {
-    const expression = toDialectStringExpression(value as any)
-    return CoreQuery.makeExpression({
-      runtime: "" as string,
-      dbType: profile.textDb as TextDb,
-      nullability: expression[Expression.TypeId].nullability as NullabilityOfDialectStringInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      dialect: profile.dialect as Dialect,
-      kind: expression[Expression.TypeId].kind as CoreQuery.KindOf<DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-
-      dependencies: expression[Expression.TypeId].dependencies
-    }, {
-      kind: "upper",
-      value: expression
-    })
-  }
+  > => changeCase("upper", toDialectStringExpression(value as CoreQuery.StringExpressionInput) as
+    DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>, profile)
 
   const lower = <Value extends CoreQuery.ExpressionInput>(
     value: Value & FunctionConstraint.CaseConversionInput<
@@ -748,21 +708,8 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     CoreQuery.KindOf<DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     DependenciesOfDialectStringInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     ExpressionAst.UnaryNode<"lower", DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-  > => {
-    const expression = toDialectStringExpression(value as any)
-    return CoreQuery.makeExpression({
-      runtime: "" as string,
-      dbType: profile.textDb as TextDb,
-      nullability: expression[Expression.TypeId].nullability as NullabilityOfDialectStringInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      dialect: profile.dialect as Dialect,
-      kind: expression[Expression.TypeId].kind as CoreQuery.KindOf<DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-
-      dependencies: expression[Expression.TypeId].dependencies
-    }, {
-      kind: "lower",
-      value: expression
-    })
-  }
+  > => changeCase("lower", toDialectStringExpression(value as CoreQuery.StringExpressionInput) as
+    DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>, profile)
 
   type NormalizedCollation<Collation extends string | readonly [string, ...string[]]> =
     Collation extends string ? readonly [Collation] : Collation
@@ -1946,19 +1893,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     "aggregate",
     CoreQuery.DependenciesOf<Value>,
     ExpressionAst.UnaryNode<"max", Value>
-  > =>
-    CoreQuery.makeExpression({
-      runtime: undefined as Expression.RuntimeOf<Value>,
-      dbType: value[Expression.TypeId].dbType as Expression.DbTypeOf<Value>,
-      nullability: "maybe",
-      dialect: value[Expression.TypeId].dialect,
-      kind: "aggregate",
-
-      dependencies: value[Expression.TypeId].dependencies
-    }, {
-      kind: "max",
-      value
-    })
+  > => extremum("max", value)
 
   const min = <Value extends Expression.Any>(
     value: Value & FunctionConstraint.OrderedInput<NoInfer<Value>, Dialect, "min">
@@ -1970,19 +1905,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     "aggregate",
     CoreQuery.DependenciesOf<Value>,
     ExpressionAst.UnaryNode<"min", Value>
-  > =>
-    CoreQuery.makeExpression({
-      runtime: undefined as Expression.RuntimeOf<Value>,
-      dbType: value[Expression.TypeId].dbType as Expression.DbTypeOf<Value>,
-      nullability: "maybe",
-      dialect: value[Expression.TypeId].dialect,
-      kind: "aggregate",
-
-      dependencies: value[Expression.TypeId].dependencies
-    }, {
-      kind: "min",
-      value
-    })
+  > => extremum("min", value)
 
   const coalesce = <
     Values extends readonly [CoreQuery.ExpressionInput, CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]
