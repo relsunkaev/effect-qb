@@ -4,6 +4,7 @@ import * as Expression from "./scalar.js"
 import * as ExpressionAst from "./expression-ast.js"
 import { resolveImplicationScope, type ImplicationScope } from "./implication-runtime.js"
 import { jsonMergeOperandNullability } from "./json/merge.js"
+import { isExpression } from "./json/path-operation.js"
 import type { PredicateFormula } from "./predicate/formula.js"
 import { analyzeFormula, caseResults, predicateKeyOfExpression, type RuntimeContext } from "./predicate/runtime.js"
 import { columnResultSchema } from "./result-schema.js"
@@ -104,8 +105,29 @@ const effectiveNullability = (
     case "jsonBuildObject":
     case "jsonBuildArray":
       return "never"
+    case "jsonHasKey":
+    case "jsonKeyExists":
+    case "jsonHasAnyKeys":
+    case "jsonHasAllKeys":
+    case "jsonPathExists":
+      if (ast.kind === "jsonPathExists" && ast.base && isExpression(ast.query)) {
+        return Query.mergeNullabilityRuntime(resolve(ast.base), resolve(ast.query))
+      }
+      if (ast.base) return resolve(ast.base)
+      break
+    case "jsonTypeOf":
+    case "jsonLength":
+    case "jsonKeys":
+    case "jsonStripNulls":
+      if (ast.value && resolve(ast.value) === "always") return "always"
+      break
     case "upper":
     case "lower":
+    case "abs":
+    case "negate":
+    case "round":
+    case "collate":
+    case "cast":
     case "not":
       return resolve(ast.value)
     case "coalesce": {
@@ -115,11 +137,17 @@ const effectiveNullability = (
     case "concat":
       return ast.values.reduce<Expression.Nullability>((acc, value) =>
         Query.mergeNullabilityRuntime(acc, resolve(value)), "never")
+    case "in":
+    case "notIn":
+    case "between":
     case "and":
-    case "or":
-      return ast.values.every((value) => resolve(value) === "never") ? "never" : "maybe"
-    case "eq":
-      return resolve(ast.left) === "never" && resolve(ast.right) === "never" ? "never" : "maybe"
+    case "or": {
+      // A matching candidate or a false bound can decide the result even
+      // when another candidate or bound is NULL.
+      const inputs = ast.values.map(resolve)
+      if (ast.kind !== "and" && ast.kind !== "or" && inputs[0] === "always") return "always"
+      return inputs.every(mode => mode === inputs[0]) ? inputs[0]! : "maybe"
+    }
     case "window":
       if ((ast.function === "firstValue" || ast.function === "lastValue") &&
         ast.value && nullability === "never" && resolve(ast.value) !== "never") return "maybe"
@@ -128,23 +156,38 @@ const effectiveNullability = (
     case "max":
     case "sum":
     case "avg":
+    case "inSubquery":
+    case "comparisonAny":
+    case "comparisonAll":
     case "scalarSubquery":
-      // An inner query can return a value even for a missing outer join
-      // (for example, a correlated count), or NULL when it has no row.
+      // A missing outer source doesn't preclude a correlated count or an
+      // empty set, where even NULL IN (...) is FALSE and NULL = ALL (...) TRUE.
       return nullability
     case "case": {
       const modes = scope.branches(ast).map(({ expression, context }) => context.nullabilityOf(expression))
       return modes.every(mode => mode === modes[0]) ? modes[0]! : "maybe"
     }
+    default:
+      // The remaining binary operators are strict. Division and modulo
+      // can also yield NULL for a zero divisor even with non-NULL inputs.
+      if ("left" in ast && "right" in ast && ast.left && ast.right) {
+        const inputs = Query.mergeNullabilityRuntime(resolve(ast.left), resolve(ast.right))
+        return ast.kind === "divide" || ast.kind === "modulo"
+          ? Query.mergeNullabilityRuntime(nullability, inputs)
+          : inputs
+      }
   }
   if (nullability === "always") return "always"
+  if ("base" in ast && ast.base && resolve(ast.base) === "always") return "always"
   const key = predicateKeyOfExpression(expression)
   if (key !== undefined) {
     if (scope.nullKeys.has(key)) return "always"
     if (scope.nonNullKeys.has(key)) return "never"
   }
   const sources = Object.keys(dependencies)
-  if (sources.some((name) => scope.absentSourceNames.has(name))) return "always"
+  // Dependencies track SQL scope. Only direct references are necessarily
+  // NULL when a source is missing. Wrappers need their own propagation rule.
+  if (sources.some((name) => scope.absentSourceNames.has(name))) return ast.kind === "column" ? "always" : "maybe"
   return sources.some((name) => scope.sourceModes.get(name) === "optional") ? "maybe" : nullability
 }
 

@@ -1,11 +1,13 @@
 import * as Schema from "effect/Schema"
-import { Check, Column, Json, Query as Q, Table, Type } from "effect-qb"
+import { Check, Column, ForeignKey, Json, PrimaryKey, Query as Q, Table, Type, Unique } from "effect-qb"
 import * as My from "effect-qb/mysql"
 import * as Pg from "effect-qb/postgres"
 import * as Sq from "effect-qb/sqlite"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
 type Assert<T extends true> = T
+
+type Capabilities = Assert<Equal<Q.MergeCapabilityTuple<readonly ["read", ..."locking"[]]>, "read" | "locking">>
 
 const items = Table.make("items", {
   id: Column.int().pipe(Column.primaryKey),
@@ -17,6 +19,25 @@ const ids = Q.select({ id: items.id }).pipe(Q.from(items))
 const mysql = My.Renderer.make()
 const postgres = Pg.Renderer.make()
 const sqlite = Sq.Renderer.make()
+
+const deferred = Table.make("deferred", { id: Column.int(), title: Column.text() }).pipe(
+  PrimaryKey.make((table) => table.id).pipe(Pg.PrimaryKey.deferrable),
+  Unique.make((table) => table.title).pipe(Pg.Unique.nullsNotDistinct)
+)
+const deferredDdl = Q.createTable(deferred)
+type DeferredFeatures = Assert<Equal<Q.RequirementsOf<typeof deferredDdl>, "deferrablePrimaryKey" | "uniqueNullsNotDistinct">>
+postgres.render(deferredDdl)
+// @ts-expect-error SQLite cannot declare deferred primary or unique keys
+sqlite.render(deferredDdl)
+mysql.render(Q.select({ id: deferred.id }).pipe(Q.from(deferred)))
+const child = Table.make("child", { parentId: Column.int() }).pipe(
+  ForeignKey.make((table) => table.parentId, () => items.id).pipe(Pg.ForeignKey.initiallyDeferred)
+)
+const childDdl = Q.createTable(child)
+type ChildDialects = Assert<Equal<Q.DialectsOf<typeof childDdl>, "postgres" | "sqlite">>
+sqlite.render(childDdl)
+// @ts-expect-error MySQL cannot defer foreign keys
+mysql.render(childDdl)
 
 const plain: Table.InsertOf<typeof items> = { id: 1, title: "word" }
 Q.insert(items, plain)
@@ -181,3 +202,23 @@ reader.execute(jsonSet)
 postgres.render(Q.select({ value: Json.set(docs.data, Json.key("key"), items.id) }).pipe(Q.from(docs)))
 // @ts-expect-error a piped JSON operation must keep its replacement in scope
 postgres.render(Q.select({ value: docs.data.key.pipe(Json.set(items.id)) }).pipe(Q.from(docs)))
+
+const series = Pg.Query.generateSeries(1, 3)
+const one = Q.select({ n: series.value }).pipe(Q.from(series), Q.limit(1))
+const nestedSeries = Q.select({
+  first: Q.scalar(one),
+  exists: Q.exists(one),
+  contains: Q.inSubquery(1, one),
+  any: Q.compareAny(1, one, "lte"),
+  all: Q.compareAll(1, one, "gte")
+})
+postgres.render(nestedSeries)
+type NestedDialect = Assert<Equal<Q.DialectsOf<typeof nestedSeries>, "postgres">>
+// @ts-expect-error the subquery still needs PostgreSQL even when the outer SELECT has no FROM
+mysql.render(nestedSeries)
+// @ts-expect-error quantified comparisons check compatible operand types like IN
+Q.compareAny(items.title, ids, "eq")
+// @ts-expect-error ALL needs a comparable scalar
+Q.compareAll(items.title, ids, "gt")
+// @ts-expect-error IN compares the left operand to the projected column
+Q.inSubquery(items.title, ids)

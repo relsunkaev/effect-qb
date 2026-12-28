@@ -2,7 +2,7 @@ import type * as ExpressionAst from "../expression-ast.js"
 import type { JsonPathUsageError } from "../json/errors.js"
 import type { WithJsonPathAccess } from "../json/path-access.js"
 import type * as JsonPath from "../json/path.js"
-import type { StoredOf,WithoutStoredJson } from "../json/storage.js"
+import type { StoredOf, WithoutStoredJson } from "../json/storage.js"
 import type {
   JsonDeleteAtPath,
   JsonInsertAtPath,
@@ -218,6 +218,8 @@ export type JsonMutationResult<
   Runtime,
   Base extends JsonExpressionLike<any>,
   Next,
+  Segments extends readonly unknown[] = readonly unknown[],
+  Flag extends boolean = boolean,
   Db extends Expression.DbType.Json<any, any> = Expression.DbTypeOf<Base>,
   Operand extends Expression.Any = JsonValueExpression<CoreQuery.DialectOf<Base>, Extract<Next, JsonValueInput>>
 > = JsonExpression<
@@ -228,6 +230,6 @@ export type JsonMutationResult<
   CoreQuery.MergeAggregation<CoreQuery.KindOf<Base>, CoreQuery.KindOf<Operand>>,
   CoreQuery.DependenciesOf<Base> | CoreQuery.DependenciesOf<Operand>,
   Kind extends "jsonSet"
-    ? ExpressionAst.JsonSetNode<Base, readonly unknown[], Operand>
-    : ExpressionAst.JsonInsertNode<Base, readonly unknown[], Operand>
+    ? ExpressionAst.JsonSetNode<Base, Segments, Operand> & { readonly createMissing: Flag }
+    : ExpressionAst.JsonInsertNode<Base, Segments, Operand> & { readonly insertAfter: Flag }
 >

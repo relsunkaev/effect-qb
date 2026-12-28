@@ -1,10 +1,9 @@
 import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
-import { renderSelectClauses, renderSelectionList, selectionProjections } from "./common-query.js"
+import { renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
 import { renderNestedQuery, scopedQuery } from "./query-scope.js"
 import { isJsonb, expressionDriverContext, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderBinaryExpression, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isArray } from "../datatypes/guards.js"
-import * as Schema from "effect/Schema"
 
 import type * as Query from "../query/plan.js"
 import * as Expression from "../scalar.js"
@@ -20,10 +19,10 @@ import { renderMysqlMutationLockMode, renderSelectLockMode } from "../query/modi
 import { expectConflictClause } from "../query/mutations.js"
 import { expectDdlClauseKind, expectTruncateClause, normalizeStatementFlag, normalizeStatementIdentifier, renderTransactionIsolationLevel } from "../query/statements.js"
 import {
+  isJsonDbType,
   renderJsonSelectSql,
   toDriverValue
 } from "../runtime/driver-value-mapping.js"
-import { normalizeDbValue } from "../runtime/normalize.js"
 import type { Projection } from "../projections.js"
 import * as SchemaExpression from "../schema-expression-value.js"
 import { renderReferentialAction, validateOptions, type DdlExpressionLike, type TableOptionSpec } from "../table-options.js"
@@ -268,17 +267,6 @@ const renderDropIndexSql = (
 const isExpression = (value: unknown): value is Expression.Any =>
   value !== null && typeof value === "object" && Expression.TypeId in value
 
-const isJsonDbType = (dbType: Expression.DbType.Any): boolean => {
-  if (dbType.kind === "jsonb" || dbType.kind === "json") {
-    return true
-  }
-  if (!("variant" in dbType)) {
-    return false
-  }
-  const variant = dbType.variant as string
-  return variant === "json" || variant === "jsonb"
-}
-
 const isJsonExpression = (value: unknown): value is Expression.Any =>
   isExpression(value) && isJsonDbType(value[Expression.TypeId].dbType)
 
@@ -441,33 +429,6 @@ const renderJsonInputExpression = (
   )
 }
 
-const encodeArrayValues = (
-  values: readonly unknown[],
-  column: Table.AnyTable[typeof Table.TypeId]["fields"][string],
-  state: RenderState,
-  dialect: SqlDialect
-): readonly unknown[] =>
-  values.map((value) => {
-    if (value === null && column.metadata.nullable) {
-      return null
-    }
-    const runtimeSchemaAccepts = column.schema !== undefined &&
-      (Schema.is(column.schema) as (candidate: unknown) => boolean)(value)
-    const normalizedValue = runtimeSchemaAccepts
-      ? value
-      : normalizeDbValue(column.metadata.dbType, value)
-    const encodedValue = column.schema === undefined || runtimeSchemaAccepts
-      ? normalizedValue
-      : (Schema.decodeUnknownSync as any)(column.schema)(normalizedValue)
-    return toDriverValue(encodedValue, {
-      dialect: dialect.name,
-      valueMappings: state.valueMappings,
-      dbType: column.metadata.dbType,
-      runtimeSchema: column.schema,
-      driverValueMapping: column.metadata.driverValueMapping
-    })
-  })
-
 const renderPostgresJsonKind = (
   value: Expression.Any
 ): "json" | "jsonb" => isJsonb(value[Expression.TypeId].dbType) ? "jsonb" : "json"
@@ -591,7 +552,8 @@ const renderJsonExpression = (
       }
       if (dialect.name === "mysql") {
         const extracted = `json_extract(${baseSql}, ${renderMySqlJsonPath(segments, state, dialect)})`
-        return textMode ? `json_unquote(${extracted})` : extracted
+        // Compare JSON values before unquoting so the string "null" survives.
+        return textMode ? `json_unquote(nullif(${extracted}, cast('null' as json)))` : extracted
       }
       return undefined
     }
@@ -947,70 +909,16 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       sql = clauses.join(" ")
       break
     }
-    case "set": {
-      const setAst = ast as QueryAst.Ast<Record<string, unknown>, any, "set">
-      const base = renderNestedQuery(setAst.setBase as Query.Plan.Any, state, dialect, state.projection)
-      projections = selectionProjections(setAst.select as Record<string, unknown>)
-      sql = [
-        `(${base.sql})`,
-        ...(setAst.setOperations ?? []).map((entry) => {
-          const rendered = renderNestedQuery(entry.query as Query.Plan.Any, state, dialect, state.projection)
-          return `${entry.kind}${entry.all ? " all" : ""} (${rendered.sql})`
-        })
-      ].join(" ")
-      break
-    }
+    case "set":
+      return renderSetQuery(ast, state, dialect)
     case "insert": {
       const insertAst = ast as QueryAst.Ast<Record<string, unknown>, any, "insert">
       const targetSource = insertAst.into!
       const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
-      const targetCasingState = stateWithTableCasing(state, targetSource.source)
-      const insertSource = insertAst.insertSource
       const conflict = expectConflictClause(insertAst.conflict)
-      sql = `insert into ${target}`
-      if (insertSource?.kind === "values") {
-        const columns = insertSource.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")
-        const rows = insertSource.rows.map((row) =>
-          `(${row.values.map((entry) => renderExpression(entry.value, targetCasingState, dialect)).join(", ")})`
-        ).join(", ")
-        sql += ` (${columns}) values ${rows}`
-      } else if (insertSource?.kind === "query") {
-        const columns = insertSource.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")
-        const renderedQuery = renderNestedQuery(insertSource.query as Query.Plan.Any, state, dialect)
-        sql += ` (${columns}) ${renderedQuery.sql}`
-      } else if (insertSource?.kind === "unnest") {
-        const columns = insertSource.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")
-        if (dialect.name === "postgres") {
-          const table = targetSource.source as Table.AnyTable
-          const fields = table[Table.TypeId].fields
-          const rendered = insertSource.values.map((entry) =>
-            `cast(${dialect.renderLiteral(encodeArrayValues(entry.values, fields[entry.columnName]!, state, dialect), state)} as ${renderCastType(dialect, fields[entry.columnName]!.metadata.dbType)}[])`
-          ).join(", ")
-          sql += ` (${columns}) select * from unnest(${rendered})`
-        } else {
-          const table = targetSource.source as Table.AnyTable
-          const fields = table[Table.TypeId].fields
-          const encodedValues = insertSource.values.map((entry) => ({
-            columnName: entry.columnName,
-            values: encodeArrayValues(entry.values, fields[entry.columnName]!, state, dialect)
-          }))
-          const rowCount = encodedValues[0]?.values.length ?? 0
-          const rows = Array.from({ length: rowCount }, (_, index) =>
-            `(${encodedValues.map((entry) => dialect.renderLiteral(entry.values[index], state)).join(", ")})`
-          ).join(", ")
-          sql += ` (${columns}) values ${rows}`
-        }
-      } else {
-        const insertValues = insertAst.values ?? []
-        const columns = insertValues.map((entry) => quoteColumn(entry.columnName, state, dialect, targetSource.tableName)).join(", ")
-        const values = insertValues.map((entry) => renderExpression(entry.value, targetCasingState, dialect)).join(", ")
-        if (insertValues.length > 0) {
-          sql += ` (${columns}) values (${values})`
-        } else {
-          sql += " () values ()"
-        }
-      }
+      sql = `insert into ${target} ${renderInsertSource(insertAst, state, dialect)}`
       if (conflict) {
+        const targetCasingState = stateWithTableCasing(state, targetSource.source)
         const conflictValueState = { ...targetCasingState, allowExcluded: true }
         const updateValues = (conflict.values ?? []).map((entry) =>
           `${quoteColumn(entry.columnName, state, dialect, targetSource.tableName)} = ${renderExpression(entry.value, conflictValueState, dialect)}`

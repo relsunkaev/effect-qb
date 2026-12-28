@@ -2,14 +2,10 @@ import type { RuntimeOfDbType } from "../coercion/analysis.js"
 import type { CastTargetError,OperandCompatibilityError } from "../coercion/errors.js"
 import type { CanCastDbType,CanCompareDbTypes,CanContainDbTypes,CanTextuallyCoerceDbType } from "../coercion/rules.js"
 import type * as ExpressionAst from "../expression-ast.js"
-import type { AssumePredicateStateTrue,PredicateStateFacts,PredicateStateFormula } from "../predicate/analysis.js"
-import type { TrueFormula } from "../predicate/formula.js"
-import type { FormulaOfPredicate } from "../predicate/normalize.js"
 import type * as ProjectionAlias from "../projection-alias.js"
 import type * as Plan from "../row-set.js"
 import type * as Expression from "../scalar.js"
 import type { SafeSqlIdentifierInput,SafeSqlIdentifierPathInput } from "../table-options.js"
-import type * as QueryAst from "./ast.js"
 import type { DialectLiteralExpression } from "./literal.js"
 import type * as CoreQuery from "./plan.js"
 
@@ -71,19 +67,6 @@ export type DialectDbTypeOfInput<
   TimestampDb extends Expression.DbType.Any,
   NullDb extends Expression.DbType.Any
 > = Expression.DbTypeOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
-export type JoinPresenceFormula<
-  Kind extends QueryAst.JoinKind,
-  Predicate extends CoreQuery.PredicateInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = Kind extends "inner" | "left"
-  ? FormulaOfPredicate<DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-  : TrueFormula
 
 export type TextInput<
   Value extends CoreQuery.ExpressionInput,
@@ -165,39 +148,43 @@ export type ComparableGuard<
   TimestampDb extends Expression.DbType.Any,
   NullDb extends Expression.DbType.Any,
   Operator extends string
-> = 0 extends (1 & Left)
-  ? true
-  : 0 extends (1 & Right)
-    ? true
-    : DialectDbTypeOfInput<
-  Left,
-  Dialect,
-  TextDb,
-  NumericDb,
-  BoolDb,
-  TimestampDb,
-  NullDb
-> extends infer LeftDb extends Expression.DbType.Any
-  ? DialectDbTypeOfInput<
-    Right,
-    Dialect,
-    TextDb,
-    NumericDb,
-    BoolDb,
-    TimestampDb,
-    NullDb
-  > extends infer RightDb extends Expression.DbType.Any
-    ? CanCompareDbTypes<LeftDb, RightDb, Dialect> extends true
-      ? true
-      : OperandCompatibilityError<
-        Operator,
-        LeftDb,
-        RightDb,
-        Dialect,
-        "the same db type family"
-      >
+> = 0 extends (1 & Left) | (1 & Right) ? true
+  : DialectDbTypeOfInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer LeftDb extends Expression.DbType.Any
+    ? DialectDbTypeOfInput<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer RightDb extends Expression.DbType.Any
+      ? CanCompareDbTypes<LeftDb, RightDb, Dialect, Operator> extends true
+        ? true
+        : OperandCompatibilityError<Operator, LeftDb, RightDb, Dialect, "the same db type family">
+      : never
     : never
+
+export type ComparableInput<
+  Left extends CoreQuery.ExpressionInput,
+  Right extends CoreQuery.ExpressionInput,
+  Dialect extends string,
+  TextDb extends Expression.DbType.Any,
+  NumericDb extends Expression.DbType.Any,
+  BoolDb extends Expression.DbType.Any,
+  TimestampDb extends Expression.DbType.Any,
+  NullDb extends Expression.DbType.Any,
+  Operator extends string
+> = ComparableGuard<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator> extends infer Guard
+  ? Guard extends true ? Right : Guard
   : never
+
+export type ComparableArgs<
+  Left extends CoreQuery.ExpressionInput,
+  Right extends CoreQuery.ExpressionInput,
+  Dialect extends string,
+  TextDb extends Expression.DbType.Any,
+  NumericDb extends Expression.DbType.Any,
+  BoolDb extends Expression.DbType.Any,
+  TimestampDb extends Expression.DbType.Any,
+  NullDb extends Expression.DbType.Any,
+  Operator extends string
+> = readonly [
+  left: Left,
+  right: Right & ComparableInput<NoInfer<Left>, NoInfer<Right>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
+]
 
 export type TextGuard<
   Value extends CoreQuery.ExpressionInput,
@@ -617,119 +604,6 @@ export type DialectStringExpressionTuple<
 /** Names of sources already available to a plan. */
 export type AvailableNames<Available extends Record<string, Plan.AnySource>> = Extract<keyof Available, string>
 
-export type PlanPredicateStateAfterWhere<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.PredicateInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = AssumePredicateStateTrue<
-  CoreQuery.PredicateStateOfPlan<PlanValue>,
-  DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
->
-
-export type PlanAssumptionsAfterWhere<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.PredicateInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = PredicateStateFormula<PlanPredicateStateAfterWhere<PlanValue, Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
-export type PlanFactsAfterWhere<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.PredicateInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = PredicateStateFacts<PlanPredicateStateAfterWhere<PlanValue, Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
-export type PlanPredicateStateAfterHaving<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.HavingPredicateInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = AssumePredicateStateTrue<
-  CoreQuery.PredicateStateOfPlan<PlanValue>,
-  DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
->
-
-export type PlanAssumptionsAfterHaving<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.HavingPredicateInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = PredicateStateFormula<PlanPredicateStateAfterHaving<PlanValue, Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
-export type PlanFactsAfterHaving<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.HavingPredicateInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = PredicateStateFacts<PlanPredicateStateAfterHaving<PlanValue, Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
-export type PlanPredicateStateAfterJoin<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.PredicateInput,
-  Kind extends QueryAst.JoinKind,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = Kind extends "inner"
-  ? AssumePredicateStateTrue<
-      CoreQuery.PredicateStateOfPlan<PlanValue>,
-      DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    >
-  : CoreQuery.PredicateStateOfPlan<PlanValue>
-
-export type PlanAssumptionsAfterJoin<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.PredicateInput,
-  Kind extends QueryAst.JoinKind,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = PredicateStateFormula<PlanPredicateStateAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
-export type PlanFactsAfterJoin<
-  PlanValue extends CoreQuery.Plan.Any,
-  Predicate extends CoreQuery.PredicateInput,
-  Kind extends QueryAst.JoinKind,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = PredicateStateFacts<PlanPredicateStateAfterJoin<PlanValue, Predicate, Kind, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
 export type ScalarSubqueryInput<
   PlanValue extends CoreQuery.Plan.Any,
   EngineDialect extends string
@@ -737,7 +611,8 @@ export type ScalarSubqueryInput<
   CoreQuery.ScalarOutputOfPlan<PlanValue> extends never ? never : unknown
 )
 
-export type AstBackedExpression<
+/** Keep the AST symbol inside a named type in downstream declaration files. */
+export interface AstBackedExpression<
   Runtime,
   Db extends Expression.DbType.Any,
   Nullable extends Expression.Nullability,
@@ -745,14 +620,7 @@ export type AstBackedExpression<
   Aggregation extends Expression.ScalarKind,
   Dependencies extends Expression.BindingId,
   Ast extends ExpressionAst.Any
-> = Expression.Scalar<
-  Runtime,
-  Db,
-  Nullable,
-  Dialect,
-  Aggregation,
-  Dependencies
-> & {
+> extends Expression.Scalar<Runtime, Db, Nullable, Dialect, Aggregation, Dependencies> {
   readonly [ExpressionAst.TypeId]: Ast
 }
 
@@ -805,10 +673,7 @@ export type VariadicBooleanExpression<
 export type CaseBranch<
   Predicate extends Expression.Any = Expression.Any,
   Then extends Expression.Any = Expression.Any
-> = {
-  readonly when: Predicate
-  readonly then: Then
-}
+> = ExpressionAst.CaseBranchNode<Predicate, Then>
 
 export type CasePredicateUnion<Branches extends readonly CaseBranch[]> =
   Branches[number] extends CaseBranch<infer Predicate extends Expression.Any, any> ? Predicate : never
@@ -826,14 +691,6 @@ export type CaseNullabilityOfUnion<Value extends Expression.Any> =
     ? Extract<Expression.NullabilityOf<Value>, "maybe"> extends never ? "always" : "maybe"
     : Exclude<Expression.NullabilityOf<Value>, "never"> extends never ? "never" : "maybe"
 
-export type CaseAstBranches<
-  Branches extends readonly CaseBranch[]
-> = {
-  readonly [K in keyof Branches]: Branches[K] extends CaseBranch<infer Predicate extends Expression.Any, infer Then extends Expression.Any>
-    ? ExpressionAst.CaseBranchNode<Predicate, Then>
-    : never
-} & readonly ExpressionAst.CaseBranchNode[]
-
 export type CaseResults<Branches extends readonly CaseBranch[], Else extends Expression.Any> =
   CaseResultUnion<Branches> | Else
 
@@ -848,7 +705,7 @@ export type CaseExpression<Branches extends readonly CaseBranch[], Else extends 
   CoreQuery.NormalizeDialect<CoreQuery.DialectOf<CaseInputs<Branches, Else>>>,
   MergeAggregationUnion<CaseInputs<Branches, Else>>,
   CoreQuery.DependenciesOf<CaseInputs<Branches, Else>>,
-  ExpressionAst.CaseNode<CaseAstBranches<Branches>, Else>
+  ExpressionAst.CaseNode<Branches, Else>
 >
 
 export type CaseBuilder<

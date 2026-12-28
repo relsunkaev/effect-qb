@@ -49,11 +49,16 @@ compiled.bind({ id: 1 })
 // @ts-expect-error unexpected input name
 compiled.bind({ id: key, foo: key })
 const extra = { id: key, other: key }
+declare const maybeExtra: typeof input | typeof extra
+// @ts-expect-error every possible input must declare only known names
+compiled.bind(maybeExtra)
 // @ts-expect-error validate the names of variables as well as object literals
 compiled.bind(extra)
 // @ts-expect-error effectful binding checks names as well
 compiled.bindEffect(extra)
 const prepared = Pg.Executor.make().prepare(find)
+// @ts-expect-error a union cannot hide an undeclared parameter from the executor
+prepared.execute(maybeExtra)
 const result = prepared.execute(input)
 const rows: Effect.Success<typeof result> = [row]
 void rows

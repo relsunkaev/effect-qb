@@ -2274,7 +2274,7 @@ const readDocs = Query.select({
 }).pipe(Query.from(docs))
 
 const rendered = My.Renderer.make().render(readDocs)
-// select `docs`.`id` as `id`, json_unquote(json_extract(`docs`.`payload`, ?)) as `title` from `docs`
+// MySQL preserves JSON null as SQL NULL and unquotes the title as text.
 ```
 
 Use root `Json` for portable JSON access and construction. Reach for `My.Json`
@@ -2313,7 +2313,7 @@ const readDocs = Query.select({
 }).pipe(Query.from(docs))
 
 const rendered = Sq.Renderer.make().render(readDocs)
-// select "docs"."id" as "id", json_extract("docs"."payload", ?) as "city" from "docs"
+// SQLite returns SQL text for Json.text, including numeric and boolean paths.
 ```
 
 Use root `Json` for portable JSON access and construction. Reach for `Sq.Json`

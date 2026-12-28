@@ -18,6 +18,9 @@
     "test/public/integration/sqlite.integration.ts",
     "test/public/integration/sql-compilation.integration.ts",
     "test/public/integration/json-merge.integration.ts",
+    "test/public/integration/json-text.integration.ts",
+    "test/public/integration/mysql-json-scalar.integration.ts",
+    "test/public/integration/postgres-catalog.integration.ts",
     "test/public/integration/postgres-transaction-bulk.integration.ts"
   ],
   "exclude": [

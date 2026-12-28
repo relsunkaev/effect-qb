@@ -268,19 +268,19 @@ type NullabilityOfStringInput<Value extends StringExpressionInput> = Expression.
 export type RequiredFromDependencies<Dependencies extends Expression.BindingId> = Dependencies
 
 type LiteralGroupingKey<Value> =
-  Value extends string ? `string:${Value}` :
+  Value extends string ? `string:${EscapeGroupingText<Value>}` :
     Value extends number ? `number:${Value}` :
       Value extends boolean ? `boolean:${Value}` :
         Value extends null ? "null" :
           Value extends Date ? `date:${string}` :
             "unknown"
 
-type JoinGroupingKeys<Keys extends readonly string[]> = Keys extends readonly []
+type ArgumentGroupingKeys<Args extends readonly Expression.Any[]> = Args extends readonly []
   ? ""
-  : Keys extends readonly [infer Head extends string]
-    ? Head
-    : Keys extends readonly [infer Head extends string, ...infer Tail extends readonly string[]]
-      ? `${Head},${JoinGroupingKeys<Tail>}`
+  : Args extends readonly [infer Head extends Expression.Any]
+    ? GroupingKeyOfExpression<Head>
+    : Args extends readonly [infer Head extends Expression.Any, ...infer Tail extends readonly Expression.Any[]]
+      ? `${GroupingKeyOfExpression<Head>},${ArgumentGroupingKeys<Tail>}`
       : string
 
 type EscapeGroupingBackslashes<Value extends string> = string extends Value
@@ -354,6 +354,8 @@ type JsonPathGroupingKey<Segments extends readonly any[]> = Segments extends rea
       ? `${JsonSegmentGroupingKey<Head>},${JsonPathGroupingKey<Tail>}`
       : string
 
+type GroupingFlag<Flag extends boolean> = boolean extends Flag ? "dynamic" : Flag
+
 type JsonOpaquePathGroupingKey<Value> =
   Value extends JsonPath.Path<infer Segments extends readonly JsonPath.CanonicalSegment[]>
     ? `jsonpath:${JsonPathGroupingKey<Segments>}` :
@@ -401,38 +403,43 @@ export type GroupingKeyOfAst<Ast extends ExpressionAst.Any> =
     : Ast extends ExpressionAst.CollateNode<infer Value extends Expression.Any, infer Collation extends readonly [string, ...string[]]>
       ? `collate(${GroupingKeyOfExpression<Value>},${JsonStringKeysGroupingKey<Collation>})`
     : Ast extends ExpressionAst.FunctionCallNode<infer Name extends string, infer Args extends readonly Expression.Any[]>
-      ? `function(${EscapeGroupingText<Name>},${JoinGroupingKeys<{
-          readonly [K in keyof Args]: Args[K] extends Expression.Any ? GroupingKeyOfExpression<Args[K]> : never
-        } & readonly string[]>})`
+      ? `function(${EscapeGroupingText<Name>},${ArgumentGroupingKeys<Args>})`
     : Ast extends ExpressionAst.CustomSqlNode
-      ? string
+      ? Ast extends {
+          readonly routineSchema: infer Schema extends string
+          readonly routineName: infer Name extends string
+          readonly arguments: infer Args extends readonly Expression.Any[]
+        }
+        ? `routine(${EscapeGroupingText<Schema>},${EscapeGroupingText<Name>},${ArgumentGroupingKeys<Args>})`
+        : `customSql(${DependenciesOf<Extract<Ast["values"][number], Expression.Any>>})`
     : Ast extends ExpressionAst.UnaryNode<infer Kind extends ExpressionAst.UnaryKind, infer Value extends Expression.Any>
       ? `${Kind}(${GroupingKeyOfExpression<Value>})`
     : Ast extends ExpressionAst.BinaryNode<infer Kind extends ExpressionAst.BinaryKind, infer Left extends Expression.Any, infer Right extends Expression.Any>
       ? `${Kind}(${GroupingKeyOfExpression<Left>},${GroupingKeyOfExpression<Right>})`
       : Ast extends ExpressionAst.VariadicNode<infer Kind extends ExpressionAst.VariadicKind, infer Values extends readonly Expression.Any[]>
-        ? `${Kind}(${JoinGroupingKeys<{
-            readonly [K in keyof Values]: Values[K] extends Expression.Any ? GroupingKeyOfExpression<Values[K]> : never
-          } & readonly string[]>})`
+        ? `${Kind}(${ArgumentGroupingKeys<Values>})`
+        : Ast extends ExpressionAst.JsonSetNode
+          ? `json(jsonSet,${GroupingKeyOfExpression<Ast["base"]>},${GroupingKeyOfExpression<Ast["newValue"]>},${JsonPathGroupingKey<Ast["segments"]>},${GroupingFlag<Ast["createMissing"]>})`
+        : Ast extends ExpressionAst.JsonInsertNode
+          ? `json(jsonInsert,${GroupingKeyOfExpression<Ast["base"]>},${GroupingKeyOfExpression<Ast["insert"]>},${JsonPathGroupingKey<Ast["segments"]>},${GroupingFlag<Ast["insertAfter"]>})`
+        : Ast extends ExpressionAst.JsonDeleteNode
+          ? `json(${Ast["kind"]},${GroupingKeyOfExpression<Ast["base"]>},${JsonPathGroupingKey<Ast["segments"]>})`
+        : Ast extends ExpressionAst.JsonBinaryNode
+          ? `json(${Ast["kind"]},${GroupingKeyOfExpression<Ast["left"]>},${GroupingKeyOfExpression<Ast["right"]>})`
         : Ast extends JsonNode<infer Kind>
           ? Kind extends "jsonGet" | "jsonPath" | "jsonAccess" | "jsonTraverse" | "jsonGetText" | "jsonPathText" | "jsonAccessText" | "jsonTraverseText"
             ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["value"] | Ast["base"] | Ast["left"], Expression.Any>>},${JsonPathGroupingKey<Extract<Ast["segments"] | Ast["path"], readonly any[]>>})`
-            : Kind extends "jsonHasKey" | "jsonKeyExists" | "jsonHasAnyKeys" | "jsonHasAllKeys"
-              ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["value"] | Ast["base"] | Ast["left"], Expression.Any>>},${JsonStringKeysGroupingKey<Extract<Ast["keys"], readonly string[]> & readonly string[]>})`
-              : Kind extends "jsonConcat" | "jsonMerge" | "jsonDelete" | "jsonDeletePath" | "jsonRemove" | "jsonSet" | "jsonInsert"
-                ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["left"] | Ast["base"] | Ast["value"], Expression.Any>>},${GroupingKeyOfExpression<Extract<Ast["right"] | Ast["newValue"] | Ast["insert"], Expression.Any>>},${JsonPathGroupingKey<Extract<Ast["segments"] | Ast["path"], readonly any[]>>})`
-                : Kind extends "jsonPathExists" | "jsonPathMatch"
-                  ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["value"] | Ast["base"], Expression.Any>>},${JsonOpaquePathGroupingKey<Ast["query"] | Ast["path"]>})`
-                  : Kind extends "jsonBuildObject"
-                    ? `json(${Kind},${JsonEntriesGroupingKey<Extract<Ast["entries"], readonly { readonly key: string; readonly value: Expression.Any }[]>>})`
-                    : Kind extends "jsonBuildArray"
-                      ? `json(${Kind},${JoinGroupingKeys<{
-                          readonly [K in keyof Extract<Ast["values"], readonly Expression.Any[]>]:
-                            Extract<Ast["values"], readonly Expression.Any[]>[K] extends Expression.Any ? GroupingKeyOfExpression<Extract<Ast["values"], readonly Expression.Any[]>[K]> : never
-                        } & readonly string[]>})`
-                      : Kind extends "jsonToJson" | "jsonToJsonb" | "jsonTypeOf" | "jsonLength" | "jsonKeys" | "jsonStripNulls"
-                        ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["value"], Expression.Any>>})`
-                    : never
+          : Kind extends "jsonHasKey" | "jsonKeyExists" | "jsonHasAnyKeys" | "jsonHasAllKeys"
+            ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["value"] | Ast["base"] | Ast["left"], Expression.Any>>},${JsonStringKeysGroupingKey<Extract<Ast["keys"], readonly string[]> & readonly string[]>})`
+          : Kind extends "jsonPathExists" | "jsonPathMatch"
+            ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["value"] | Ast["base"], Expression.Any>>},${JsonOpaquePathGroupingKey<Ast["query"] | Ast["path"]>})`
+          : Kind extends "jsonBuildObject"
+            ? `json(${Kind},${JsonEntriesGroupingKey<Extract<Ast["entries"], readonly { readonly key: string; readonly value: Expression.Any }[]>>})`
+          : Kind extends "jsonBuildArray"
+            ? `json(${Kind},${ArgumentGroupingKeys<Extract<Ast["values"], readonly Expression.Any[]>>})`
+          : Kind extends "jsonToJson" | "jsonToJsonb" | "jsonTypeOf" | "jsonLength" | "jsonKeys" | "jsonStripNulls"
+            ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["value"], Expression.Any>>})`
+          : never
         : Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
           ? `case(${BranchGroupingKeys<Branches>};else:${GroupingKeyOfExpression<Else>})`
           : Ast extends ExpressionAst.ExistsNode
@@ -1033,10 +1040,10 @@ export type SourceBaseNameOf<Source extends SourceLike> =
 /** Extracts the outer-scope requirements carried by a source. */
 export type SourceRequiredOf<Source extends SourceLike> =
   Source extends TableLike<any, any> ? never :
-    Source extends { readonly kind: "derived" } ? never :
-      Source extends { readonly kind: "cte" } ? never :
-        Source extends { readonly kind: "lateral"; readonly required: infer Required extends string } ? Required :
-          never
+  Source extends { readonly kind: "lateral"; readonly required: infer Required extends string } ? Required :
+  Source extends { readonly kind: "tableFunction"; readonly [QueryTypeId]?: infer Inputs }
+    ? DependenciesOf<Extract<Inputs, Expression.Any>>
+    : never
 
 /** Helper type used when a correlated source is used before its outer dependencies are in scope. */
 export type SourceRequirementError<
@@ -1300,10 +1307,19 @@ export type PlanDialectOf<
   PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
 > = NormalizeDialect<QueryPlanParts<PlanValue>["dialect"]>
 
-/** Extracts the grouped-source phantom carried by a query plan. */
-export type GroupedOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
-> = QueryPlanState<PlanValue>["grouped"]
+/** A conditional GROUP BY covers an aggregate selection only when every branch groups the key. */
+type GroupedBranches<P extends Plan.Any> = P extends unknown
+  ? QueryPlanState<P>["grouped"] extends never
+    ? SelectionHasAggregate<SelectionOfPlan<P>> extends true ? (key: never) => void : never
+    : (key: QueryPlanState<P>["grouped"]) => void
+  : never
+
+export type GroupedOfPlan<P extends Plan.Any> = [QueryPlanState<P>["grouped"]] extends [never]
+  ? never
+  : GroupedBranches<P> extends (key: infer Common extends string) => void
+    // No common key is different from no GROUP BY. No expression has an empty key.
+    ? [Common] extends [never] ? "" : Common
+    : never
 
 /** Extracts the available-name phantom carried by a query plan. */
 export type ScopedNamesOfPlan<
@@ -1533,12 +1549,11 @@ export type AddJoinRequired<
   Required,
   Available extends Record<string, RowSet.AnySource>,
   JoinedName extends string,
-  Predicate extends PredicateInput | never,
-  Kind extends QueryAst.JoinKind = "inner",
+  Predicate extends Expression.Any,
   SourceRequired extends string = never
 > = Exclude<
-  Required | SourceRequired | (Predicate extends never ? never : RequiredFromInput<Predicate>),
-  AvailableNames<AvailableAfterJoin<Available, JoinedName, Kind>>
+  Required | SourceRequired | Expression.DependenciesOf<Predicate>,
+  AvailableNames<Available> | JoinedName
 >
 
 /** Merges two aggregation kinds through a derived expression. */
@@ -1585,14 +1600,16 @@ export type MergeNullabilityTuple<
   ? MergeNullabilityTuple<Tail, MergeNullability<Current, Expression.NullabilityOf<Head>>>
   : Current
 
-type BooleanOperandNullability<States extends Expression.Nullability> =
+type CombinedNullability<States extends Expression.Nullability> =
   [States] extends ["never"] ? "never" :
     [States] extends ["always"] ? "always" :
       "maybe"
 
 /** AND and OR can produce a Boolean even when one operand is NULL. */
-export type BooleanNullability<Values extends readonly Expression.Any[]> =
-  BooleanOperandNullability<Expression.NullabilityOf<Values[number]>>
+export type BooleanNullability<
+  Values extends readonly Expression.Any[],
+  States extends Expression.Nullability = Expression.NullabilityOf<Values[number]>
+> = CombinedNullability<States | (number extends Values["length"] ? "never" : never)>
 
 /** Dialect union across a tuple of expressions. */
 export type TupleDialect<
@@ -1675,35 +1692,32 @@ type MergeNullabilityStates<
         ? "maybe"
         : "never"
 
-type FoldEffectiveNullability<
+// A union describes alternatives for one argument. Normalize it before folding
+// across different arguments (one guaranteed NULL vs one possibly NULL).
+type OperandNullability<
   Values extends readonly Expression.Any[],
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
-> = Extract<{
-  [K in keyof Values]: Values[K] extends Expression.Any ? EffectiveNullability<Values[K], Available, Assumptions, Facts> : never
-}[number], "always"> extends never
-  ? Extract<{
-      [K in keyof Values]: Values[K] extends Expression.Any ? EffectiveNullability<Values[K], Available, Assumptions, Facts> : never
-    }[number], "maybe"> extends never
-    ? "never"
-    : "maybe"
-  : "always"
+> = {
+  [K in keyof Values]: CombinedNullability<EffectiveNullability<Values[K], Available, Assumptions, Facts>>
+}[number]
+
+type FoldEffectiveNullability<
+  Values extends readonly Expression.Any[],
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext,
+  States = OperandNullability<Values, Available, Assumptions, Facts>
+> = "always" extends States ? "always" : "maybe" extends States ? "maybe" : "never"
 
 type CoalesceEffectiveNullability<
   Values extends readonly Expression.Any[],
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
-  Facts extends PredicateContext
-> = Extract<{
-  [K in keyof Values]: Values[K] extends Expression.Any ? EffectiveNullability<Values[K], Available, Assumptions, Facts> : never
-}[number], "never"> extends never
-  ? Extract<{
-      [K in keyof Values]: Values[K] extends Expression.Any ? EffectiveNullability<Values[K], Available, Assumptions, Facts> : never
-    }[number], "maybe"> extends never
-    ? "always"
-    : "maybe"
-  : "never"
+  Facts extends PredicateContext,
+  States = OperandNullability<Values, Available, Assumptions, Facts>
+> = "never" extends States ? "never" : "maybe" extends States ? "maybe" : "always"
 
 type NullabilityOfOutput<Output> =
   null extends Output
@@ -1888,12 +1902,14 @@ type EffectiveNullabilityFromBase<
             : EffectiveNullabilityFromSources<Value, Available, Assumptions, Facts>
     : EffectiveNullabilityFromSources<Value, Available, Assumptions, Facts>
 
+// A dependency on an absent source does not make an arbitrary expression
+// NULL. Direct columns are narrowed in BaseEffectiveNullability below.
 type EffectiveNullabilityFromSources<
   Value extends Expression.Any,
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
-> = HasAbsentSource<DependenciesOf<Value>, Available, Assumptions, Facts> extends true ? "always"
+> = HasAbsentSource<DependenciesOf<Value>, Available, Assumptions, Facts> extends true ? "maybe"
   : HasOptionalSource<DependenciesOf<Value>, Available> extends true ? "maybe"
     : Expression.NullabilityOf<Value>
 
@@ -1923,21 +1939,8 @@ type CaseOutputOf<
   ...infer Tail extends readonly ExpressionAst.CaseBranchNode[]
 ]
   ? Head extends ExpressionAst.CaseBranchNode<infer Predicate extends Expression.Any, infer Then extends Expression.Any>
-    ? CaseBranchDecision<Assumptions, Predicate> extends "skip"
-      ? CaseOutputOf<Tail, Else, Available, Assumptions, Facts>
-      : CaseBranchDecision<Assumptions, Predicate> extends "take"
-        ? FormulaOfPredicate<Predicate> extends infer BranchFormula extends PredicateFormula
-          ? ExpressionOutput<
-              Then,
-              EffectiveAvailable<
-                Available,
-                CaseBranchAssumeTrue<Assumptions, Predicate>,
-                AssumeFactsTrue<Facts, BranchFormula>
-              >,
-              CaseBranchAssumeTrue<Assumptions, Predicate>,
-              AssumeFactsTrue<Facts, BranchFormula>
-            >
-          : never
+    ? CaseBranchDecision<Assumptions, Predicate> extends infer Decision
+      ? Decision extends "skip" ? CaseOutputOf<Tail, Else, Available, Assumptions, Facts>
         : FormulaOfPredicate<Predicate> extends infer BranchFormula extends PredicateFormula
           ? ExpressionOutput<
               Then,
@@ -1948,15 +1951,14 @@ type CaseOutputOf<
               >,
               CaseBranchAssumeTrue<Assumptions, Predicate>,
               AssumeFactsTrue<Facts, BranchFormula>
-            > |
-            CaseOutputOf<
-              Tail,
-              Else,
-              Available,
-              CaseBranchAssumeFalse<Assumptions, Predicate>,
-              AssumeFactsFalse<Facts, BranchFormula>
             >
+            // A WHEN predicate can fall through on UNKNOWN as well as FALSE.
+            | (Decision extends "take" ? never
+                : EffectiveNullability<Predicate, Available, Assumptions, Facts> extends "never"
+                  ? CaseOutputOf<Tail, Else, Available, CaseBranchAssumeFalse<Assumptions, Predicate>, AssumeFactsFalse<Facts, BranchFormula>>
+                  : CaseOutputOf<Tail, Else, Available, Assumptions, Facts>)
           : never
+      : never
     : never
   : ExpressionOutput<Else, EffectiveAvailable<Available, Assumptions, Facts>, Assumptions, Facts>
 
@@ -1977,54 +1979,58 @@ type EffectiveNullabilityOfAst<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula = TrueAssumptions,
   Facts extends PredicateContext = EmptyFacts
-> = Ast extends {
-  readonly kind: "customSql"
-  readonly resultNullability: infer Mode
-  readonly arguments: infer Inputs extends readonly Expression.Any[]
-}
-  ? Mode extends "propagate"
-    ? FoldEffectiveNullability<Inputs, Available, Assumptions, Facts>
-    : Expression.NullabilityOf<Value>
-  : Ast extends { readonly kind: "jsonBuildObject" | "jsonBuildArray" }
-  ? "never"
-  : Ast extends ExpressionAst.ColumnNode<any, any>
+> = Ast extends ExpressionAst.ColumnNode<any, any>
   ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
-  : Ast extends ExpressionAst.LiteralNode<any> | ExpressionAst.ParameterNode
-    ? Expression.NullabilityOf<Value>
-    : Ast extends ExpressionAst.WindowNode<infer Function, infer Input, any, any>
-      ? Function extends "firstValue" | "lastValue"
-        ? Input extends Expression.Any
-          ? Expression.NullabilityOf<Value> extends "never"
-            ? HasOptionalSource<DependenciesOf<Input>, Available> extends true ? "maybe" : "never"
-            : Expression.NullabilityOf<Value>
-          : Expression.NullabilityOf<Value>
+  : Ast extends { readonly kind: "literal" | "parameter" | "scalarSubquery" | "inSubquery" | "comparisonAny" | "comparisonAll" }
+  ? Expression.NullabilityOf<Value>
+  : Ast extends { readonly kind: "jsonBuildObject" | "jsonBuildArray" | "exists" | "isDistinctFrom" | "isNotDistinctFrom" | "isNull" | "isNotNull" | "count" }
+  ? "never"
+  : Ast extends {
+      readonly kind: "customSql"
+      readonly resultNullability: infer Mode
+      readonly arguments: infer Inputs extends readonly Expression.Any[]
+    }
+  ? Mode extends "propagate" ? FoldEffectiveNullability<Inputs, Available, Assumptions, Facts> : Expression.NullabilityOf<Value>
+  : Ast extends { readonly kind: ExpressionAst.JsonKeyPredicateKind | "jsonPathExists"; readonly base: infer Base extends Expression.Any }
+  ? Ast extends { readonly query: string } ? EffectiveNullability<Base, Available, Assumptions, Facts>
+    : Ast extends { readonly query: infer Query extends Expression.Any }
+      ? MergeNullability<EffectiveNullability<Base, Available, Assumptions, Facts>, EffectiveNullability<Query, Available, Assumptions, Facts>>
+      : EffectiveNullability<Base, Available, Assumptions, Facts>
+  : Ast extends { readonly kind: "cast" | "collate" | "upper" | "lower" | "not" | "abs" | "negate" | "round"; readonly value: infer Input extends Expression.Any }
+  ? Expression.Any extends Input ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+    : EffectiveNullability<Input, Available, Assumptions, Facts>
+  : Ast extends ExpressionAst.WindowNode<infer Function, infer Input, any, any>
+  ? Function extends "firstValue" | "lastValue"
+    ? Input extends Expression.Any
+      ? Expression.NullabilityOf<Value> extends "never"
+        ? EffectiveNullability<Input, Available, Assumptions, Facts> extends "never" ? "never" : "maybe"
         : Expression.NullabilityOf<Value>
-      : Ast extends ExpressionAst.UnaryNode<infer Kind, infer UnaryValue extends Expression.Any>
-        ? Kind extends "upper" | "lower" | "not"
-          ? EffectiveNullability<UnaryValue, Available, Assumptions, Facts>
-          : Kind extends "isNull" | "isNotNull" | "count"
-            ? "never"
-            : Expression.NullabilityOf<Value>
-        : Ast extends ExpressionAst.BinaryNode<"eq", infer Left extends Expression.Any, infer Right extends Expression.Any>
-          ? EffectiveNullability<Left, Available, Assumptions, Facts> extends "never"
-            ? EffectiveNullability<Right, Available, Assumptions, Facts> extends "never" ? "never" : "maybe"
-            : "maybe"
-          : Ast extends JsonMergeNode<infer Dialect, infer Left, infer Right>
-            ? MergeNullability<
-                JsonMergeOperandNullability<Dialect, Left, Available, Assumptions, Facts>,
-                JsonMergeOperandNullability<Dialect, Right, Available, Assumptions, Facts>
-              >
-            : Ast extends ExpressionAst.VariadicNode<infer Kind, infer Values extends readonly Expression.Any[]>
-              ? Kind extends "coalesce"
-                ? CoalesceEffectiveNullability<Values, Available, Assumptions, Facts>
-                : Kind extends "and" | "or"
-                  ? BooleanOperandNullability<EffectiveNullability<Values[number], Available, Assumptions, Facts>>
-                  : Kind extends "concat"
-                    ? FoldEffectiveNullability<Values, Available, Assumptions, Facts>
-                    : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
-              : Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
-                ? NullabilityOfOutput<CaseOutputOf<Branches, Else, Available, Assumptions, Facts>>
-              : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+      : Expression.NullabilityOf<Value>
+    : Expression.NullabilityOf<Value>
+  : Ast extends ExpressionAst.UnaryNode
+  ? Expression.NullabilityOf<Value>
+  : Ast extends ExpressionAst.BinaryNode<infer Kind, infer Left, infer Right>
+  ? Kind extends "divide" | "modulo"
+    ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+    : MergeNullability<EffectiveNullability<Left, Available, Assumptions, Facts>, EffectiveNullability<Right, Available, Assumptions, Facts>>
+  : Ast extends JsonMergeNode<infer Dialect, infer Left, infer Right>
+  ? MergeNullability<
+      JsonMergeOperandNullability<Dialect, Left, Available, Assumptions, Facts>,
+      JsonMergeOperandNullability<Dialect, Right, Available, Assumptions, Facts>
+    >
+  : Ast extends ExpressionAst.VariadicNode<infer Kind, infer Values>
+  ? Kind extends "coalesce" ? CoalesceEffectiveNullability<Values, Available, Assumptions, Facts>
+    : Kind extends "concat" ? FoldEffectiveNullability<Values, Available, Assumptions, Facts>
+    : Kind extends "and" | "or" ? BooleanNullability<Values, OperandNullability<Values, Available, Assumptions, Facts>>
+    : EffectiveNullability<Values[0], Available, Assumptions, Facts> extends "always" ? "always"
+    : BooleanNullability<Values, OperandNullability<Values, Available, Assumptions, Facts>>
+  : Ast extends ExpressionAst.CaseNode<infer Branches, infer Else>
+  ? NullabilityOfOutput<CaseOutputOf<Branches, Else, Available, Assumptions, Facts>>
+  : Ast extends { readonly base: infer Base extends Expression.Any }
+    | { readonly kind: "jsonTypeOf" | "jsonLength" | "jsonKeys" | "jsonStripNulls"; readonly value: infer Base extends Expression.Any }
+  ? EffectiveNullability<Base, Available, Assumptions, Facts> extends "always" ? "always"
+    : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
+  : BaseEffectiveNullability<Value, Available, Assumptions, Facts>
 
 export type EffectiveNullability<
   Value extends Expression.Any,
@@ -2394,26 +2400,31 @@ type InsertHasOptionalDefaults<
     : false
   : false
 
+// Validate each possible selection against the keys in that same branch.
+type BranchAggregationValid<P extends Plan.Any> = P extends unknown
+  ? IsAggregationCompatibleSelection<SelectionOfPlan<P>, QueryPlanState<P>["grouped"]>
+  : never
+
 /** Narrows a query plan to aggregate-compatible selections. */
 export type AggregationCompatiblePlan<
   PlanValue extends Plan.Any
-> = IsAggregationCompatibleSelection<SelectionOfPlan<PlanValue>, GroupedOfPlan<PlanValue>> extends true
+> = BranchAggregationValid<PlanValue> extends true
   ? PlanValue
   : AggregationCompatibilityError<PlanValue>
+
+type CompleteSources<P extends Plan.Any> = HasKnownOutstanding<RequiredOfPlan<P>> extends true
+  ? SourceCompletenessError<P, Extract<RequiredOfPlan<P>, string>>
+  : AggregationCompatiblePlan<P>
 
 /** Narrows a query plan to aggregate-compatible, source-complete plans. */
 export type CompletePlan<PlanValue extends Plan.Any> =
   StatementOfPlan<PlanValue> extends "insert"
-    ? InsertSourceStateOfPlan<PlanValue> extends "missing"
+    ? "missing" extends InsertSourceStateOfPlan<PlanValue>
       ? InsertHasOptionalDefaults<PlanValue> extends true
-        ? PlanValue
+        ? CompleteSources<PlanValue>
         : InsertSourceCompletenessError<PlanValue>
-      : HasKnownOutstanding<RequiredOfPlan<PlanValue>> extends true
-        ? SourceCompletenessError<PlanValue, Extract<RequiredOfPlan<PlanValue>, string>>
-        : IsAggregationCompatibleSelection<SelectionOfPlan<PlanValue>, GroupedOfPlan<PlanValue>> extends true ? PlanValue : AggregationCompatibilityError<PlanValue>
-    : HasKnownOutstanding<RequiredOfPlan<PlanValue>> extends true
-      ? SourceCompletenessError<PlanValue, Extract<RequiredOfPlan<PlanValue>, string>>
-      : IsAggregationCompatibleSelection<SelectionOfPlan<PlanValue>, GroupedOfPlan<PlanValue>> extends true ? PlanValue : AggregationCompatibilityError<PlanValue>
+      : CompleteSources<PlanValue>
+    : CompleteSources<PlanValue>
 
 /** Whether a plan dialect is compatible with a target engine dialect. */
 type IsDialectCompatible<
@@ -2454,9 +2465,13 @@ export type DialectCompatiblePlan<
       }
   : DialectCompatibilityError<PlanValue, EngineDialect>
 
-// Portable set operators compose requirements. The target renderer validates the combined plan.
-type SetOperand<PlanValue extends Plan.Any, EngineDialect extends string> =
-  IsDialectCompatible<PlanDialectOf<PlanValue>, EngineDialect> extends true
+// A portable operator can combine standard SQL with one concrete engine.
+// Normalizing both sides turns conflicting engines into a dialect error.
+type SetOperand<PlanValue extends Plan.Any, EngineDialect extends string, OtherDialect extends string = never> =
+  IsDialectCompatible<
+    NormalizeDialect<PlanDialectOf<PlanValue> | OtherDialect>,
+    EngineDialect extends "standard" ? SupportedDialect : EngineDialect
+  > extends true
     ? CompletePlan<PlanValue>
     : DialectCompatibilityError<PlanValue, EngineDialect>
 
@@ -2474,7 +2489,7 @@ type NestedPlanStatementError<
 export type DialectCompatibleNestedPlan<
   PlanValue extends Plan.Any,
   EngineDialect extends string
-> = IsDialectCompatible<PlanDialectOf<PlanValue>, EngineDialect> extends true
+> = IsDialectCompatible<PlanDialectOf<PlanValue>, EngineDialect extends "standard" ? SupportedDialect : EngineDialect> extends true
   ? StatementOfPlan<PlanValue> extends SelectLikeStatement
     ? AggregationCompatiblePlan<PlanValue>
     : NestedPlanStatementError<PlanValue>
@@ -2556,7 +2571,7 @@ export type SetCompatibleRightPlan<
   EngineDialect extends string
 > = StatementOfPlan<Right> extends SetOperandStatement
   ? IsSameSelection<Left, Right> extends true
-    ? SetOperand<Right, EngineDialect>
+    ? SetOperand<Right, EngineDialect, PlanDialectOf<Left>>
     : SetOperandShapeError<Left, Right>
   : SetOperandStatementError<Right>
 

@@ -266,16 +266,17 @@ export const mergeManyDependencies = <Values extends readonly Expression.Any[]>(
     {}
   ) as Record<TupleDependencies<Values>, true>
 
-/**
- * Collects the required table names referenced by a runtime selection object.
- *
- * This mirrors the `ExtractRequired<...>` type-level computation so runtime plan
- * metadata stays aligned with the static model.
- */
-export const extractRequiredRuntime = (selection: SelectionShape): readonly string[] => {
+// A portable clause never masks an engine-specific expression or source.
+// Analysis still visits every node to detect conflicting engines.
+export const concreteDialect = (...dialects: readonly (string | undefined)[]): string =>
+  dialects.find(dialect => dialect !== undefined && dialect !== "standard") ?? "standard"
+
+/** Collect the inputs and engine of a projection in one walk. */
+export const selectionMetadata = (selection: SelectionShape, dialect = "standard") => {
   const required = new Set<string>()
   const visit = (value: SelectionShape): void => {
     if (Expression.TypeId in value) {
+      if (dialect === "standard") dialect = value[Expression.TypeId].dialect
       for (const tableName of Object.keys(value[Expression.TypeId].dependencies)) {
         required.add(tableName)
       }
@@ -286,7 +287,7 @@ export const extractRequiredRuntime = (selection: SelectionShape): readonly stri
     }
   }
   visit(selection)
-  return [...required]
+  return { required: [...required], dialect }
 }
 
 /** Extracts the single top-level expression from a scalar subquery selection. */

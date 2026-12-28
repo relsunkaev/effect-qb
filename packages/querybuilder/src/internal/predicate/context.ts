@@ -1,4 +1,4 @@
-import type { EqColumnAtom, EqLiteralAtom, LiteralSetAtom, NeqLiteralAtom, NonNullAtom, NullAtom, PredicateAtom, UnknownAtom } from "./atom.js"
+import type { EqColumnAtom, EqLiteralAtom, LiteralSetAtom, NeqLiteralAtom, NonNullAtom, NullAtom, PredicateAtom, StrictComparisonAtom, UnknownAtom } from "./atom.js"
 import type { AllFormula, AnyFormula, AtomFormula, FalseFormula, NotFormula, PredicateFormula, TrueFormula } from "./formula.js"
 
 type Polarity = "positive" | "negative"
@@ -200,7 +200,7 @@ type AddNonNull<
   Ctx["literalSets"],
   Ctx["jsonLiteralSets"],
   Ctx["sourceNames"] | SourceNameOfKey<Key>,
-  Key extends Ctx["nullKeys"] ? true : Ctx["contradiction"],
+  [Extract<Key, Ctx["nullKeys"]>] extends [never] ? Ctx["contradiction"] : true,
   Ctx["unknown"]
 >
 
@@ -334,9 +334,11 @@ type ApplyAtom<
             ? AddLiteralSet<Ctx, Key, Values>
             : Atom extends EqColumnAtom<infer Left extends string, infer Right extends string>
               ? ApplyEqColumn<Ctx, Left, Right>
-              : Atom extends UnknownAtom<any>
-                ? MarkUnknown<Ctx>
-                : Ctx
+              : Atom extends StrictComparisonAtom<infer Keys extends string>
+                ? AddNonNull<Ctx, Keys>
+                : Atom extends UnknownAtom<any>
+                  ? MarkUnknown<Ctx>
+                  : Ctx
 
 type ApplyNegativeAtom<
   Ctx extends AnyContext,
@@ -354,9 +356,11 @@ type ApplyNegativeAtom<
             ? AddNonNull<Ctx, Key>
             : Atom extends EqColumnAtom<infer Left extends string, infer Right extends string>
               ? AddNonNull<AddNonNull<Ctx, Left>, Right>
-              : Atom extends UnknownAtom<any>
-                ? MarkUnknown<Ctx>
-                : Ctx
+              : Atom extends StrictComparisonAtom<infer Keys extends string>
+                ? AddNonNull<Ctx, Keys>
+                : Atom extends UnknownAtom<any>
+                  ? MarkUnknown<Ctx>
+                  : Ctx
 
 type FramesFromItems<
   Items extends readonly PredicateFormula[],

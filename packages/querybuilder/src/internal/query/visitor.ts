@@ -48,6 +48,8 @@ export interface QueryVisitor {
   readonly statement?: (scope: QueryScope, plan: Plan.Any) => void
   readonly source?: (scope: QueryScope, clause: SourceClause, role: SourceRole, structured: Source | undefined) => void
   readonly cte?: (scope: QueryScope, cte: Cte) => void
+  readonly columnDefinition?: (field: Table.AnyTable[typeof Table.TypeId]["fields"][string]) => void
+  readonly tableOption?: (option: Table.AnyTable[typeof Table.OptionsSymbol][number]) => void
   readonly expression?: (scope: QueryScope, value: Expression.Any, node: ExpressionAst.Any) => void
   readonly parameter?: (scope: QueryScope, name?: string) => void
   readonly opaque?: (scope: QueryScope) => void
@@ -187,11 +189,13 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
         else if (value !== undefined) visitor.opaque?.(scope)
       }
       for (const field of Object.values(table[Table.TypeId].fields)) {
+        visitor.columnDefinition?.(field)
         ddlExpression(field.metadata.generatedValue ?? field.metadata.defaultValue)
       }
       // Only inspect already-resolved constraints. Never call user-provided predicate builders.
       const options = table[Table.OptionsSymbol]
-      for (const option of Array.isArray(options) ? options : []) {
+      for (const option of Array.isArray(options) ? options : [options]) {
+        visitor.tableOption?.(option)
         if (option?.kind === "check") ddlExpression(option.predicate)
       }
     }

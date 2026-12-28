@@ -90,12 +90,25 @@ The schema describes a **decoded** row. Whole JSON columns retain their Effect
 transforms, so stock is a number here. Selecting a JSON path returns the stored
 shape. Validation of a decoded row does not decode it a second time.
 
+Key and path existence checks return SQL `NULL` for a SQL `NULL` document.
+An absent key in a present document returns `false`. For mutations, a lone
+boolean flag in `Json.set(value, { createMissing: false })` or
+`Json.insert(value, { insertAfter: true })` configures a piped operation.
+To store the flag object itself, use an explicit destination, for example
+`Json.set(doc, Json.key("options"), { createMissing: false })`.
+
 For a custom driver, `projection.decode(bound, flatRow, options)` and
 `projection.decodeRows(bound, flatRows, options)` take the current rendered
 layout and invocation. Built-in executors already handle this step.
 Per-plan metadata includes aliases, nested paths, codecs, origins and
 nullability. Invocation parameters and stream offsets belong to individual
 runs. A stream can fail after earlier rows have been delivered.
+
+Some native driver types need a mapping at the result boundary. For example,
+with `@effect/sql-pg` use
+`Pg.Executor.make({ valueMappings: { bit: { selectSql: sql => "(" + sql + ")::text" } } })`
+to read PostgreSQL `bit` as a string while keeping the original SQL type in
+predicates and calculations.
 
 ## Opt into execution policies
 

@@ -22,6 +22,6 @@ const readDocs = Query.select({
 }).pipe(Query.from(docs))
 
 const rendered = Sq.Renderer.make().render(readDocs)
-// select "docs"."id" as "id", json_extract("docs"."payload", ?) as "city" from "docs"
+// SQLite returns SQL text for Json.text, including numeric and boolean paths.
 
 export {};

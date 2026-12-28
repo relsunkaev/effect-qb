@@ -136,6 +136,26 @@ describe("query analysis", () => {
     expect(Q.analyze(Q.dropTable(docs)).extensions).toEqual([])
   })
 
+  test("finds extensions in nested type witnesses and UNNEST's implicit target casts", () => {
+    const ci = Pg.Type.define({ name: "citext", extension: "citext", schema: Schema.String })
+    const app = Pg.Schema.make("app")
+    const label = app.domain("label", ci.column())
+    const docs = app.table("docs", {
+      id: Column.int(),
+      title: ci.column(),
+      tags: label.column().pipe(Pg.Column.array())
+    })
+    const all = Q.select({ tags: docs.tags }).pipe(Q.from(docs))
+    const ids = Q.select({ id: docs.id }).pipe(Q.from(docs))
+    const titles = app.table("titles", { title: ci.column() })
+    const bulk = Q.insert(titles).pipe(Q.from(Q.unnest({ title: ["a", "b"] }, "entries")))
+    expect(Q.analyze(all).extensions).toEqual(["citext"])
+    expect(Q.analyze(ids).extensions).toEqual([])
+    expect(Q.analyze(Q.createTable(docs)).extensions).toEqual(["citext"])
+    expect(Q.analyze(bulk).extensions).toEqual(["citext"])
+    expect(Pg.Renderer.make().render(bulk).sql).toContain("as citext[]")
+  })
+
   test("advancing a PostgreSQL sequence writes on SELECT but defining a default does not execute it", () => {
     const sequence = Pg.Schema.make("audit").sequence("ids")
     const next = Pg.Function.nextVal(sequence)
@@ -162,6 +182,9 @@ describe("query analysis", () => {
     for (const plan of [
       remove, remove.pipe(Q.where(Q.andAll([]))), remove.pipe(Q.where(unconditional)),
       remove.pipe(Q.where(Q.eq(people.id, people.id))), remove.pipe(Q.where(Q.gt(1, 0))),
+      remove.pipe(Q.where(Q.gte(people.id, people.id))), remove.pipe(Q.where(Q.lte(people.id, people.id))),
+      remove.pipe(Q.where(Q.not(Q.gt(people.id, people.id)))), remove.pipe(Q.where(Q.not(Q.lt(people.id, people.id)))),
+      remove.pipe(Q.where(Q.or(Q.eq(people.id, 3), Q.neq(people.id, 3)))),
       remove.pipe(Q.where(Q.not(Q.isNull(people.id))))
     ]) {
       expect(Q.analyze(plan).unboundedMutations).toEqual([{ statement: "delete", tables: ["people"] }])
@@ -172,6 +195,11 @@ describe("query analysis", () => {
     expect(Q.analyze(update.pipe(Q.where(Q.eq(people.id, 1)))).unboundedMutations).toEqual([])
     const items = Table.make("items", { label: Column.text().pipe(Column.nullable) })
     expect(Q.analyze(Q.delete(items).pipe(Q.where(Q.eq(items.label, items.label)))).unboundedMutations).toEqual([])
+    const byLabel = Q.or(Q.eq(items.label, "a"), Q.neq(items.label, "a"))
+    expect(Q.analyze(Q.delete(items).pipe(Q.where(byLabel))).unboundedMutations).toEqual([])
+    const allLabels = Q.or(Q.isNull(items.label), Q.isNotNull(items.label))
+    expect(Q.analyze(Q.delete(items).pipe(Q.where(allLabels))).unboundedMutations).toHaveLength(1)
+    expect(Q.analyze(remove.pipe(Q.where(Q.or(Q.eq(people.id, 1), Q.neq(people.id, 2))))).unboundedMutations).toEqual([])
     expect(Q.analyze(Q.truncate(people)).unboundedMutations).toEqual([{ statement: "truncate", tables: ["people"] }])
   })
 
@@ -206,13 +234,15 @@ describe("query analysis", () => {
       yield* db.execute(Q.insert(people, { id: 1, name: "a" }))
       yield* db.execute(Q.insert(people, { id: 2, name: "b" }))
       const error = yield* Effect.flip(db.prepare(dangerous).execute({ enabled: true }))
+      const sameId = yield* Effect.flip(db.execute(Q.delete(people).pipe(Q.where(Q.gte(people.id, people.id)))))
       yield* db.execute(Q.delete(people).pipe(Q.where(Q.eq(1, 2))))
       const before = yield* db.execute(ids.pipe(Q.orderBy(people.id)))
       yield* db.prepare(byId).execute({ id: 2 })
-      return { error, before, after: yield* db.execute(ids) }
+      return { error, sameId, before, after: yield* db.execute(ids) }
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))))
     expect(result).toMatchObject({
       error: { _tag: "QueryPolicyError", policy: "requireMutationFilter" },
+      sameId: { _tag: "QueryPolicyError", policy: "requireMutationFilter" },
       before: [{ id: 1 }, { id: 2 }], after: [{ id: 1 }]
     })
   })

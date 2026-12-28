@@ -61,6 +61,65 @@ test("independent set operands may use the same local name for different CTEs", 
   expect(My.Renderer.make().render(plan).params).toEqual([5, 2])
 })
 
+test("mixed set operators retain operand order, grouping and local limits", () => {
+  const all = Query.select({ id: numbers.id }).pipe(Query.from(numbers))
+  const first = all.pipe(Query.orderBy(numbers.id), Query.limit(1))
+  const last = all.pipe(Query.orderBy(numbers.id, "desc"), Query.limit(1))
+  const plan = Query.intersect(Query.union(first, last), last)
+  expect(rows(Sq.Renderer.make().render(plan))).toEqual([{ id: 6 }])
+  expect(rows(Sq.Renderer.make().render(Query.union(first, Query.intersect(last, first))))).toEqual([{ id: 1 }])
+  for (const renderer of [Pg.Renderer.make(), My.Renderer.make()]) {
+    const rendered = renderer.render(plan)
+    expect(rendered.sql).toStartWith("((select ")
+    expect(rendered.sql).toContain(")) intersect (select ")
+    expect(rendered.params).toEqual([1, 1, 1])
+  }
+})
+
+test("JSON null and SQL NULL stay distinct for direct and explicit mutation literals", () => {
+  const value = Column.json(Schema.NullOr(Schema.String))
+  const docs = Table.make("docs", { payload: value, optional: value.pipe(Column.nullable) })
+  const db = new Database(":memory:")
+  try {
+    db.exec("create table docs(payload json not null, optional json)")
+    for (const input of [null, Query.literal(null)]) {
+      const data = { payload: input, optional: input }
+      for (const plan of [Query.insert(docs, data), Query.update(docs, data)]) {
+        expect(Pg.Renderer.make().render(plan).params).toEqual(["null"])
+        expect(My.Renderer.make().render(plan).params).toEqual(["null"])
+        const { sql, params } = Sq.Renderer.make().render(plan)
+        expect(params).toEqual(["null"])
+        db.query(sql).run(...params as string[])
+        expect(db.query("select json_type(payload) as kind, optional is null as missing from docs").all())
+          .toEqual([{ kind: "null", missing: 1 }])
+      }
+      db.exec("delete from docs")
+    }
+  } finally {
+    db.close()
+  }
+})
+
+test("SQLite disambiguates INSERT SELECT ... ON CONFLICT for plain and compound sources", () => {
+  const dest = Table.make("dest", { id: Column.int().pipe(Column.primaryKey) })
+  const source = Query.select({ id: numbers.id }).pipe(Query.from(numbers))
+  const db = new Database(":memory:")
+  try {
+    db.exec("create table numbers(id int); insert into numbers values(1),(6); create table dest(id int primary key)")
+    for (const select of [source, Query.unionAll(subset, source)]) {
+      const plan = Query.insert(dest).pipe(
+        Query.from(select),
+        Query.onConflict(["id"], { update: { id: Query.excluded(dest.id) } })
+      )
+      const { sql, params } = Sq.Renderer.make().render(plan)
+      db.query(sql).run(...params as number[])
+      expect(db.query("select id from dest order by id").all()).toEqual([{ id: 1 }, { id: 6 }])
+    }
+  } finally {
+    db.close()
+  }
+})
+
 test("PostgreSQL hoists a shared writable CTE once even for sibling subqueries", () => {
   const inserted = Query.insert(numbers, { id: 7 }).pipe(Query.returning({ id: numbers.id }), Query.with("added"))
   const read = Query.select({ id: inserted.id }).pipe(Query.from(inserted))
@@ -106,6 +165,30 @@ test("typed PostgreSQL parameters retain qualified domains and portable array el
   const rendered = Pg.Compiler.compile(statement).bind({ values: [1], blobs: [new Uint8Array([2])] })
   expect(rendered.sql).toContain('cast($1 as "public"."positive"[])')
   expect(rendered.sql).toContain("cast($2 as bytea[])")
+})
+
+test("PostgreSQL array columns lower portable elements without dropping explicit lengths", () => {
+  const table = Table.make("items", {
+    blobs: Column.blob().pipe(Pg.Column.array()),
+    dates: Column.datetime().pipe(Pg.Column.array()),
+    codes: Column.char(4).pipe(Pg.Column.array())
+  })
+  const sql = Pg.Renderer.make().render(Query.createTable(table)).sql
+  expect(sql).toContain('"blobs" bytea[]')
+  expect(sql).toContain('"dates" timestamp[]')
+  expect(sql).toContain('"codes" char(4)[]')
+})
+
+test("UNNEST uses length-preserving input casts and retains a JSON null", () => {
+  const table = Table.make("labels", {
+    code: Column.char(4), payload: Column.json(Schema.NullOr(Schema.Number))
+  })
+  const plan = Query.insert(table).pipe(Query.from(Query.unnest({ code: ["abc"], payload: [null] }, "rows")))
+  const pg = Pg.Renderer.make().render(plan)
+  expect(pg.sql).toContain("cast($1 as pg_catalog.bpchar[])")
+  expect(pg.params).toEqual([["abc"], ["null"]])
+  expect(Sq.Renderer.make().render(plan).params).toEqual(["abc", "null"])
+  expect(My.Renderer.make().render(plan).params).toEqual(["abc", "null"])
 })
 
 test("visible CTEs cannot silently capture an unqualified physical table", () => {
@@ -211,4 +294,16 @@ test("numeric JSON literals retain their declared JSON representation", () => {
   }))
   expect(rendered.sql).toBe('select cast($1 as json) as "direct", to_json(cast($2 as jsonb)) as "expression"')
   expect(rendered.params).toEqual(["1", "1"])
+})
+
+test("PostgreSQL rejects identifier truncation before projection aliases can collide", () => {
+  const name = "a".repeat(63)
+  const boundary = Query.select({ [name]: Query.literal(1) })
+  const collision = Query.select({ [name + "x"]: Query.literal(1), [name + "y"]: Query.literal(2) })
+  const nested = Query.select({ flags: { ["é".repeat(30)]: Query.literal(1) } })
+  const renderer = Pg.Renderer.make()
+  expect(renderer.render(boundary).sql).toContain(name)
+  expect(() => renderer.render(collision)).toThrow("63 bytes")
+  expect(() => Pg.Compiler.compile(nested)).toThrow("63 bytes")
+  expect(Sq.Renderer.make().render(collision).sql).toContain(name + "x")
 })

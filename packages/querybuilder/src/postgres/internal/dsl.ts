@@ -1,6 +1,7 @@
 import type {
   BinaryPredicateExpression as DialectBinaryPredicateExpression,
-  SubqueryPredicateExpression as DialectSubqueryPredicateExpression,
+  ComparableArgs,
+  ComparableInput,
   VariadicPredicateExpression as DialectVariadicPredicateExpression
 } from "../../internal/query/dsl-expression-types.js"
 import type {
@@ -70,11 +71,8 @@ import type {
   NullabilityOfDialectStringInput,
   NumberWindowDependenciesOf,
   NumberWindowDialectOf,
-  OrderedWindowSpecInput,PlanAssumptionsAfterJoin,PlanFactsAfterJoin,ProjectionAliasedExpression,
-  QuantifiedComparisonOperator,
-  RequiredFromDialectInput,
+  OrderedWindowSpecInput,ProjectionAliasedExpression,
   RuntimeCaseBranch,
-  ScalarSubqueryInput,
   TextArgs,
   TextInput,
   VariadicBooleanExpression,
@@ -116,12 +114,12 @@ import {
   isExactJsonPathValue,
   isExactJsonSegmentValue,
   jsonInput,
+  jsonKeyPredicates,
   isJsonPathValue,
   jsonDbTypeOf,
   makeAliasedValuesSource,
   makeColumnReferenceSelection,
   mergeWindowExpressions,
-  renderQuantifiedComparisonAst,
   resolveCaseNullabilityRuntime,
   resolveCoalesceNullabilityRuntime,toMutationValueExpression,
   ValuesInputProto
@@ -129,6 +127,7 @@ import {
 import type {
   DistinctApi,
   GroupByApi,
+  ReturningApi,
   SelectionNestedNonEmptyConstraint,
   SelectionRootObjectConstraint
 } from "../../internal/query/dsl-selection-types.js"
@@ -149,7 +148,8 @@ import type {
   MutationRequiredFromValues,
   NestedMutationRequiredFromValues,
   NestedUpdateValuesNonEmptyConstraint,RequireInsertStatement,
-  RequireMutationStatement,RequireSelectStatement,SourceDialectConstraint,
+  RequireSelectStatement,
+  SourceDialectConstraint,
   UnnestColumnsDialect,
   UnnestColumnsInput,
   UnnestColumnsShapeInput,
@@ -170,8 +170,6 @@ import type { QueryDialectProfile } from "../../internal/query/literal.js"
 import { postgresDatatypes } from "../datatypes/index.js"
 
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
-import type { OperandCompatibilityError } from "../../internal/coercion/errors.js"
-import type { CanCompareDbTypes } from "../../internal/coercion/rules.js"
 import { makeCteSource,makeDerivedSource,makeLateralSource } from "../../internal/derived-table.js"
 import * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
@@ -192,6 +190,7 @@ import * as ProjectionAlias from "../../internal/projection-alias.js"
 import * as QueryAst from "../../internal/query/ast.js"
 import { makeDslPlanRuntime,makeWhere } from "../../internal/query/modifiers.js"
 import { makeDslMutationRuntime } from "../../internal/query/mutations.js"
+import { bindSubqueries } from "../../internal/query/subqueries.js"
 import * as CoreQuery from "../../internal/query/plan.js"
 import {
   groupBy as groupByRuntime,
@@ -215,43 +214,6 @@ type MutationTargetLike = Table.AnyTable<Dialect | "standard">
 type MutationTargetTuple = DialectMutationTargetTuple<MutationTargetLike>
 
 type MutationTargetInput = DialectMutationTargetInput<MutationTargetLike>
-
-type ComparableInput<
-  Left extends CoreQuery.ExpressionInput,
-  Right extends CoreQuery.ExpressionInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any,
-  Operator extends string
-> = CanCompareDbTypes<
-  DialectDbTypeOfInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  DialectDbTypeOfInput<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  Dialect
-> extends true ? Right : OperandCompatibilityError<
-    Operator,
-    DialectDbTypeOfInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    DialectDbTypeOfInput<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    Dialect,
-    "the same db type family"
-  >
-
-type ComparableArgs<
-  Left extends CoreQuery.ExpressionInput,
-  Right extends CoreQuery.ExpressionInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any,
-  Operator extends string
-> = readonly [
-  left: Left,
-  right: Right & ComparableInput<NoInfer<Left>, NoInfer<Right>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
-]
 
 type NumericExpressionDialectInput<
   Value extends CoreQuery.NumericExpressionInput,
@@ -529,7 +491,6 @@ type BinaryPredicateExpression<Left extends CoreQuery.ExpressionInput, Right ext
     Expression.KindOf<DialectAsExpression<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   >> = DialectBinaryPredicateExpression<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Left, Right, Kind, Nullability, Aggregation>
 
-type SubqueryPredicateExpression<Dialect extends string, Aggregation extends Expression.ScalarKind, Dependencies extends Expression.BindingId, Ast extends ExpressionAst.Any> = DialectSubqueryPredicateExpression<BoolDb, Dialect, Aggregation, Dependencies, Ast>
 
 type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInput[], Kind extends ExpressionAst.VariadicKind> = DialectVariadicPredicateExpression<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Values, Kind>
 
@@ -1045,7 +1006,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
       {
         runtime: undefined as unknown as JsonPathOutputOf<StoredOf<Base>, Target, "json.get">,
         dbType: jsonDbTypeOf(base),
-        nullability: undefined as unknown as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.get">>
+        nullability: "maybe" as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.get">>
       },
       {
         kind,
@@ -1089,7 +1050,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
         runtime: undefined as unknown as JsonTextResult<Exclude<JsonPathOutputOf<StoredOf<Base>, Target, "json.text">, JsonPathUsageError<any, any, any, any> | null>> |
           (null extends JsonPathOutputOf<StoredOf<Base>, Target, "json.text"> ? null : never),
         dbType: profile.textDb as TextDb,
-        nullability: undefined as unknown as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.text">>
+        nullability: "maybe" as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.text">>
       },
       {
         kind,
@@ -1121,7 +1082,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
       {
         runtime: undefined as unknown as JsonPathOutputOf<StoredOf<Base>, Target, "json.access">,
         dbType: jsonDbTypeOf(base),
-        nullability: undefined as unknown as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.access">>
+        nullability: "maybe" as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.access">>
       },
       {
         kind: isJsonPathValue(target) || segments.length > 1 ? "jsonTraverse" : "jsonAccess",
@@ -1144,7 +1105,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
       {
         runtime: undefined as unknown as JsonPathOutputOf<StoredOf<Base>, Target, "json.traverse">,
         dbType: jsonDbTypeOf(base),
-        nullability: undefined as unknown as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.traverse">>
+        nullability: "maybe" as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.traverse">>
       },
       {
         kind: "jsonTraverse",
@@ -1168,7 +1129,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
         runtime: undefined as unknown as JsonTextResult<Exclude<JsonPathOutputOf<StoredOf<Base>, Target, "json.accessText">, JsonPathUsageError<any, any, any, any> | null>> |
           (null extends JsonPathOutputOf<StoredOf<Base>, Target, "json.accessText"> ? null : never),
         dbType: profile.textDb as TextDb,
-        nullability: undefined as unknown as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.accessText">>
+        nullability: "maybe" as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.accessText">>
       },
       {
         kind: isJsonPathValue(target) || segments.length > 1 ? "jsonTraverseText" : "jsonAccessText",
@@ -1192,7 +1153,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
         runtime: undefined as unknown as JsonTextResult<Exclude<JsonPathOutputOf<StoredOf<Base>, Target, "json.traverseText">, JsonPathUsageError<any, any, any, any> | null>> |
           (null extends JsonPathOutputOf<StoredOf<Base>, Target, "json.traverseText"> ? null : never),
         dbType: profile.textDb as TextDb,
-        nullability: undefined as unknown as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.traverseText">>
+        nullability: "maybe" as JsonNullabilityOf<JsonPathOutputOf<StoredOf<Base>, Target, "json.traverseText">>
       },
       {
         kind: "jsonTraverseText",
@@ -1218,65 +1179,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     right: Right
   ) => buildBinaryPredicate(left, toJsonValueExpression(right), "containedBy")
 
-  const jsonHasKey = <
-    Base extends JsonExpressionLike<any>,
-    Key extends string
-  >(
-    base: Base,
-    key: Key
-  ) => buildJsonNodeExpression(
-    [base],
-    {
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "never" as const,
-    },
-    {
-      kind: "jsonHasKey",
-      base,
-      keys: [key]
-    }
-  )
-
-  const jsonHasAnyKeys = <
-    Base extends JsonExpressionLike<any>,
-    Keys extends readonly [string, ...string[]]
-  >(
-    base: Base,
-    ...keys: Keys
-  ) => buildJsonNodeExpression(
-    [base],
-    {
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "never" as const,
-    },
-    {
-      kind: "jsonHasAnyKeys",
-      base,
-      keys
-    }
-  )
-
-  const jsonHasAllKeys = <
-    Base extends JsonExpressionLike<any>,
-    Keys extends readonly [string, ...string[]]
-  >(
-    base: Base,
-    ...keys: Keys
-  ) => buildJsonNodeExpression(
-    [base],
-    {
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "never" as const,
-    },
-    {
-      kind: "jsonHasAllKeys",
-      base,
-      keys
-    }
-  )
+  const { jsonHasKey, jsonHasAnyKeys, jsonHasAllKeys, jsonKeyExists } = jsonKeyPredicates(profile.boolDb)
 
   const jsonDelete = <
     Base extends JsonExpressionLike<any>,
@@ -1299,7 +1202,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
       {
         runtime: undefined as unknown as JsonDeleteOutputOf<StoredOf<Base>, Target, "json.delete">,
         dbType: jsonDbTypeOf(base),
-        nullability: undefined as unknown as JsonNullabilityOf<JsonDeleteOutputOf<StoredOf<Base>, Target, "json.delete">>
+        nullability: base[Expression.TypeId].nullability as JsonNullabilityOf<JsonDeleteOutputOf<StoredOf<Base>, Target, "json.delete">>
       },
       {
         kind: isJsonPathValue(target) ? "jsonDeletePath" : "jsonDelete",
@@ -1338,7 +1241,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
       {
         runtime: undefined as unknown as JsonDeleteOutputOf<StoredOf<Base>, Target, "json.remove">,
         dbType: jsonDbTypeOf(base),
-        nullability: undefined as unknown as JsonNullabilityOf<JsonDeleteOutputOf<StoredOf<Base>, Target, "json.remove">>
+        nullability: base[Expression.TypeId].nullability as JsonNullabilityOf<JsonDeleteOutputOf<StoredOf<Base>, Target, "json.remove">>
       },
       {
         kind: "jsonRemove",
@@ -1375,7 +1278,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
       {
         runtime: undefined as unknown as JsonSetOutputOf<StoredOf<Base>, Target, Next, "json.set">,
         dbType: jsonDbTypeOf(base),
-        nullability: undefined as unknown as JsonNullabilityOf<JsonSetOutputOf<StoredOf<Base>, Target, Next, "json.set">>
+        nullability: newValue[Expression.TypeId].nullability === "never" ? base[Expression.TypeId].nullability : "maybe"
       },
       {
         kind: "jsonSet",
@@ -1408,7 +1311,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
       {
         runtime: undefined as unknown as JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">,
         dbType: jsonDbTypeOf(base),
-        nullability: undefined as unknown as JsonNullabilityOf<JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">>
+        nullability: insert[Expression.TypeId].nullability === "never" ? base[Expression.TypeId].nullability : "maybe"
       },
       {
         kind: "jsonInsert",
@@ -1423,26 +1326,6 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
   const jsonBinary = makeJsonMerge(profile.dialect, jsonbDb, toJsonValueExpression)
   const jsonConcat: JsonMergeOperator<Dialect, typeof jsonbDb> = jsonBinary("jsonConcat")
   const jsonMerge: JsonMergeOperator<Dialect, typeof jsonbDb> = jsonBinary("jsonMerge")
-
-  const jsonKeyExists = <
-    Base extends JsonExpressionLike<any>,
-    Key extends string
-  >(
-    base: Base,
-    key: Key
-  ) => buildJsonNodeExpression(
-    [base],
-    {
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "never" as const,
-    },
-    {
-      kind: "jsonKeyExists",
-      base,
-      keys: [key]
-    }
-  )
 
   const jsonBuildObjectAs = <
     Db extends Expression.DbType.Json<any, any>
@@ -1530,7 +1413,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     {
       runtime: undefined as unknown as JsonLengthResult<StoredOf<Base>>,
       dbType: profile.numericDb as NumericDb,
-      nullability: undefined as unknown as JsonNullabilityOf<JsonLengthResult<StoredOf<Base>>>
+      nullability: "maybe" as JsonNullabilityOf<JsonLengthResult<StoredOf<Base>>>
     },
     {
       kind: "jsonLength",
@@ -1545,7 +1428,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     {
       runtime: undefined as unknown as JsonKeysResult<StoredOf<Base>>,
       dbType: jsonDb,
-      nullability: undefined as unknown as JsonNullabilityOf<JsonKeysResult<StoredOf<Base>>>
+      nullability: "maybe" as JsonNullabilityOf<JsonKeysResult<StoredOf<Base>>>
     },
     {
       kind: "jsonKeys",
@@ -1598,7 +1481,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     {
       runtime: undefined as unknown as JsonStripNullsResult<StoredOf<Base>>,
       dbType: jsonDbTypeOf(base),
-      nullability: undefined as unknown as JsonNullabilityOf<JsonStripNullsResult<StoredOf<Base>>>
+      nullability: base[Expression.TypeId].nullability
     },
     {
       kind: "jsonStripNulls",
@@ -1941,185 +1824,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     })
   }
 
-  const exists = <
-    PlanValue extends CoreQuery.Plan.Any
-  >(
-    plan: CoreQuery.DialectCompatibleNestedPlan<PlanValue, Dialect>
-  ): AstBackedExpression<
-    boolean,
-    BoolDb,
-    "never",
-    Dialect,
-    "scalar",
-    CoreQuery.DependencyRecord<CoreQuery.OutstandingOfPlan<PlanValue>>,
-    ExpressionAst.ExistsNode<PlanValue>
-  > => {
-    const dependencies = Object.fromEntries(
-      CoreQuery.currentRequiredList(plan[Plan.TypeId].required).map((name) => [name, true] as const)
-    ) as CoreQuery.DependencyRecord<CoreQuery.OutstandingOfPlan<PlanValue>>
-    return CoreQuery.makeExpression({
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "never",
-      dialect: profile.dialect as Dialect,
-      kind: "scalar",
-
-      dependencies
-    }, {
-      kind: "exists",
-      plan
-    })
-  }
-
-  const scalar = <
-    PlanValue extends CoreQuery.Plan.Any
-  >(
-    plan: ScalarSubqueryInput<PlanValue, Dialect>
-  ): AstBackedExpression<
-    Expression.RuntimeOf<CoreQuery.ScalarOutputOfPlan<PlanValue>> | null,
-    Expression.DbTypeOf<CoreQuery.ScalarOutputOfPlan<PlanValue>>,
-    "maybe",
-    Dialect,
-    "scalar",
-    CoreQuery.DependencyRecord<CoreQuery.OutstandingOfPlan<PlanValue>>,
-    ExpressionAst.ScalarSubqueryNode<PlanValue>
-  > => {
-    const dependencies = Object.fromEntries(
-      CoreQuery.currentRequiredList(plan[Plan.TypeId].required).map((name) => [name, true] as const)
-    ) as CoreQuery.DependencyRecord<CoreQuery.OutstandingOfPlan<PlanValue>>
-    const expression = CoreQuery.extractSingleSelectedExpressionRuntime(plan[Plan.TypeId].selection as CoreQuery.SelectionShape)
-    return CoreQuery.makeExpression({
-      runtime: undefined as Expression.RuntimeOf<CoreQuery.ScalarOutputOfPlan<PlanValue>> | null,
-      dbType: expression[Expression.TypeId].dbType as Expression.DbTypeOf<CoreQuery.ScalarOutputOfPlan<PlanValue>>,
-      runtimeSchema: expression[Expression.TypeId].runtimeSchema,
-      driverValueMapping: expression[Expression.TypeId].driverValueMapping,
-      nullability: "maybe",
-      dialect: profile.dialect as Dialect,
-      kind: "scalar",
-
-      dependencies
-    }, {
-      kind: "scalarSubquery",
-      plan
-    })
-  }
-
-  const inSubquery = <
-    Left extends CoreQuery.ExpressionInput,
-    PlanValue extends CoreQuery.Plan.Any
-  >(
-    left: Left,
-    plan: ScalarSubqueryInput<PlanValue, Dialect> & (
-      ComparableInput<
-        Left,
-        CoreQuery.ScalarOutputOfPlan<PlanValue>,
-        Dialect,
-        TextDb,
-        NumericDb,
-        BoolDb,
-        TimestampDb,
-        NullDb,
-        "in"
-      > extends CoreQuery.ExpressionInput ? unknown : ComparableInput<
-        Left,
-        CoreQuery.ScalarOutputOfPlan<PlanValue>,
-        Dialect,
-        TextDb,
-        NumericDb,
-        BoolDb,
-        TimestampDb,
-        NullDb,
-        "in"
-      >
-    )
-  ): SubqueryPredicateExpression<
-    Dialect,
-    CoreQuery.KindOf<DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-    CoreQuery.DependencyRecord<RequiredFromDialectInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> | CoreQuery.OutstandingOfPlan<PlanValue>>,
-    ExpressionAst.InSubqueryNode<
-      DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      PlanValue
-    >
-  > => {
-    const leftExpression = toDialectExpression(left)
-    const dependencies = Object.fromEntries(
-      CoreQuery.currentRequiredList(plan[Plan.TypeId].required).map((name) => [name, true] as const)
-    ) as CoreQuery.DependencyRecord<CoreQuery.OutstandingOfPlan<PlanValue>>
-    return CoreQuery.makeExpression({
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "maybe",
-      dialect: (leftExpression[Expression.TypeId].dialect ?? profile.dialect) as Dialect,
-      kind: leftExpression[Expression.TypeId].kind as CoreQuery.KindOf<DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-
-      dependencies: CoreQuery.mergeDependencies(leftExpression[Expression.TypeId].dependencies, dependencies)
-    }, {
-      kind: "inSubquery",
-      left: leftExpression,
-      plan
-    })
-  }
-
-  const quantifiedComparison = <
-    Left extends CoreQuery.ExpressionInput,
-    PlanValue extends CoreQuery.Plan.Any,
-    Operator extends QuantifiedComparisonOperator,
-    Quantifier extends "any" | "all"
-  >(
-    left: Left,
-    plan: ScalarSubqueryInput<PlanValue, Dialect>,
-    operator: Operator,
-    quantifier: Quantifier
-  ): SubqueryPredicateExpression<
-    Dialect | DialectOfDialectInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    CoreQuery.KindOf<DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-    CoreQuery.DependencyRecord<RequiredFromDialectInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> | CoreQuery.OutstandingOfPlan<PlanValue>>,
-    ExpressionAst.QuantifiedComparisonNode<
-      Quantifier extends "any" ? "comparisonAny" : "comparisonAll",
-      Operator,
-      DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      PlanValue
-    >
-  > => {
-    const leftExpression = toDialectExpression(left)
-    const dependencies = Object.fromEntries(
-      CoreQuery.currentRequiredList(plan[Plan.TypeId].required).map((name) => [name, true] as const)
-    ) as CoreQuery.DependencyRecord<CoreQuery.OutstandingOfPlan<PlanValue>>
-    return CoreQuery.makeExpression({
-      runtime: true as boolean,
-      dbType: profile.boolDb as BoolDb,
-      nullability: "maybe",
-      dialect: (leftExpression[Expression.TypeId].dialect ?? profile.dialect) as Dialect,
-      kind: leftExpression[Expression.TypeId].kind as CoreQuery.KindOf<DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-
-      dependencies: CoreQuery.mergeDependencies(leftExpression[Expression.TypeId].dependencies, dependencies)
-    }, renderQuantifiedComparisonAst(leftExpression, plan, operator, quantifier) as ExpressionAst.QuantifiedComparisonNode<
-      Quantifier extends "any" ? "comparisonAny" : "comparisonAll",
-      Operator,
-      DialectAsExpression<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-      PlanValue
-    >)
-  }
-
-  const compareAny = <
-    Left extends CoreQuery.ExpressionInput,
-    PlanValue extends CoreQuery.Plan.Any,
-    Operator extends QuantifiedComparisonOperator
-  >(
-    left: Left,
-    plan: ScalarSubqueryInput<PlanValue, Dialect>,
-    operator: Operator
-  ) => quantifiedComparison(left, plan, operator, "any")
-
-  const compareAll = <
-    Left extends CoreQuery.ExpressionInput,
-    PlanValue extends CoreQuery.Plan.Any,
-    Operator extends QuantifiedComparisonOperator
-  >(
-    left: Left,
-    plan: ScalarSubqueryInput<PlanValue, Dialect>,
-    operator: Operator
-  ) => quantifiedComparison(left, plan, operator, "all")
+  const { exists, scalar, inSubquery, compareAny, compareAll } = bindSubqueries(profile, toDialectExpression)
 
   const over = <
     Value extends Expression.Scalar<
@@ -3266,38 +2971,6 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
   }) as DistinctOnApi<Dialect>
 
   const groupBy: GroupByApi = groupByRuntime
-
-  type ReturningSelectionNonEmptyError<Selection> = Selection & {
-    readonly __effect_qb_error__: "effect-qb: returning(...) requires at least one selected expression"
-  }
-
-  type ReturningSelectionNonEmptyConstraint<Selection> =
-    Selection extends Expression.Any
-      ? unknown
-      : [Extract<keyof Selection, string>] extends [never]
-        ? ReturningSelectionNonEmptyError<Selection>
-        : unknown
-
-  type ReturningApi = <const Selection extends CoreQuery.SelectionShape>(
-    selection: Selection & SelectionRootObjectConstraint<Selection> & SelectionNestedNonEmptyConstraint<Selection> & ReturningSelectionNonEmptyConstraint<Selection> & CoreQuery.SelectionProjectionAliasCollisionConstraint<Selection>
-  ) =>
-    <PlanValue extends CoreQuery.Plan.Any>(
-      plan: PlanValue & RequireMutationStatement<PlanValue>
-    ) => CoreQuery.QueryPlan<
-      Selection,
-      Exclude<CoreQuery.RequiredOfPlan<PlanValue> | CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
-      CoreQuery.AvailableOfPlan<PlanValue>,
-      CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.ExtractDialect<Selection>,
-      CoreQuery.GroupedOfPlan<PlanValue>,
-      CoreQuery.ScopedNamesOfPlan<PlanValue>,
-      Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
-      CoreQuery.AssumptionsOfPlan<PlanValue>,
-      CoreQuery.PlanRequirements<PlanValue> | "returning" | CoreQuery.SelectionRequirements<Selection>,
-      CoreQuery.StatementOfPlan<PlanValue>,
-      CoreQuery.MutationTargetOfPlan<PlanValue>,
-      CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-      CoreQuery.FactsOfPlan<PlanValue>
-    >
 
   const returning: ReturningApi = returningRuntime
 

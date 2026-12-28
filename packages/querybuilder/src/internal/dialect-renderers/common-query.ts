@@ -1,16 +1,121 @@
+import * as Schema from "effect/Schema"
 import * as Expression from "../scalar.js"
+import * as Table from "../table.js"
+import type * as Query from "../query/plan.js"
 import { expressionNode } from "../query/visitor.js"
 import type * as QueryAst from "../query/ast.js"
 import type { RenderState, SqlDialect, RenderedAst } from "../dialect.js"
-import { flattenSelection, type Projection } from "../projections.js"
-import { renderSelectSql } from "../runtime/driver-value-mapping.js"
+import { flattenSelection, type FlattenedProjection, type Projection } from "../projections.js"
+import { compileDriverEncoder, renderSelectSql } from "../runtime/driver-value-mapping.js"
+import { normalizeDbValue } from "../runtime/normalize.js"
 import { expressionDriverContext } from "./common-expression.js"
+import { renderNestedQuery, renderSqliteOperand } from "./query-scope.js"
+import { quoteColumn, stateWithTableCasing } from "./source-context.js"
+import { postgresParameterType } from "../datatypes/postgres-type.js"
 
-export const selectionProjections = (selection: Record<string, unknown>): readonly Projection[] =>
-  flattenSelection(selection).map(({ path, alias }) => ({
-    path,
-    alias
-  }))
+const selectionProjections = (fields: readonly FlattenedProjection[]): readonly Projection[] =>
+  fields.map(({ path, alias }) => ({ path, alias }))
+
+export const renderSetQuery: SqlDialect["renderQueryAst"] = (ast, state, dialect) => {
+  const operand = (plan: Query.Plan.Any) => dialect.name === "sqlite"
+    ? renderSqliteOperand(plan, state, dialect).sql
+    : `(${renderNestedQuery(plan, state, dialect, state.projection).sql})`
+  const parts = [operand(ast.setBase as Query.Plan.Any)]
+  for (const entry of ast.setOperations ?? []) {
+    if ((dialect.name === "standard" || dialect.name === "sqlite") && entry.all && entry.kind !== "union") {
+      throw new Error(`Unsupported ${dialect.name} set operator all variant`)
+    }
+    parts.push(entry.kind + (entry.all ? " all" : ""), operand(entry.query as Query.Plan.Any))
+  }
+  return { sql: parts.join(" "), projections: selectionProjections(flattenSelection(ast.select)) }
+}
+
+// The PostgreSQL driver infers parameter types from JS numbers before it
+// sees our explicit SQL cast, and requires one type for the entire array.
+const inferredNumberType = (value: number) =>
+  !Number.isSafeInteger(value) ? "float8" : value < -2147483648 || value > 2147483647 ? "int8" : "int4"
+
+const renderPostgresUnnestArray = (
+  values: readonly unknown[],
+  type: string,
+  state: RenderState,
+  dialect: SqlDialect
+): string => {
+  const sample = values.find(value => value !== null)
+  if (sample === undefined) {
+    // All-null arrays have no inferable element type. Keep the row count
+    // bound and let PostgreSQL construct the typed array instead.
+    const count = dialect.renderLiteral(values.length, state)
+    return `array_fill(cast(null as ${type}), array[cast(${count} as integer)])`
+  }
+  if (typeof sample === "number") {
+    const inferred = inferredNumberType(sample)
+    if (values.some(value => typeof value === "number" && inferredNumberType(value) !== inferred)) {
+      values = values.map(value => value === null ? null : String(value))
+    }
+  }
+  return `cast(${dialect.renderLiteral(values, state)} as ${type}[])`
+}
+
+const renderUnnest = (
+  target: Table.AnyTable,
+  source: Extract<QueryAst.InsertSourceClause, { kind: "unnest" }>,
+  state: RenderState,
+  dialect: SqlDialect
+): string => {
+  const columns = source.values.map(({ columnName, values }) => {
+    const column = target[Table.TypeId].fields[columnName]!
+    const { dbType, nullable, driverValueMapping } = column.metadata
+    const encode = compileDriverEncoder({
+      dialect: dialect.name, valueMappings: state.valueMappings,
+      dbType, nullable, driverValueMapping, runtimeSchema: column.schema
+    })
+    const accepts = Schema.is(column.schema)
+    const decode = Schema.decodeUnknownSync(column.schema as Schema.Codec<unknown, unknown>)
+    const encoded = values.map(value => {
+      if (value === null && nullable) return null
+      const input = accepts(value) ? value : decode(normalizeDbValue(dbType, value))
+      return encode(input, false).sql
+    })
+    return { dbType, values: encoded }
+  })
+  if (dialect.name === "postgres") {
+    const arrays = columns.map(({ dbType, values }) =>
+      renderPostgresUnnestArray(values, postgresParameterType(dbType), state, dialect))
+    return `select * from unnest(${arrays.join(", ")})`
+  }
+  const rows = Array.from({ length: columns[0]?.values.length ?? 0 }, (_, index) =>
+    `(${columns.map(({ values }) => dialect.renderLiteral(values[index], state)).join(", ")})`)
+  return `values ${rows.join(", ")}`
+}
+
+export const renderInsertSource = (
+  ast: QueryAst.Ast<Record<string, unknown>, any, "insert">,
+  state: RenderState,
+  dialect: SqlDialect
+): string => {
+  const target = ast.into!
+  const source = ast.insertSource
+  const columns = source?.columns ?? ast.values?.map(entry => entry.columnName) ?? []
+  if (columns.length === 0) return dialect.name === "mysql" ? "() values ()" : "default values"
+  const names = columns.map(column => quoteColumn(column, state, dialect, target.tableName)).join(", ")
+  if (source?.kind === "query") {
+    const { sql } = renderNestedQuery(source.query as Query.Plan.Any, state, dialect)
+    // SQLite can mistake ON CONFLICT for a join condition. A WHERE on the
+    // outer SELECT disambiguates the grammar without changing the source.
+    return dialect.name === "sqlite" && ast.conflict
+      ? `(${names}) select * from (${sql}) where true`
+      : `(${names}) ${sql}`
+  }
+  if (source?.kind === "unnest") {
+    return `(${names}) ${renderUnnest(target.source as Table.AnyTable, source, state, dialect)}`
+  }
+  const context = stateWithTableCasing(state, target.source)
+  const row = (values: readonly QueryAst.AssignmentClause[]) =>
+    `(${values.map(entry => dialect.renderExpression(entry.value, context, dialect)).join(", ")})`
+  const rows = source ? source.rows.map(entry => row(entry.values)).join(", ") : row(ast.values!)
+  return `(${names}) values ${rows}`
+}
 
 // An untyped PostgreSQL SELECT parameter becomes text before an outer query
 // can infer its type. Preserve numeric comparisons and dates across that
@@ -37,7 +142,7 @@ export const renderSelectionList = (
   dialect: SqlDialect
 ): RenderedAst => {
   const flattened = flattenSelection(selection)
-  const projections = selectionProjections(selection)
+  const projections = selectionProjections(flattened)
   const sql = flattened.map(({ expression, alias }) => {
     const value = renderProjectedExpression(expression, state, dialect)
     // Driver transport belongs only at the result boundary. Derived columns,

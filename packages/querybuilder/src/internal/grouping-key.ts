@@ -91,7 +91,7 @@ const customSqlGroupingKey = (
   }
   const rendered = isExpression(value)
     ? groupingKeyOfExpression(value)
-    : `identifier:${value.parts.map(escapeGroupingText).join(".")}`
+    : `identifier:${JSON.stringify(value.parts)}`
   return `${escapeGroupingText(part)}${rendered}`
 }).join("|")
 
@@ -280,9 +280,9 @@ export const groupingKeyOfExpression = (expression: Expression.Any): string => {
     case "jsonRemove":
       return `json(${ast.kind},${expressionGroupingKey(ast.base)},${expressionGroupingKey(undefined)},${jsonPathGroupingKey(ast.segments)})`
     case "jsonSet":
-      return `json(${ast.kind},${expressionGroupingKey(ast.base)},${expressionGroupingKey(ast.newValue)},${jsonPathGroupingKey(ast.segments)})`
+      return `json(${ast.kind},${expressionGroupingKey(ast.base)},${expressionGroupingKey(ast.newValue)},${jsonPathGroupingKey(ast.segments)},${ast.createMissing})`
     case "jsonInsert":
-      return `json(${ast.kind},${expressionGroupingKey(ast.base)},${expressionGroupingKey(ast.insert)},${jsonPathGroupingKey(ast.segments)})`
+      return `json(${ast.kind},${expressionGroupingKey(ast.base)},${expressionGroupingKey(ast.insert)},${jsonPathGroupingKey(ast.segments)},${ast.insertAfter})`
     case "jsonPathExists":
     case "jsonPathMatch":
       return `json(${ast.kind},${expressionGroupingKey(ast.base)},${jsonOpaquePathGroupingKey(ast.query)})`

@@ -60,9 +60,12 @@ export interface Statement<Input, P extends Plan.Any> {
 export type InputOf<S> = S extends Statement<infer Input, Plan.Any> ? Input : never
 export type PlanOf<S> = S extends Statement<unknown, Plan.Any> ? S["plan"] : never
 
+// keyof on a union alone omits keys present on only some inputs.
+type SuppliedKeys<Supplied> = Supplied extends unknown ? keyof Supplied : never
+
 /** Check parameter names even when the caller passes a variable or spread. */
 export type ExactInput<Input, Supplied extends Input> =
-  unknown extends Input ? Supplied : Supplied & Record<Exclude<keyof Supplied, keyof Input>, never>
+  unknown extends Input ? Supplied : Supplied & Record<Exclude<SuppliedKeys<Supplied>, keyof Input>, never>
 
 export const isStatement = (value: unknown): value is Statement<unknown, Plan.Any> =>
   typeof value === "object" && value !== null && TypeId in value

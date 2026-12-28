@@ -250,9 +250,10 @@ describe("sqlite behavior", () => {
     const rendered = render(plan)
 
     expect(rendered.sql).toBe(
-      'select json_extract("docs"."payload", ?) as "city", cast(json_object(?, json(?), ?, json(?)) as text) as "built", (case when json_type(("docs"."payload" -> ?)) = \'array\' then json_array_length(("docs"."payload" -> ?)) when json_type(("docs"."payload" -> ?)) = \'object\' then (select count(*) from json_each(("docs"."payload" -> ?))) else null end) as "tags" from "docs"'
+      'select (case json_type("docs"."payload", ?) when \'true\' then \'true\' when \'false\' then \'false\' else cast(json_extract("docs"."payload", ?) as text) end) as "city", cast(json_object(?, json(?), ?, json(?)) as text) as "built", (case when json_type(("docs"."payload" -> ?)) = \'array\' then json_array_length(("docs"."payload" -> ?)) when json_type(("docs"."payload" -> ?)) = \'object\' then (select count(*) from json_each(("docs"."payload" -> ?))) else null end) as "tags" from "docs"'
     )
     expect(rendered.params).toEqual([
+      "$.profile.address.city",
       "$.profile.address.city",
       "source",
       JSON.stringify("sqlite"),
@@ -337,7 +338,7 @@ describe("sqlite behavior", () => {
     }).pipe(StdRoot.Query.from(docs)))
 
     expect(rendered.sql).toBe(
-      'select (json_type("docs"."payload", ?) is not null) as "hasLastTag" from "docs"'
+      'select (case when "docs"."payload" is null then null else json_type("docs"."payload", ?) is not null end) as "hasLastTag" from "docs"'
     )
     expect(rendered.params).toEqual(["$.profile.tags[#-1]"])
     expect(() => render(StdRoot.Query.select({

@@ -1,4 +1,5 @@
 import * as Casing from "../casing.js"
+import { hasSubtype, isArray, isComposite, isDomain } from "../datatypes/guards.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import { projectionColumns, type ProjectionOrigin } from "../projection-model.js"
 import * as Expression from "../scalar.js"
@@ -107,65 +108,92 @@ const collectRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature>):
   if (statementCapability[ast.kind] === "write" && Object.keys(ast.select).length) features.add("returning")
 }
 
+// Compare only stable leaves. Evaluating the same volatile function twice can give different results.
+const sameOperand = (a: Expression.Any, b: Expression.Any): boolean => {
+  const left = expressionNode(a)
+  const right = expressionNode(b)
+  if (left?.kind === "column" && right?.kind === "column") {
+    return left.tableName === right.tableName && left.columnName === right.columnName
+  }
+  return (left?.kind === "literal" || left?.kind === "parameter") && left.kind === right?.kind &&
+    left.value === right.value
+}
+
+const requiredOperand = (value: Expression.Any, ast: QueryScope["ast"]): boolean => {
+  const node = expressionNode(value)
+  if (node?.kind === "literal") return node.value !== null
+  if (value[Expression.TypeId].nullability !== "never") return false
+  return node?.kind === "parameter" || (node?.kind === "column" &&
+    (node.tableName === ast.target?.tableName || !!ast.targets?.some((t) => t.tableName === node.tableName)) &&
+    ast.joins.every(({ kind }) => kind !== "right" && kind !== "full"))
+}
+
+const opposite: Partial<Record<ExpressionAst.BinaryKind, ExpressionAst.BinaryKind>> = {
+  eq: "neq", neq: "eq", gt: "lte", lt: "gte", lte: "gt", gte: "lt",
+  isDistinctFrom: "isNotDistinctFrom", isNotDistinctFrom: "isDistinctFrom"
+}
+
+const isComparison = (node: ExpressionAst.Any): node is ExpressionAst.BinaryNode =>
+  Object.hasOwn(opposite, node.kind)
+
+const complementary = (values: readonly Expression.Any[], ast: QueryScope["ast"]): boolean => {
+  if (values.length !== 2) return false
+  const a = expressionNode(values[0]!)
+  const b = expressionNode(values[1]!)
+  if ((a?.kind === "isNull" && b?.kind === "isNotNull") || (a?.kind === "isNotNull" && b?.kind === "isNull")) {
+    return sameOperand(a.value, b.value)
+  }
+  // Ordinary comparisons of NULL and their opposites both produce NULL.
+  return isComparison(a) && isComparison(b) && opposite[a.kind] === b.kind &&
+    (a.kind === "isDistinctFrom" || a.kind === "isNotDistinctFrom" ||
+      (requiredOperand(a.left, ast) && requiredOperand(a.right, ast))) &&
+    sameOperand(a.left, b.left) && sameOperand(a.right, b.right)
+}
+
 // Keep SQL NULL distinct from an unknown result. Neither NULL nor NOT NULL matches a row.
 const constantPredicate = (predicate: Expression.Any, ast: QueryScope["ast"]): boolean | null | undefined => {
   const node = expressionNode(predicate)
   if (predicate[Expression.TypeId].nullability === "always") return null
-  const requiredTargetColumn = (value: Expression.Any) => {
-    const column = expressionNode(value)
-    return column?.kind === "column" &&
-      (column.tableName === ast.target?.tableName || ast.targets?.some((t) => t.tableName === column.tableName)) &&
-      value[Expression.TypeId].nullability === "never" &&
-      ast.joins.every(({ kind }) => kind !== "right" && kind !== "full")
-  }
   switch (node?.kind) {
     case "literal": return typeof node.value === "boolean" ? node.value : undefined
     case "isNull":
     case "isNotNull": {
-      const operand = expressionNode(node.value)
       if (node.value[Expression.TypeId].nullability === "always") return node.kind === "isNull"
-      if (operand?.kind === "literal") return (operand.value === null) === (node.kind === "isNull")
-      if (requiredTargetColumn(node.value) || (operand?.kind === "parameter" && node.value[Expression.TypeId].nullability === "never")) {
-        return node.kind === "isNotNull"
-      }
-      return undefined
+      return requiredOperand(node.value, ast) ? node.kind === "isNotNull" : undefined
     }
     case "lt":
     case "lte":
     case "gt":
-    case "gte": {
-      if (node.left[Expression.TypeId].nullability === "always" || node.right[Expression.TypeId].nullability === "always") return null
-      const left = expressionNode(node.left)
-      const right = expressionNode(node.right)
-      if (left?.kind !== "literal" || right?.kind !== "literal" ||
-        typeof left.value !== "number" || typeof right.value !== "number" ||
-        !Number.isSafeInteger(left.value) || !Number.isSafeInteger(right.value)) return undefined
-      if (node.kind === "lt") return left.value < right.value
-      if (node.kind === "lte") return left.value <= right.value
-      if (node.kind === "gt") return left.value > right.value
-      return left.value >= right.value
-    }
+    case "gte":
     case "eq":
     case "neq":
     case "isDistinctFrom":
     case "isNotDistinctFrom": {
-      const left = expressionNode(node.left)
-      const right = expressionNode(node.right)
       const nullSafe = node.kind === "isDistinctFrom" || node.kind === "isNotDistinctFrom"
-      const positive = node.kind === "eq" || node.kind === "isNotDistinctFrom"
       const leftNull = node.left[Expression.TypeId].nullability === "always"
       const rightNull = node.right[Expression.TypeId].nullability === "always"
-      if (!nullSafe && (leftNull || rightNull)) return null
-      if (leftNull && rightNull) return positive
-      if (left?.kind === "parameter" && right?.kind === "parameter" && left.value === right.value) return positive
-      if (left?.kind === "literal" && right?.kind === "literal") {
-        if (left.value === right.value && (nullSafe || left.value !== null)) return positive
-        if ((typeof left.value === "boolean" && typeof right.value === "boolean") ||
-          (Number.isSafeInteger(left.value) && Number.isSafeInteger(right.value))) return !positive
+      if (leftNull || rightNull) {
+        if (!nullSafe) return null
+        if (leftNull && rightNull) return node.kind === "isNotDistinctFrom"
+        return requiredOperand(leftNull ? node.right : node.left, ast) ? node.kind === "isDistinctFrom" : undefined
       }
-      if ((nullSafe || requiredTargetColumn(node.left)) && left?.kind === "column" && right?.kind === "column" &&
-        left.tableName === right.tableName && left.columnName === right.columnName) return positive
-      return undefined
+      if (sameOperand(node.left, node.right) && (nullSafe || requiredOperand(node.left, ast))) {
+        return node.kind === "eq" || node.kind === "isNotDistinctFrom" || node.kind === "lte" || node.kind === "gte"
+      }
+      const left = expressionNode(node.left)
+      const right = expressionNode(node.right)
+      if (left?.kind !== "literal" || right?.kind !== "literal") return undefined
+      const a = left.value
+      const b = right.value
+      // Avoid assuming SQL collation or numeric coercion beyond exact integers.
+      if (typeof a === "boolean" && typeof b === "boolean") {
+        if (node.kind === "eq" || node.kind === "isNotDistinctFrom") return false
+        return node.kind === "neq" || node.kind === "isDistinctFrom" ? true : undefined
+      }
+      if (typeof a !== "number" || typeof b !== "number" || !Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return undefined
+      if (node.kind === "lt" || node.kind === "lte") return a < b
+      if (node.kind === "gt" || node.kind === "gte") return a > b
+      return node.kind === "neq" || node.kind === "isDistinctFrom"
     }
     default: return undefined
   }
@@ -178,7 +206,8 @@ const mayMatchEveryRow = (predicate: Expression.Any, ast: QueryScope["ast"], tar
   if (node?.kind === "not") return mayMatchEveryRow(node.value, ast, target, !negated)
   if (node?.kind === "and" || node?.kind === "or") {
     const check = (value: Expression.Any) => mayMatchEveryRow(value, ast, target, negated)
-    return (node.kind === "and") !== negated ? node.values.every(check) : node.values.some(check)
+    if ((node.kind === "and") !== negated) return node.values.every(check)
+    return node.values.some(check) || complementary(node.values, ast)
   }
   const value = constantPredicate(predicate, ast)
   if (value === null) return false
@@ -213,10 +242,15 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
   const dialect = (name: string | undefined) => {
     if (name && name !== "standard") concrete.add(name)
   }
-  const extension = (metadata: unknown) => {
-    if (typeof metadata === "object" && metadata !== null && "extension" in metadata && typeof metadata.extension === "string") {
-      extensions.add(metadata.extension)
-    }
+  const seen = new Set<Expression.DbType.Any>()
+  const typeExtensions = (db: Expression.DbType.Any) => {
+    if (seen.has(db)) return
+    seen.add(db)
+    if ("extension" in db && typeof db.extension === "string") extensions.add(db.extension)
+    if (isArray(db)) typeExtensions(db.element)
+    else if (isDomain(db)) typeExtensions(db.base)
+    else if (hasSubtype(db)) typeExtensions(db.subtype)
+    else if (isComposite(db)) Object.values(db.fields).forEach(typeExtensions)
   }
   visitQuery(plan, {
     statement({ id, ast }, current) {
@@ -244,6 +278,18 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       ctes.push(source.name)
       if (statementCapability[source.plan[Ast.TypeId].kind as Ast.QueryStatement] === "write") requirements.add("modifyingCte")
     },
+    columnDefinition({ metadata }) {
+      typeExtensions(metadata.dbType)
+      if (isArray(metadata.dbType)) requirements.add("arrayColumn")
+      if (metadata.identity) requirements.add("identityColumn")
+    },
+    tableOption(option) {
+      if (option?.kind === "unique" && option.nullsNotDistinct) requirements.add("uniqueNullsNotDistinct")
+      if (option?.kind !== "unique" && option?.kind !== "primaryKey" && option?.kind !== "foreignKey") return
+      if (!option.deferrable && !option.initiallyDeferred) return
+      requirements.add(option.kind === "unique" ? "deferrableUnique" :
+        option.kind === "primaryKey" ? "deferrablePrimaryKey" : "deferrableForeignKey")
+    },
     source({ id, ast }, clause, role, structured) {
       if (structured) {
         dialect(structured.dialect)
@@ -255,8 +301,12 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       const metadata = source[Table.TypeId]
       if (!metadata) return
       dialect(source[RowSet.TypeId]?.dialect)
-      if (ast.kind === "createTable" && metadata.kind === "schema") {
-        for (const field of Object.values(metadata.fields)) extension(field.metadata.dbType)
+      if (role === "target" && ast.insertSource) {
+        // UNNEST casts its arrays to the target types without creating cast expression nodes.
+        for (const column of ast.insertSource.columns) {
+          const field = metadata.fields[column]
+          if (field) typeExtensions(field.metadata.dbType)
+        }
       }
       const schemaName = metadata.schemaName ?? "public"
       const access = role === "source" ? "read" : statementCapability[ast.kind] === "ddl" ? "ddl" : "write"
@@ -274,7 +324,7 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       const metadata = value[Expression.TypeId]
       visitor?.expression?.({ scope: scope.id, kind: node.kind, databaseType: metadata.dbType.kind })
       dialect(metadata.dialect)
-      extension(metadata.dbType)
+      typeExtensions(metadata.dbType)
       switch (node.kind) {
         case "column":
         case "excluded": {
@@ -303,12 +353,9 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
           if (node.name === "uuid_generate_v4" && metadata.dialect === "postgres") extensions.add("uuid-ossp")
           if (node.name === "nextval" && metadata.dialect === "postgres" && !scope.ast.ddl) capabilities.add("write")
           break
-        case "cast":
-          extension(node.target)
-          break
         case "customSql":
           if (node.readOnly !== true) opaque = true
-          extension(node)
+          if (node.extension !== undefined) extensions.add(node.extension)
           dialect(node.dialect)
       }
     },

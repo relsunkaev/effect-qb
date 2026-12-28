@@ -66,7 +66,8 @@ export const renderCommonExpression = (
       if (typeof ast.value === "number" && !Number.isFinite(ast.value)) {
         throw new Error("Expected a finite numeric value")
       }
-      if (ast.value !== null && isJsonDbType(expression[Expression.TypeId].dbType)) {
+      if ((ast.value !== null || expression[Expression.TypeId].nullability === "never") &&
+          isJsonDbType(expression[Expression.TypeId].dbType)) {
         const parameter = dialect.renderLiteral(ast.value, state, expressionDriverContext(expression, state, dialect))
         return dialect.name === "sqlite" ? `json(${parameter})`
           : `cast(${parameter} as ${dialect.name === "postgres" && isJsonb(expression[Expression.TypeId].dbType) ? "jsonb" : "json"})`
@@ -140,6 +141,7 @@ export const expressionDriverContext = (
   dialect: dialect.name,
   valueMappings: state.valueMappings,
   dbType: expression[Expression.TypeId].dbType,
+  nullable: expression[Expression.TypeId].nullability !== "never",
   runtimeSchema: expression[Expression.TypeId].runtimeSchema,
   driverValueMapping: expression[Expression.TypeId].driverValueMapping
 })

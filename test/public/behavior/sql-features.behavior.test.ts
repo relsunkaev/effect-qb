@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Column, Json, Query as Q, Table } from "effect-qb"
+import { Column, ForeignKey, Json, PrimaryKey, Query as Q, Table, Unique } from "effect-qb"
 import * as My from "effect-qb/mysql"
 import * as Pg from "effect-qb/postgres"
 import * as Sq from "effect-qb/sqlite"
@@ -14,6 +14,31 @@ const regex = Q.regexMatch(items.title, "[a-z]+")
 const matching = ids.pipe(Q.where(Q.not(Q.orAll([regex, Q.eq(items.id, 1)]))))
 
 describe("SQL feature requirements", () => {
+  test("CREATE TABLE considers column and key syntax without restricting table reads", () => {
+    const deferred = Table.make("deferred", { id: Column.int(), title: Column.text() }).pipe(
+      PrimaryKey.make((table) => table.id).pipe(Pg.PrimaryKey.deferrable),
+      Unique.make((table) => table.title).pipe(Pg.Unique.nullsNotDistinct)
+    )
+    const child = Table.make("child", { parentId: Column.int() }).pipe(
+      ForeignKey.make((table) => table.parentId, () => items.id).pipe(Pg.ForeignKey.initiallyDeferred)
+    )
+    const profiles = Table.make("profiles", {
+      id: Column.int().pipe(Pg.Column.identityByDefault),
+      tags: Column.text().pipe(Pg.Column.array()),
+      title: Column.text().pipe(Column.unique.options({ deferrable: true }))
+    })
+    expect(Q.analyze(Q.createTable(profiles))).toMatchObject({
+      requirements: ["identityColumn", "arrayColumn", "deferrableUnique"], dialects: ["postgres"]
+    })
+    expect(Q.analyze(Q.createTable(deferred))).toMatchObject({
+      requirements: ["deferrablePrimaryKey", "uniqueNullsNotDistinct"], dialects: ["postgres"]
+    })
+    expect(Q.analyze(Q.createTable(child))).toMatchObject({
+      requirements: ["deferrableForeignKey"], dialects: ["postgres", "sqlite"]
+    })
+    expect(Q.analyze(Q.select({ id: deferred.id }).pipe(Q.from(deferred))).dialects).toEqual(["postgres", "mysql", "sqlite"])
+  })
+
   test("exposes the same named feature in analysis and a compiler rejection", () => {
     const plan = Q.select({ details: { flags: Json.buildArray(Q.exists(matching)) } })
     expect(Q.analyze(plan)).toMatchObject({ requirements: ["regex"], dialects: ["postgres", "mysql"] })

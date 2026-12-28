@@ -4,8 +4,10 @@ import * as ExpressionAst from "../expression-ast.js"
 import * as JsonPath from "../json/path.js"
 import { withJsonPathAccess } from "../json/path-access.js"
 import { normalizeDbValue } from "../runtime/normalize.js"
+import { isJsonDbType } from "../runtime/driver-value-mapping.js"
 import * as Expression from "../scalar.js"
 import type {
+  AstBackedExpression,
   DialectAsExpression,
   DialectAsNumericExpression,
   DialectAsStringExpression,
@@ -134,6 +136,34 @@ export function jsonInput(
   }, { kind: conversion ?? "jsonToJson", value }))
 }
 
+/** Like the JSON document itself, a key test can be SQL NULL. */
+export const jsonKeyPredicates = <Db extends Expression.DbType.Any>(dbType: Db) => {
+  const check = <
+    Base extends JsonExpressionLike<any>,
+    Kind extends ExpressionAst.JsonKeyPredicateKind,
+    const Keys extends readonly string[]
+  >(base: Base, kind: Kind, keys: Keys): AstBackedExpression<
+    boolean, Db, Expression.NullabilityOf<Base>, CoreQuery.DialectOf<Base>,
+    Expression.KindOf<Base>, Expression.DependenciesOf<Base>, ExpressionAst.JsonKeyPredicateNode<Kind, Base, Keys>
+  > => {
+    const state = base[Expression.TypeId]
+    return CoreQuery.makeExpression({
+      runtime: true, dbType, nullability: state.nullability, dialect: state.dialect,
+      kind: state.kind, dependencies: state.dependencies
+    }, { kind, base, keys })
+  }
+  return {
+    jsonHasKey: <Base extends JsonExpressionLike<any>, Key extends string>(base: Base, key: Key) =>
+      check(base, "jsonHasKey", [key]),
+    jsonKeyExists: <Base extends JsonExpressionLike<any>, Key extends string>(base: Base, key: Key) =>
+      check(base, "jsonKeyExists", [key]),
+    jsonHasAnyKeys: <Base extends JsonExpressionLike<any>, Keys extends readonly [string, ...string[]]>(base: Base, ...keys: Keys) =>
+      check(base, "jsonHasAnyKeys", keys),
+    jsonHasAllKeys: <Base extends JsonExpressionLike<any>, Keys extends readonly [string, ...string[]]>(base: Base, ...keys: Keys) =>
+      check(base, "jsonHasAllKeys", keys)
+  }
+}
+
 export const isJsonPathValue = (value: unknown): value is JsonPath.Path<any> =>
   value !== null && typeof value === "object" && JsonPath.TypeId in value
 
@@ -199,60 +229,32 @@ export const toMutationValueExpression = <Value>(
       ? normalized
       : (Schema.decodeUnknownSync as any)(columnState.runtimeSchema)(normalized)
   }
+  let candidate: unknown = value
   if (value !== null && typeof value === "object" && Expression.TypeId in value) {
     const expression = value as unknown as Expression.Any
     const ast = (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
-    if (ast.kind === "literal") {
-      const normalizedValue = normalizeMutationValue(ast.value)
-      return CoreQuery.makeExpression({
-        runtime: normalizedValue,
-        dbType: columnState.dbType,
-        runtimeSchema: columnState.runtimeSchema,
-        driverValueMapping: columnState.driverValueMapping,
-        nullability: normalizedValue === null ? "always" : "never",
-        dialect: columnState.dialect,
-        kind: "scalar",
-        dependencies: {}
-      }, {
-        kind: "literal",
-        value: normalizedValue
-      })
-    }
-    return retargetLiteralExpression(value as unknown as Expression.Any, column)
+    if (ast.kind !== "literal") return expression
+    candidate = ast.value
   }
-  const normalizedValue = normalizeMutationValue(value)
+  const normalizedValue = normalizeMutationValue(candidate)
+  // A non-nullable JSON codec can accept null as the document itself.
+  // For a nullable target, null always means SQL NULL, as in Statement.bind.
+  const sqlNull = normalizedValue === null &&
+    (columnState.nullability !== "never" || !isJsonDbType(columnState.dbType))
   return CoreQuery.makeExpression({
-    runtime: normalizedValue as Value,
+    runtime: normalizedValue,
     dbType: columnState.dbType,
     runtimeSchema: columnState.runtimeSchema,
     driverValueMapping: columnState.driverValueMapping,
-    nullability: normalizedValue === null ? "always" : "never",
+    nullability: sqlNull ? "always" : "never",
     dialect: columnState.dialect,
     kind: "scalar",
-
     dependencies: {}
   }, {
     kind: "literal",
     value: normalizedValue
   })
 }
-
-export const renderQuantifiedComparisonAst = (
-  left: Expression.Any,
-  plan: CoreQuery.Plan.Any,
-  operator: QuantifiedComparisonOperator,
-  quantifier: "any" | "all"
-): ExpressionAst.QuantifiedComparisonNode<
-  "comparisonAny" | "comparisonAll",
-  QuantifiedComparisonOperator,
-  Expression.Any,
-  CoreQuery.Plan.Any
-> => ({
-  kind: quantifier === "any" ? "comparisonAny" : "comparisonAll",
-  operator,
-  left,
-  plan
-})
 
 export const renderComparisonOperator = (operator: QuantifiedComparisonOperator): "=" | "<>" | "<" | "<=" | ">" | ">=" =>
   operator === "eq"

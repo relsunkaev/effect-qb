@@ -1,6 +1,6 @@
 import type * as Expression from "../scalar.js"
 
-declare const StoredShape: unique symbol
+export declare const StoredShape: unique symbol
 
 /** The value SQL contributes to JSON before any whole-column decoding. */
 export interface StoredJson<Encoded> {

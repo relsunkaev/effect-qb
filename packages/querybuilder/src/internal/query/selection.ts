@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema"
 import * as ExpressionAst from "../expression-ast.js"
 import { dedupeGroupedExpressions } from "../grouping-key.js"
-import { makeExpression, makeRuntimePlan, getAst, updatePlan, extractRequiredRuntime } from "./plan.js"
+import { makeExpression, makeRuntimePlan, getAst, updatePlan, selectionMetadata } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 
@@ -28,7 +28,7 @@ export const groupBy = (...values: readonly Expression.Any[]) =>
 export const returning = (selection: Query.SelectionShape) =>
   (plan: Query.Plan.Any) => updatePlan(plan, {
     ast: { select: selection },
-    additionalRequired: extractRequiredRuntime(selection)
+    additionalRequired: selectionMetadata(selection).required
   })
 
 const assertStandalone = (value: Expression.Any) => {
@@ -146,9 +146,8 @@ export const makeDslQueryRuntime = (ctx: DslQueryRuntimeContext) => {
   const select = (selection: any = {}) => {
     return makeRuntimePlan({
       selection,
-      required: extractRequiredRuntime(selection),
-      available: {},
-      dialect: ctx.profile.dialect
+      ...selectionMetadata(selection, ctx.profile.dialect),
+      available: {}
     }, {
       kind: "select",
       select: selection

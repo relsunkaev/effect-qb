@@ -30,6 +30,12 @@ export const sqlFeatures = {
   createIndexIfNotExists: exceptMysql,
   dropIndexIfExists: exceptMysql,
   createTableIfNotExists: allEngines,
+  identityColumn: postgresOnly,
+  arrayColumn: postgresOnly,
+  deferrablePrimaryKey: postgresOnly,
+  deferrableUnique: postgresOnly,
+  uniqueNullsNotDistinct: postgresOnly,
+  deferrableForeignKey: exceptMysql,
   dropTableIfExists: allEngines,
   insertConflict: allEngines,
   conflictWhere: exceptMysql,
@@ -80,6 +86,12 @@ const labels: Record<SqlFeature, string> = {
   createIndexIfNotExists: "create index options",
   dropIndexIfExists: "drop index options",
   createTableIfNotExists: "create table options",
+  identityColumn: "identity column options",
+  arrayColumn: "array column options",
+  deferrablePrimaryKey: "primary key constraint options",
+  deferrableUnique: "unique constraint options",
+  uniqueNullsNotDistinct: "unique constraint options",
+  deferrableForeignKey: "foreign key constraint options",
   dropTableIfExists: "drop table options",
   insertConflict: "insert conflict",
   conflictWhere: "conflict predicate",
@@ -123,12 +135,7 @@ export type MergeCapabilities<
 export type MergeCapabilityTuple<
   Values extends readonly QueryCapability[],
   Current extends QueryCapability = never
-> = Values extends readonly [
-  infer Head extends QueryCapability,
-  ...infer Tail extends readonly QueryCapability[]
-]
-  ? MergeCapabilityTuple<Tail, Current | Head>
-  : Current
+> = Current | Values[number]
 
 /** Dedupes and normalizes capability lists at runtime. */
 export const union_query_capabilities = (
