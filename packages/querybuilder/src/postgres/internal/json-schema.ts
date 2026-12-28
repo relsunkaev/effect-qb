@@ -1,5 +1,4 @@
 import * as Schema from "effect/Schema"
-import { META_SCHEMA_URI_DRAFT_2020_12 } from "effect/JsonSchema"
 import {
   remapColumnDefinition,
   type AnyColumnDefinition,
@@ -15,7 +14,9 @@ import { makeExpression } from "../../internal/query/plan.js"
 import * as Expression from "../../internal/scalar.js"
 import type { NonEmptyStringInput } from "../../internal/table-options.js"
 import { postgresDatatypes } from "../datatypes/index.js"
-import { literal } from "./dsl.js"
+import { makeDialectLiteral, type DialectLiteralExpression } from "../../internal/query/literal.js"
+import { profile, type BoolDb, type Dialect, type NullDb, type NumericDb, type TextDb, type TimestampDb } from "./profile.js"
+import { deriveJsonSchema, type JsonSchema } from "./json-schema-document.js"
 import { validateIdentifier } from "./schema-identifier.js"
 
 type JsonKind = "json" | "jsonb"
@@ -36,7 +37,6 @@ type JsonInput<Kind extends JsonKind> = Expression.Scalar<
   Expression.BindingId
 >
 
-type JsonSchema = Readonly<Record<string, unknown>> | boolean
 type JsonColumn = AnyColumnDefinition & JsonInput<JsonKind>
 
 type PostgresDb<Db extends Expression.DbType.Any> =
@@ -75,7 +75,7 @@ type SchemaMatchNode<Value extends Expression.Any> = {
   readonly extension: "pg_jsonschema"
   readonly readOnly: true
   readonly strings: readonly ["", "(", "::json, ", ")"]
-  readonly values: readonly [ReturnType<typeof identifier>, ReturnType<typeof literal<string>>, Value]
+  readonly values: readonly [ReturnType<typeof identifier>, DialectLiteralExpression<string, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>, Value]
 }
 
 const matchesSchema = <Value extends Expression.Any>(
@@ -101,7 +101,7 @@ const matchesSchema = <Value extends Expression.Any>(
   const functionRef = extensionSchema === undefined
     ? identifier(functionName)
     : identifier(validateIdentifier(extensionSchema), functionName)
-  const schemaLiteral = literal(schemaJson)
+  const schemaLiteral = makeDialectLiteral(profile, schemaJson)
   const call: SchemaMatchNode<Value> = {
     kind: "customSql",
     dialect: "postgres",
@@ -145,15 +145,6 @@ export const jsonbMatchesSchema = <Value extends JsonInput<"jsonb">, const Exten
   options?: Options<Extension>
 ): ReturnType<typeof matchesSchema<Value>> =>
   matchesSchema("jsonb", value, JSON.stringify(schema), options?.extensionSchema)
-
-const deriveJsonSchema = (codec: Schema.Top): JsonSchema => {
-  const { schema, definitions } = Schema.toJsonSchemaDocument(Schema.toEncoded(codec))
-  return {
-    ...schema,
-    $schema: META_SCHEMA_URI_DRAFT_2020_12,
-    $defs: definitions
-  }
-}
 
 /** Checks a json or jsonb column against its encoded codec or an explicit JSON Schema. */
 export const checkJsonSchema = <const Name extends string, const Extension extends string = string>(

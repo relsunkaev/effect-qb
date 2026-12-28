@@ -171,6 +171,7 @@ import type { StoredOf } from "../../internal/json/storage.js"
 import type { DialectLiteralExpression, QueryDialectProfile } from "../../internal/query/literal.js"
 
 import { postgresDatatypes } from "../datatypes/index.js"
+import { profile, type BoolDb, type Dialect, type NullDb, type NumericDb, type TextDb, type TimestampDb, type TypeWitnesses } from "./profile.js"
 
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
 import { makeCteSource,makeDerivedSource,makeLateralSource,recursiveCte,type RecursiveCteApi } from "../../internal/derived-table.js"
@@ -339,43 +340,6 @@ type NumberWindowExpression<
   NumberWindowDependenciesOf<PartitionBy, OrderBy>,
   WindowNodeOf<Kind, undefined, PartitionBy, OrderBy>
 >
-
-/**
- * Builds a dialect-specialized query namespace from the shared query core.
- *
- * The returned object mirrors the public `Query` surface, but the constructors
- * that manufacture new expressions are specialized to the supplied dialect DB
- * types instead of relying on the Postgres-default root module.
- */
-type Dialect = "postgres"
-type TextDb = ReturnType<typeof postgresDatatypes.text>
-type NumericDb = ReturnType<typeof postgresDatatypes.float8>
-type BoolDb = ReturnType<typeof postgresDatatypes.boolean>
-type TimestampDb = ReturnType<typeof postgresDatatypes.timestamp>
-type NullDb = Expression.DbType.Base<"postgres", "null"> & {
-  readonly family: "null"
-  readonly runtime: "unknown"
-  readonly compareGroup: "null"
-  readonly traits: {}
-}
-type TypeWitnesses = typeof postgresDatatypes
-
-const profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, TypeWitnesses> = {
-  dialect: "postgres",
-  textDb: postgresDatatypes.text() as TextDb,
-  numericDb: postgresDatatypes.float8() as NumericDb,
-  boolDb: postgresDatatypes.boolean() as BoolDb,
-  timestampDb: postgresDatatypes.timestamp() as TimestampDb,
-  nullDb: {
-    dialect: "postgres",
-    kind: "null",
-    family: "null",
-    runtime: "unknown",
-    compareGroup: "null",
-    traits: {}
-  } as NullDb,
-  type: postgresDatatypes
-}
 
   const inputs = bindDialectInputs(profile)
   const literal: <const Value extends CoreQuery.LiteralValue>(value: Value) =>
