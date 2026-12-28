@@ -11,6 +11,8 @@ const main = async () => {
   const proc = Bun.spawn([
     "bunx",
     "tsgo",
+    // Parallel emit in the pinned preview can omit namespace imports in .d.ts files.
+    "--singleThreaded",
     "-p",
     "tsconfig.build.json"
   ], {

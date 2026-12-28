@@ -41,6 +41,8 @@ const main = async () => {
   const declarations = Bun.spawn([
     join(cwd, "..", "..", "node_modules", ".bin", "tsgo"),
     "--ignoreConfig",
+    // Keep declaration emit deterministic, as in the querybuilder build.
+    "--singleThreaded",
     "--declaration",
     "--emitDeclarationOnly",
     "--outDir",
