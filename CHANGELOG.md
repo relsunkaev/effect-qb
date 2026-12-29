@@ -6,36 +6,19 @@ All notable changes to this project are documented here.
 
 ## 0.29.0 - 2026-12-29
 
-### Features
+### PostgreSQL bulk writes
 
-- feat(postgres): stream inserts and batch upserts with typed returning
-- feat(querybuilder): compose aggregate clauses and collect typed PostgreSQL results
+- Stream inserts with `Pg.Bulk.insertStream` or compose a sink with `Pg.Bulk.insertSink`. Choose one transaction per import or per batch. Concurrent producers can use the PostgreSQL executor on the same transaction.
+- Insert or upsert arrays with a typed `returning` selection. Statements account for the bind parameters in updates and returned expressions as well as the input rows.
+- Keep unique keys through table pipes and reject deferrable constraints and ambiguous composite targets for upserts.
 
-### Fixes
+### Aggregates and result types
 
-- fix(querybuilder): preserve piped unique keys and validate conflict targets
-- fix(querybuilder): preserve bulk write and aggregate semantics across execution and type inference
-- fix(querybuilder): isolate bulk stream writes and preserve aggregate and JSON inference
+- Filter, deduplicate and order aggregate inputs. PostgreSQL can collect arrays, JSON, objects and text, and compute continuous percentiles.
+- Preserve stored JSON values, including large integers encoded as strings, and track nullable and missing fields through nested projections.
+- Reduce repeated TypeScript inference in predicates and common table expressions.
 
-### Docs
-
-- docs(querybuilder): show streaming imports, conflict handling and ordered reports
-- docs: show streamed writes and ordered aggregate reports
-
-### Tests
-
-- test(pack): verify streaming writes and aggregate reports through public exports
-
-### Chores
-
-- chore(beads): record bulk and aggregate verification
-- chore(beads): record 0.28.1 publication and consumer verification
-- chore(beads): record Phase 3 adversarial review findings
-
-### Performance
-
-- perf(querybuilder): share predicate evaluation across positive and negated branches
-- perf(querybuilder): infer CTE inputs once before resolving projected columns
+See [bulk writes and aggregates](https://github.com/relsunkaev/effect-qb/blob/main/docs/bulk-and-aggregates.md) for a complete example. `effect-db` ships with the matching `effect-qb` dependency and CLI version.
 
 ## 0.28.1 - 2026-12-29
 
