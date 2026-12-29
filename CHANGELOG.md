@@ -4,9 +4,38 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
-- Stream inserts into PostgreSQL with `Pg.Bulk.insertSink`. Batch inserts and upserts can return a typed selection of the rows written.
-- Filter, deduplicate and order aggregate inputs. PostgreSQL also supports collecting arrays, JSON, objects and text, and computing continuous percentiles.
-- Preserve unique conflict keys in table pipes and reject deferrable constraints and ambiguous composite targets for upserts.
+## 0.29.0 - 2026-12-29
+
+### Features
+
+- feat(postgres): stream inserts and batch upserts with typed returning
+- feat(querybuilder): compose aggregate clauses and collect typed PostgreSQL results
+
+### Fixes
+
+- fix(querybuilder): preserve piped unique keys and validate conflict targets
+- fix(querybuilder): preserve bulk write and aggregate semantics across execution and type inference
+- fix(querybuilder): isolate bulk stream writes and preserve aggregate and JSON inference
+
+### Docs
+
+- docs(querybuilder): show streaming imports, conflict handling and ordered reports
+- docs: show streamed writes and ordered aggregate reports
+
+### Tests
+
+- test(pack): verify streaming writes and aggregate reports through public exports
+
+### Chores
+
+- chore(beads): record bulk and aggregate verification
+- chore(beads): record 0.28.1 publication and consumer verification
+- chore(beads): record Phase 3 adversarial review findings
+
+### Performance
+
+- perf(querybuilder): share predicate evaluation across positive and negated branches
+- perf(querybuilder): infer CTE inputs once before resolving projected columns
 
 ## 0.28.1 - 2026-12-29
 
