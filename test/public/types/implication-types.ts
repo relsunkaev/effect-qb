@@ -371,6 +371,18 @@ const badPropagatedPreviousStatus: PropagatedLiteralRow["previousStatus"] = "pub
 void propagatedPreviousStatus
 void badPropagatedPreviousStatus
 
+const filteredThenCompared = Q.select({ previous: articles.previousStatus }).pipe(
+  Q.from(articles),
+  Q.where(Q.eq(articles.status, "published")),
+  Q.where(Q.eq(articles.status, articles.previousStatus))
+)
+declare const filteredRow: Q.ResultRow<typeof filteredThenCompared>
+const previous: "published" = filteredRow.previous
+// @ts-expect-error the later equality must retain the literal from the earlier filter
+const otherPrevious: typeof filteredRow.previous = "draft"
+void previous
+void otherPrevious
+
 const narrowedBySameTypeCast = Q.select({
   status: articles.status,
   statusText: articleStatusText

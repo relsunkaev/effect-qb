@@ -42,8 +42,8 @@ export type InsertSourceState = "ready" | "missing"
 
 // A wider projection is structurally assignable to a narrower one. Preserve
 // both branches of condition ? { id } : { id, extra } for arity and INSERT checks.
-type SelectionKeys<Selection> = { readonly selectionKeys?: keyof Selection }
-type SourceInputs<Selection, Inputs> = SelectionKeys<Selection> & { readonly inputs: Inputs }
+type SelectionKeys<Keys extends PropertyKey> = { readonly selectionKeys?: Keys }
+type SourceInputs<Selection, Inputs> = SelectionKeys<keyof Selection> & { readonly inputs: Inputs }
 
 /** Internal phantom state tracked on query plans. */
 export interface QueryState<
@@ -55,8 +55,9 @@ export interface QueryState<
   Statement extends QueryAst.QueryStatement,
   Target,
   InsertState extends InsertSourceState,
-  Facts extends PredicateContext
-> {
+  Facts extends PredicateContext,
+  Keys extends PropertyKey = PropertyKey
+> extends SelectionKeys<Keys> {
   readonly required: Outstanding
   readonly availableNames: AvailableNames
   readonly grouped: Grouped
@@ -99,8 +100,9 @@ export interface QueryPlan<
     Statement,
     Target,
     InsertState,
-    Facts
-  > & SelectionKeys<Selection>
+    Facts,
+    keyof Selection
+  >
   readonly [QueryAst.TypeId]: QueryAst.Ast<Selection, Grouped, Statement>
 }
 

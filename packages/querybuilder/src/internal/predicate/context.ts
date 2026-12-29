@@ -298,7 +298,19 @@ type AddNeqLiteral<
   Ctx["unknown"]
 >
 
+// A join usually compares columns before any literals are known. Inspect
+// each alternative because a union of nonempty maps can have no shared keys.
+type LiteralKeys<Map> = Map extends unknown ? keyof Map : never
+
 type ApplyEqColumn<
+  Ctx extends AnyContext,
+  Left extends string,
+  Right extends string
+> = [LiteralKeys<Ctx["eqLiterals"]>] extends [never]
+  ? AddNonNull<AddNonNull<Ctx, Left>, Right>
+  : ApplyEqColumnWithLiterals<Ctx, Left, Right>
+
+type ApplyEqColumnWithLiterals<
   Ctx extends AnyContext,
   Left extends string,
   Right extends string

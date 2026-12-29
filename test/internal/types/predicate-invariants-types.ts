@@ -41,6 +41,18 @@ const baseCategory: BaseRow["category"] = "ops"
 void baseStatus
 void baseCategory
 
+// Column equality still has to notice a known NULL when there are no literal facts.
+const missingTitle = basePlan.pipe(Q.where(Q.isNull(posts.title)))
+const impossibleLeft = missingTitle.pipe(Q.where(Q.eq(posts.title, posts.status)))
+const impossibleRight = missingTitle.pipe(Q.where(Q.eq(posts.status, posts.title)))
+const leftContradiction: FactsOfPlan<typeof impossibleLeft>["contradiction"] = true
+const rightContradiction: FactsOfPlan<typeof impossibleRight>["contradiction"] = true
+// @ts-expect-error neither comparison can be true when title is NULL
+const possible: FactsOfPlan<typeof impossibleLeft | typeof impossibleRight>["contradiction"] = false
+void leftContradiction
+void rightContradiction
+void possible
+
 const directLiteralPlan = Q.select({
   title: posts.title,
   upperTitle: PgFunction.upper(posts.title)
