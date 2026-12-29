@@ -89,6 +89,11 @@ sequences explicitly in `filter.tables` to include them in pull. A pulled
 `Pg.View.fromSql` describes SQL and dependencies. Use a typed query to make
 it a selectable source. Pull preserves existing typed view declarations.
 
+Pull can keep a table's existing export after a rename when exactly one
+source table and one database table share the same definition. If you also
+plan to change the columns, constraints or indexes, pull the rename first.
+Otherwise pull can keep the old declaration and add a new one.
+
 ## Review a change
 
 ```sh
