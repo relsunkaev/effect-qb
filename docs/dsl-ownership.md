@@ -30,6 +30,11 @@ keys of non-null columns before typing the pipe callback. The keys let query
 inference determine whether an outer join produced a row without comparing the
 full selection type.
 
+When a conditional modifier produces several possible plans, a join must be
+legal for all of them. Check the input as a whole, then infer the result for
+each branch separately. Binding each branch once lets the compiler reuse its
+selection, grouping keys, and nullability facts across the pipe.
+
 ## Compiler measurements
 
 Run the benchmark from the workspace root after building the package.

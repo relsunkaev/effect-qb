@@ -152,9 +152,9 @@ const budgets: Record<string, { types: number; instantiations: number }> = {
   postgres: { types: 2000, instantiations: 500 },
   mysql: { types: 2000, instantiations: 500 },
   schema: { types: 6500, instantiations: 16000 },
-  // Keep both four-join workloads within their 0.27.0 instantiation counts.
-  sixQueries: { types: 20000, instantiations: 105355 },
-  twentyFourQueries: { types: 38000, instantiations: 282449 },
+  // Keep both four-join workloads within their 0.27.0 type and instantiation counts.
+  sixQueries: { types: 17688, instantiations: 105355 },
+  twentyFourQueries: { types: 30552, instantiations: 282449 },
   composition: { types: 43000, instantiations: 180000 },
   nested: { types: 26000, instantiations: 105000 },
   errors: { types: 82000, instantiations: 72000 },

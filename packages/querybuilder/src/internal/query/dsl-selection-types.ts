@@ -181,10 +181,12 @@ export interface GroupByModifier<Values extends readonly CoreQuery.GroupByInput[
 export type PredicateInputPlan<PlanValue extends CoreQuery.Plan.Any, Clause extends "where" | "having"> =
   PlanValue & (Clause extends "where" ? RequireWhereStatement<PlanValue> : RequireSelectStatement<PlanValue>)
 
+// Capture each branch once. Otherwise pipe instantiates every state accessor
+// against a fresh generic input as well as the concrete plan.
 export type PredicateResult<
-  PlanValue extends CoreQuery.Plan.Any, Predicate extends Expression.Any, Clause extends "where" | "having" = "where"
+  Input extends CoreQuery.Plan.Any, Predicate extends Expression.Any, Clause extends "where" | "having" = "where"
 > =
-  PlanValue extends unknown ? CoreQuery.QueryPlan<
+  Input extends infer PlanValue extends CoreQuery.Plan.Any ? CoreQuery.QueryPlan<
     CoreQuery.SelectionOfPlan<PlanValue>,
     CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
     CoreQuery.AvailableOfPlan<PlanValue>,
@@ -224,14 +226,17 @@ export type FromApi<EngineDialect extends string, MutationTable extends Table.An
   source: Source
 ) => FromPlan<MutationTable, ClauseSource<Source>, EngineDialect>
 
-export type JoinInputPlan<PlanValue extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string> =
-  PlanValue &
-  (CoreQuery.StatementOfPlan<PlanValue> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
-    ? unknown : never) &
-  (keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown) &
-  (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never ? unknown : never) &
-  SourceRequirementConstraint<PlanValue, Source> &
-  SourceDialectConstraint<Source, Dialect>
+// Check the entire input before distributing the result. A duplicate alias
+// on just one branch must reject the join.
+export type JoinInputPlan<Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string> =
+  Input & ([Input] extends [infer PlanValue extends CoreQuery.Plan.Any]
+    ? (CoreQuery.StatementOfPlan<PlanValue> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
+        ? unknown : never) &
+      (keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown) &
+      (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never ? unknown : never) &
+      SourceRequirementConstraint<PlanValue, Source> &
+      SourceDialectConstraint<Source, Dialect>
+    : never)
 
 type JoinRequirements<PlanValue extends CoreQuery.Plan.Any, Source> =
   | CoreQuery.PlanRequirements<PlanValue>
@@ -274,11 +279,11 @@ export type CrossJoinApi<Dialect extends string> = <Source extends CoreQuery.Sou
 // Convert the predicate once at the clause boundary. The result can be named
 // by composite consumers without carrying all six dialect parameters per join.
 export type JoinResult<
-  PlanValue extends CoreQuery.Plan.Any,
+  Input extends CoreQuery.Plan.Any,
   Kind extends QueryAst.JoinKind,
   Source extends CoreQuery.SourceLike,
   Predicate extends Expression.Any
-> = PlanValue extends unknown
+> = Input extends infer PlanValue extends CoreQuery.Plan.Any
   ? Source extends unknown ? JoinBranch<PlanValue, Kind, Source, Predicate>["plan"] : never
   : never
 

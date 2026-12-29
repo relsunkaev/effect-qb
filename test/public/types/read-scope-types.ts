@@ -29,6 +29,10 @@ renderer.render(both.pipe(Q.crossJoin(source)))
 renderer.render(ids.pipe(Q.leftJoin(source, manager)))
 // @ts-expect-error one branch would duplicate an existing alias
 ids.pipe(Q.innerJoin(enabled ? users : owners, owner))
+const maybeManagers = ids.pipe(Q.when(enabled, Q.leftJoin(managers, manager)))
+// @ts-expect-error the conditional input may already contain managers
+maybeManagers.pipe(Q.leftJoin(managers, manager))
+renderer.render(maybeManagers.pipe(Q.leftJoin(owners, owner)))
 renderer.render(ids.pipe(Q.crossJoin(source)))
 renderer.render(ids.pipe(Q.leftJoin(source, true)))
 

@@ -714,12 +714,13 @@ export type InsertFromResult<
   CoreQuery.FactsOfPlan<PlanValue>
 > : never
 
+// Bind the plan once for all statement checks. Only the source distributes here.
 export type FromPlanResult<
-  PlanValue extends CoreQuery.Plan.Any,
+  Input extends CoreQuery.Plan.Any,
   CurrentSource extends FromInput,
   Dialect extends string
-> =
-  CurrentSource extends CoreQuery.SourceLike
+> = [Input] extends [infer PlanValue extends CoreQuery.Plan.Any]
+  ? CurrentSource extends CoreQuery.SourceLike
     ? CoreQuery.StatementOfPlan<PlanValue> extends "select"
       ? SelectFromResult<PlanValue, CurrentSource>
       : CoreQuery.StatementOfPlan<PlanValue> extends "update"
@@ -734,6 +735,7 @@ export type FromPlanResult<
         ? InsertFromResult<PlanValue, CurrentSource, Dialect>
         : never
       : never
+  : never
 
 export type PublicStructuredFromResult<
   PlanValue extends CoreQuery.Plan.Any,
