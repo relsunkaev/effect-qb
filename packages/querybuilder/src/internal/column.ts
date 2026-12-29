@@ -549,12 +549,23 @@ export const primaryKey = <Column extends AnyColumnDefinition>(
   }) as PrimaryKeyColumn<Column>
 }
 
+// Keep an omitted flag distinct from a caller-supplied optional boolean
+// after intersecting with the general column metadata.
+type UniqueOptions<Options> = Options extends unknown
+  ? "deferrable" extends keyof Options ? Options : Options & { readonly deferrable?: never }
+  : never
+
+const uniqueOptions = <const Options extends ColumnUniqueOptions>(options: Options & NonEmptyOptionNameInput<Options>) =>
+  <Column extends AnyColumnDefinition>(column: Column) =>
+    mapColumn(column, {
+      ...column.metadata,
+      unique: true,
+      uniqueConstraint: options
+    }) as UniqueColumn<Column> & { readonly metadata: { readonly uniqueConstraint: UniqueOptions<Options> } }
+
 type UniqueModifier = {
   <Column extends AnyColumnDefinition>(column: Column): UniqueColumn<Column>
-  readonly options: <const Options extends ColumnUniqueOptions>(
-    options: Options & NonEmptyOptionNameInput<Options>
-  ) => <Column extends AnyColumnDefinition>(column: Column) =>
-    UniqueColumn<Column> & { readonly metadata: { readonly uniqueConstraint: Options } }
+  readonly options: typeof uniqueOptions
 }
 
 /** Marks a column as unique. */
@@ -564,15 +575,7 @@ export const unique: UniqueModifier = Object.assign(
       ...column.metadata,
       unique: true
     }) as UniqueColumn<Column>,
-  {
-    options: <const Options extends ColumnUniqueOptions>(options: Options) =>
-      <Column extends AnyColumnDefinition>(column: Column) =>
-        mapColumn(column, {
-          ...column.metadata,
-          unique: true,
-          uniqueConstraint: options
-        }) as UniqueColumn<Column> & { readonly metadata: { readonly uniqueConstraint: Options } }
-  }
+  { options: uniqueOptions }
 )
 
 /** Marks a column as having a database default expression and therefore optional on insert. */

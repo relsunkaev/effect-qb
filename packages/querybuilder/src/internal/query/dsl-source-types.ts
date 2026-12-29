@@ -589,12 +589,17 @@ export type FromInput = CoreQuery.SourceLike | InsertDirectSource
 
 declare const ClauseTableTypeId: unique symbol
 
-/** Table inputs carry the name, dialect and witness keys used by FROM and JOIN. */
-export interface ClauseTable<Name extends string, Dialect extends string, WitnessKeys extends string> extends Plan.RowSet<unknown, never, {}, Dialect> {
+/** Keep physical identity and field names without carrying each column's codec through every join. */
+export interface ClauseTable<
+  Name extends string, Dialect extends string, WitnessKeys extends string,
+  Schema extends string | undefined = string | undefined, Keys extends string = string
+> extends Plan.RowSet<unknown, never, {}, Dialect> {
   readonly [ClauseTableTypeId]: WitnessKeys
   readonly [Table.TypeId]: {
     readonly name: Name
     readonly baseName: string
+    readonly schemaName: Schema
+    readonly fieldNames: Keys
   }
 }
 
@@ -605,7 +610,9 @@ export type ClauseSource<Source extends FromInput> =
       ? Source extends { readonly kind: "values" | "unnest" } ? Source : ClauseTable<
           Source[typeof Table.TypeId]["name"],
           Source[typeof Plan.TypeId]["dialect"],
-          CoreQuery.PresenceWitnessKeysOfSource<Source>
+          CoreQuery.PresenceWitnessKeysOfSource<Source>,
+          Source[typeof Table.TypeId]["schemaName"],
+          keyof Source[typeof Plan.TypeId]["selection"] & string
         >
       : Source
 
@@ -635,6 +642,40 @@ export type SourceRequirementConstraint<
     ? unknown
     : CoreQuery.SourceRequirementError<CurrentSource>
 
+export type TableBinding<Source> = Source extends { readonly [Table.TypeId]: infer Binding } ? Binding : never
+
+// Collect operands independently of the plan. Recursing over both at once
+// forces TypeScript to expand generic modifiers such as when(enabled, where).
+type ColumnOf<S> = S extends Expression.Any
+  ? CoreQuery.AstOf<S> extends ExpressionAst.ColumnNode ? CoreQuery.AstOf<S>
+    : ExpressionAst.Any["kind"] extends CoreQuery.AstOf<S>["kind"] ? never
+    : ColumnOf<CoreQuery.ExpressionChildren<CoreQuery.AstOf<S>>>
+  : never
+
+type PhysicalBinding = { readonly name: string; readonly schemaName: unknown; readonly fieldNames: string }
+type ColumnMismatch<C, Source extends PhysicalBinding> =
+  C extends ExpressionAst.ColumnNode<Source["name"], infer Field, infer Schema>
+    ? string extends Schema ? never : Exclude<Schema, Source["schemaName"] | undefined> | Exclude<Field, Source["fieldNames"]>
+    : never
+
+// Only walk expressions referencing this binding. Other dependencies may
+// belong to later joins or a correlated outer query.
+export type ForeignColumn<S, Source> = Source extends PhysicalBinding
+  ? 0 extends (1 & S) ? never
+    : S extends Expression.Any
+      ? Source["name"] extends CoreQuery.DependenciesOf<S> ? ColumnMismatch<ColumnOf<S>, Source> : never
+      : S extends Record<string, unknown> ? ForeignColumn<S[keyof S], Source> : never
+  : never
+
+// Comparisons of two columns in the same schema are the common join case.
+type ColumnIn<Schema> = { readonly [ExpressionAst.TypeId]: { readonly kind: "column"; readonly schemaName?: Schema } }
+type SameSchemaComparison<Schema> = {
+  readonly [ExpressionAst.TypeId]: { readonly left: ColumnIn<Schema>; readonly right: ColumnIn<Schema> }
+}
+export type JoinIssue<P, S> = S extends { readonly schemaName: infer Schema }
+  ? P extends SameSchemaComparison<Schema> ? never : ForeignColumn<P, S>
+  : never
+
 export type SelectFromConstraint<
   PlanValue extends CoreQuery.Plan.Any,
   CurrentSource extends CoreQuery.SourceLike
@@ -643,6 +684,7 @@ export type SelectFromConstraint<
   // A projection may only reference a later join. Completeness is checked
   // when the plan is consumed, but FROM can never replace an existing source.
   ([CoreQuery.ScopedNamesOfPlan<PlanValue>] extends [never] ? unknown : never) &
+  ([ForeignColumn<CoreQuery.SelectionOfPlan<PlanValue>, TableBinding<CurrentSource>>] extends [never] ? unknown : never) &
   (CoreQuery.SourceRequiredOf<CurrentSource> extends never ? unknown : CoreQuery.SourceRequirementError<CurrentSource>)
 
 export type UpdateFromConstraint<
@@ -659,7 +701,8 @@ export type SelectFromResult<
 > = CoreQuery.QueryPlan<
   CoreQuery.SelectionOfPlan<PlanValue>,
   Exclude<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
-  CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<CurrentSource>, "required", TrueFormula, ClausePresenceWitnessKeys<CurrentSource>>,
+  CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<CurrentSource>, "required", TrueFormula,
+    ClausePresenceWitnessKeys<CurrentSource>, TableBinding<CurrentSource>>,
   CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
   CoreQuery.GroupedOfPlan<PlanValue>,
   CoreQuery.SourceNameOf<CurrentSource>,
@@ -910,7 +953,7 @@ export type ValidateTargetColumnInput<
 export type ConflictArbitersOf<
   MutationTable extends Table.AnyTable<string>,
   Target extends MutationTable> =
-  Target[typeof Table.TypeId]["conflictArbiters"][number]
+  Target[typeof Table.TypeId]["conflictArbiters"][number] | Table.DeclaredConflictArbiters<Target>
 
 export type MatchingConflictArbiter<
   MutationTable extends Table.AnyTable<string>,
@@ -920,8 +963,8 @@ export type MatchingConflictArbiter<
 > = ConflictArbitersOf<MutationTable, Target> extends infer Arbiter extends Table.ConflictArbiter
   ? Arbiter extends Table.ConflictArbiter
     ? SameColumnSet<Arbiter["columns"], Columns> extends true
-      ? Arbiter["scope"] extends "unconditional"
-        ? true
+      ? Arbiter["scope"] extends "deferrable" ? false
+        : Arbiter["scope"] extends "unconditional" ? true
         : AllowPartial extends true ? true : never
       : never
     : never
@@ -935,7 +978,9 @@ export type HasConflictArbiter<
 > = string extends Extract<keyof Target[typeof Table.TypeId]["fields"], string>
   ? true
   : Columns extends unknown
-    ? true extends MatchingConflictArbiter<MutationTable, Target, Columns, AllowPartial> ? true : false
+    ? MatchingConflictArbiter<MutationTable, Target, Columns, AllowPartial> extends infer Matches
+      ? [Matches] extends [never] ? false : [Matches] extends [true] ? true : false
+      : false
     : never
 
 export type ValidateConflictColumnInput<

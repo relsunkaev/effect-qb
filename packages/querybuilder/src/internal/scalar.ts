@@ -206,7 +206,8 @@ export type NullabilityOf<Value extends Any> = Value[typeof TypeId]["nullability
 /** Extracts an expression's kind. */
 export type KindOf<Value extends Any> = Value[typeof TypeId]["kind"]
 /** Extracts an expression's source dependency union. */
-export type DependenciesOf<Value extends Any> = Value extends Scalar<any, any, any, any, any, infer Deps> ? Deps : never
+export type DependenciesOf<Value extends Any> =
+  Value extends unknown ? Value[typeof DependenciesTypeId] & string : never
 /** Extracts an expression's grouping identity. */
 export type GroupKeyOf<Value extends Any> = Value extends Scalar<any, any, any, any, any, any, infer GroupKey> ? GroupKey : never
 

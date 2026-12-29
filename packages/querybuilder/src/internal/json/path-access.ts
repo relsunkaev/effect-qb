@@ -1,7 +1,9 @@
-import { accessSegments, isExpression, normalizeSegment } from "./path-operation.js"
+import { accessSegments, isExpression } from "./path-operation.js"
+import { storedAstAtPath } from "./schema-path.js"
 import type { AstBackedExpression } from "../query/dsl-expression-types.js"
 import type { StoredOf, WithoutStoredJson } from "./storage.js"
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
+import type * as SchemaAST from "effect/SchemaAST"
 
 import * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
@@ -206,8 +208,17 @@ const isJsonExpression = (value: unknown): value is AnyJsonExpression => {
 const isWrapped = (value: object): boolean =>
   (value as { readonly [WrappedTypeId]?: true })[WrappedTypeId] === true
 
-const isIntegerProperty = (property: string): boolean =>
-  /^(?:-?(?:0|[1-9][0-9]*))$/.test(property)
+// JavaScript passes both doc[1] and doc["1"] to the proxy as "1". Only
+// integers on arrays are indexes. Object aggregates have no column schema.
+const objectShape = (ast: SchemaAST.AST | undefined): boolean =>
+  ast?._tag === "Objects" || (ast?._tag === "Union" && ast.types.some(objectShape))
+
+const isObjectExpression = (base: Expression.Any, path: readonly JsonPath.CanonicalSegment[]): boolean => {
+  const node = (base as { readonly [ExpressionAst.TypeId]?: ExpressionAst.Any })[ExpressionAst.TypeId]
+  if (!path.length && (node?.kind === "jsonBuildObject" || (node?.kind === "function" && node.collection === "object"))) return true
+  const schema = base[Expression.TypeId].runtimeSchema
+  return schema !== undefined && objectShape(storedAstAtPath(schema.ast, path))
+}
 
 const jsonAccessKind = (
   segments: readonly JsonPath.CanonicalSegment[]
@@ -249,20 +260,20 @@ const makeExpression = <
 
 const makePathExpression = (
   value: AnyJsonExpression,
-  segment: JsonPath.CanonicalSegment
+  property: string
 ): AnyJsonExpression => {
-  const access = accessSegments(value)
-  const segments = [...access.segments, normalizeSegment(segment)]
-  const base = access.base as AnyJsonExpression
-  const baseState = base[Expression.TypeId]
+  const { base, segments } = accessSegments(value)
+  const index = Number(property)
+  // An index must round-trip without losing digits or the sign of "-0".
+  segments.push(Number.isSafeInteger(index) && String(index) === property && !isObjectExpression(base, segments)
+    ? JsonPath.index(index) : JsonPath.key(property))
+  const { dbType, dialect, kind, dependencies, nullability } = (base as AnyJsonExpression)[Expression.TypeId]
   return withJsonPathAccess(makeExpression(
     {
-      ...baseState,
+      dbType, dialect, kind, dependencies,
       runtime: undefined,
-      runtimeSchema: undefined,
-      driverValueMapping: undefined,
       // SQL path access may find no value even on a non-null document.
-      nullability: baseState.nullability === "always" ? "always" : "maybe"
+      nullability: nullability === "always" ? "always" : "maybe"
     },
     {
       kind: jsonAccessKind(segments),
@@ -280,10 +291,7 @@ const pathProxyHandler: ProxyHandler<AnyJsonExpression> = {
     if (Reflect.has(target, property) || reservedKeys.has(property)) {
       return Reflect.get(target, property, receiver)
     }
-    const segment = isIntegerProperty(property)
-      ? JsonPath.index(Number(property))
-      : JsonPath.key(property)
-    return makePathExpression(target, segment)
+    return makePathExpression(target, property)
   },
   has(target, property) {
     return Reflect.has(target, property)

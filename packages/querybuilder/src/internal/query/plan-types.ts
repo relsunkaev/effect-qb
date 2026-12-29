@@ -1,4 +1,6 @@
-import type { StoredOf } from "../json/storage.js"
+import type { StoredOf, WithoutSqlNull } from "../json/storage.js"
+import type { ForeignColumn } from "./dsl-source-types.js"
+import type { JsonValueAtPath } from "../json/types.js"
 import type { WithJsonPathAccess } from "../json/path-access.js"
 import type { Pipeable } from "effect/Pipeable"
 import type * as Expression from "../scalar.js"
@@ -36,7 +38,9 @@ import type { Presence, PresenceGroup, Witness } from "../presence.js"
 // At a scope boundary, carry the SQL requirements and discard local markers.
 type GroupClause = { readonly having: unknown } | { readonly orderBy: unknown } | { readonly distinctOn: unknown }
 type LocalRequirement = "localRowLock" | "localLockRestriction" | GroupClause | { readonly correlatedWhere: unknown }
-export type PlanRequirement = QueryRequirement | typeof Unbound | LocalRequirement
+// EXCLUDED can be referenced by a correlated subquery in an update expression.
+// Carry its origin through plan boundaries, up to the owning conflict clause.
+export type PlanRequirement = QueryRequirement | typeof Unbound | LocalRequirement | { readonly excluded: unknown }
 
 export type InsertSourceState = "ready" | "missing"
 
@@ -151,7 +155,7 @@ export type DependenciesOf<Value extends Expression.Any> = Expression.Dependenci
 /** Aggregation kind carried by an expression. */
 export type KindOf<Value extends Expression.Any> = Value[typeof Expression.TypeId]["kind"]
 
-type AstOf<Value extends Expression.Any> = Value extends { readonly [ExpressionAst.TypeId]: infer Ast extends ExpressionAst.Any } ? Ast : never
+export type AstOf<Value extends Expression.Any> = Value extends { readonly [ExpressionAst.TypeId]: infer Ast extends ExpressionAst.Any } ? Ast : never
 
 /**
  * Primitive values that can be lifted directly into constant SQL expressions.
@@ -1001,7 +1005,7 @@ export type MutationValuesInput<
 
 /** Extracts a source name from either a table or a derived source. */
 export type SourceNameOf<Source extends SourceLike> =
-  Source extends TableLike<infer Name, any> ? Name :
+  Source extends TableLike<any, any> ? Source[typeof Table.TypeId]["name"] :
     Source extends { readonly kind: "derived"; readonly name: infer Alias extends string } ? Alias :
       Source extends { readonly kind: "cte"; readonly name: infer Alias extends string } ? Alias :
         Source extends { readonly kind: "lateral"; readonly name: infer Alias extends string } ? Alias :
@@ -1032,7 +1036,7 @@ export type UpdateInputOfTarget<Target extends MutationTargetInput> =
       : never
 
 type SourceDialectOfRaw<Source extends SourceLike> =
-  Source extends TableLike<any, infer Dialect> ? Dialect :
+  Source extends TableLike<any, any> ? Source[typeof RowSet.TypeId]["dialect"] :
     Source extends { readonly kind: "derived"; readonly plan: infer PlanValue extends Plan.Any } ? PlanDialectOf<PlanValue> :
       Source extends { readonly kind: "cte"; readonly plan: infer PlanValue extends Plan.Any } ? PlanDialectOf<PlanValue> :
         Source extends { readonly kind: "lateral"; readonly plan: infer PlanValue extends Plan.Any } ? PlanDialectOf<PlanValue> :
@@ -1390,7 +1394,7 @@ export type RequirementsOf<P extends Plan.Any> = Extract<PlanRequirements<P>, Sq
 /** Collect only expression operands, never literal payloads or data type metadata. */
 type ArrayMember<Values> = Values extends readonly unknown[] ? Values[number] : never
 type Fields<Value, Keys> = Value extends unknown ? Value[Extract<keyof Value, Keys>] : never
-type ExpressionChildren<Node> =
+export type ExpressionChildren<Node> =
   | Fields<Node, "value" | "left" | "right" | "base" | "newValue" | "insert" | "query" | "else" | "offset" | "defaultValue">
   | ArrayMember<Fields<Node, "values" | "args" | "partitionBy" | "arguments">>
   | Fields<ArrayMember<Fields<Node, "entries" | "orderBy" | "branches">>, "value" | "when" | "then">
@@ -1413,7 +1417,7 @@ type NodeRequirements<Node> =
     | (Node extends { readonly plan: infer Nested extends Plan.Any } ? NestedRequirements<Nested> : never)
     | ExpressionRequirements<ExpressionChildren<Node>>
 
-type LeafNode = { readonly kind: "column" | "literal" | "parameter" | "excluded" }
+type LeafNode = { readonly kind: "column" | "literal" | "parameter" }
 type Leaf = { readonly [ExpressionAst.TypeId]: LeafNode }
 type SimpleExpression = {
   readonly [ExpressionAst.TypeId]:
@@ -1428,7 +1432,9 @@ export type ExpressionRequirements<Value> = Value extends SimpleExpression
     ? NodeRequirements<Node> : never
   : 0 extends (1 & Value) ? never
   : Value extends { readonly [ExpressionAst.TypeId]: infer Node extends { readonly kind: string } }
-    ? ExpressionAst.Any["kind"] extends Node["kind"] ? never : NodeRequirements<Node>
+    ? ExpressionAst.Any["kind"] extends Node["kind"] ? never
+      : Node extends ExpressionAst.ExcludedNode ? { readonly excluded: Value }
+      : NodeRequirements<Node>
     : never
 
 export type SelectionRequirements<Value> = 0 extends (1 & Value) ? never
@@ -1449,7 +1455,7 @@ export type ConflictRequirements<Target, Options> =
   | (Target extends { readonly constraint: string } ? "conflictConstraint" : never)
   | ([ConflictPredicates<Target | Options>] extends [never]
       ? never : "conflictWhere" | ExpressionRequirements<ConflictPredicates<Target | Options>>)
-  | MutationRequirements<Fields<Options, "update">>
+  | Exclude<MutationRequirements<Fields<Options, "update">>, { readonly excluded: unknown }>
 
 export type SourceRequirements<Source> =
   Source extends TableLike<any, any> ? never :
@@ -1520,8 +1526,9 @@ export type AddAvailable<
   Name extends string,
   Mode extends RowSet.SourceMode = "required",
   PresentFormula extends PredicateFormula = TrueFormula,
-  PresenceWitness extends string = never
-> = Available & Record<Name, RowSet.Source<Name, Mode, PresentFormula, PresenceWitness>>
+  PresenceWitness extends string = never,
+  Binding = unknown
+> = Available & Record<Name, RowSet.Source<Name, Mode, PresentFormula, PresenceWitness, Binding>>
 
 export type AddAvailableMany<
   Available extends Record<string, RowSet.AnySource>,
@@ -1545,9 +1552,10 @@ type DemoteAllAvailable<
     infer Name extends string,
     any,
     infer PresentFormula extends PredicateFormula,
-    infer PresenceWitness extends string
+    infer PresenceWitness extends string,
+    infer Binding
   >
-    ? RowSet.Source<Name, "optional", PresentFormula, PresenceWitness>
+    ? RowSet.Source<Name, "optional", PresentFormula, PresenceWitness, Binding>
     : never
 }
 
@@ -1563,13 +1571,15 @@ export type AvailableAfterJoin<
   JoinedName extends string,
   Kind extends QueryAst.JoinKind,
   PresentFormula extends PredicateFormula = TrueFormula,
-  PresenceWitness extends string = never
+  PresenceWitness extends string = never,
+  Binding = unknown
 > = AddAvailable<
   ExistingAvailableAfterJoin<Available, Kind>,
   JoinedName,
   JoinSourceMode<Kind>,
   PresentFormula,
-  PresenceWitness
+  PresenceWitness,
+  Binding
 >
 
 /**
@@ -1677,34 +1687,41 @@ export type GroupedKeysFromValues<
   [K in keyof Values]: CertainKey<Values[K]>
 }[number]
 
+// OVER makes the outer call a window function. Aggregates in its inputs
+// still group the SELECT, even through a scalar wrapper over the window.
+type WindowArguments<Call> = Call extends Expression.Any
+  ? ExpressionChildren<AstOf<Call>> | Fields<Fields<AstOf<Call>, "modifiers">, "filter">
+  : never
+
+type ContainsAggregate<Value> = Value extends Expression.Any
+  ? KindOf<Value> extends "aggregate" ? true
+    : KindOf<Value> extends "window"
+      ? AstOf<Value> extends ExpressionAst.WindowNode<"over", infer Call>
+        ? ContainsAggregate<WindowArguments<Call>>
+        : ContainsAggregate<ExpressionChildren<AstOf<Value>>>
+      : false
+  : false
+
 /** Whether a selection contains any aggregate expressions. */
 type SelectionHasAggregate<Selection> = Selection extends Expression.Any
-  ? KindOf<Selection> extends "aggregate" ? true : false
+  ? true extends ContainsAggregate<Selection> ? true : false
   : Selection extends Record<string, any>
     ? Extract<{
         [K in keyof Selection]: SelectionHasAggregate<Selection[K]>
       }[keyof Selection], true> extends never ? false : true
     : false
 
-type IsGroupedWindowValid<Ast, Grouped extends string> =
-  [Ast] extends [never] ? false
-    : Ast extends ExpressionAst.WindowNode<"rowNumber" | "rank" | "denseRank", any, infer Partition, infer Order>
-      ? false extends IsGroupedSelectionValid<Partition[number] | Order[number]["value"], Grouped> ? false : true
-      : false
-
 /** Whether a selection is valid for a specific grouped-column set. */
 type IsGroupedSelectionValid<
   Selection,
   Grouped extends string
 > = Selection extends Expression.Any
-  ? KindOf<Selection> extends "aggregate"
+  ? KindOf<Selection> extends "aggregate" | "window"
     ? false extends GroupedOperand<Selection, Grouped> ? false : true
-    : KindOf<Selection> extends "window"
-      ? IsGroupedWindowValid<AstOf<Selection>, Grouped>
-      : RequiredFromDependencies<DependenciesOf<Selection>> extends never
-        ? true
-        : [GroupingKeyOfExpression<Selection>] extends [Grouped] ? true
-        : Selection extends Presence<infer W> ? IsGroupedSelectionValid<W, Grouped> : false
+    : RequiredFromDependencies<DependenciesOf<Selection>> extends never
+      ? true
+      : [GroupingKeyOfExpression<Selection>] extends [Grouped] ? true
+      : Selection extends Presence<infer W> ? IsGroupedSelectionValid<W, Grouped> : false
   : Selection extends Record<string, any>
     ? Extract<{
         [K in keyof Selection]: IsGroupedSelectionValid<Exclude<Selection[K], undefined>, Grouped> extends true ? never : true
@@ -1969,21 +1986,31 @@ type BaseEffectiveNullability<
       : EffectiveNullabilityFromBase<Value, Available, Assumptions, Facts>
   : EffectiveNullabilityFromBase<Value, Available, Assumptions, Facts>
 
+type BranchOutput<
+  Value extends Expression.Any,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext,
+  Encoded extends boolean
+> = Encoded extends true ? JsonFieldOutput<Value, Available, Assumptions, Facts>
+  : ExpressionOutput<Value, Available, Assumptions, Facts>
+
 type CaseOutputOf<
   Branches extends readonly ExpressionAst.CaseBranchNode[],
   Else extends Expression.Any,
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
-  Facts extends PredicateContext
+  Facts extends PredicateContext,
+  Encoded extends boolean = false
 > = Branches extends readonly [
   infer Head extends ExpressionAst.CaseBranchNode,
   ...infer Tail extends readonly ExpressionAst.CaseBranchNode[]
 ]
   ? Head extends ExpressionAst.CaseBranchNode<infer Predicate extends Expression.Any, infer Then extends Expression.Any>
     ? CaseBranchDecision<Assumptions, Predicate> extends infer Decision
-      ? Decision extends "skip" ? CaseOutputOf<Tail, Else, Available, Assumptions, Facts>
+      ? Decision extends "skip" ? CaseOutputOf<Tail, Else, Available, Assumptions, Facts, Encoded>
         : FormulaOfPredicate<Predicate> extends infer BranchFormula extends PredicateFormula
-          ? ExpressionOutput<
+          ? BranchOutput<
               Then,
               EffectiveAvailable<
                 Available,
@@ -1991,17 +2018,18 @@ type CaseOutputOf<
                 AssumeFactsTrue<Facts, BranchFormula>
               >,
               CaseBranchAssumeTrue<Assumptions, Predicate>,
-              AssumeFactsTrue<Facts, BranchFormula>
+              AssumeFactsTrue<Facts, BranchFormula>,
+              Encoded
             >
             // A WHEN predicate can fall through on UNKNOWN as well as FALSE.
             | (Decision extends "take" ? never
                 : EffectiveNullability<Predicate, Available, Assumptions, Facts> extends "never"
-                  ? CaseOutputOf<Tail, Else, Available, CaseBranchAssumeFalse<Assumptions, Predicate>, AssumeFactsFalse<Facts, BranchFormula>>
-                  : CaseOutputOf<Tail, Else, Available, Assumptions, Facts>)
+                  ? CaseOutputOf<Tail, Else, Available, CaseBranchAssumeFalse<Assumptions, Predicate>, AssumeFactsFalse<Facts, BranchFormula>, Encoded>
+                  : CaseOutputOf<Tail, Else, Available, Assumptions, Facts, Encoded>)
           : never
       : never
     : never
-  : ExpressionOutput<Else, EffectiveAvailable<Available, Assumptions, Facts>, Assumptions, Facts>
+  : BranchOutput<Else, EffectiveAvailable<Available, Assumptions, Facts>, Assumptions, Facts, Encoded>
 
 type JsonMergeOperandNullability<
   Dialect extends JsonMergeDialect,
@@ -2247,7 +2275,9 @@ type AssumptionRefinedRuntime<
   Value extends Expression.Any,
   Facts extends PredicateContext,
   Runtime = Expression.RuntimeOf<Value>
-> = [PredicateKeyOfAst<Ast>] extends [never]
+> = [keyof Facts["literalSets"] | keyof Facts["jsonLiteralSets"] | keyof Facts["neqLiterals"]] extends [never]
+  ? Runtime
+  : [PredicateKeyOfAst<Ast>] extends [never]
   ? Runtime
   : PredicateKeyOfAst<Ast> extends infer PredicateKey extends string
     ? [ColumnKeyOfAst<Ast>] extends [never]
@@ -2262,7 +2292,7 @@ type ExpressionOutputWithNullability<
   Nullability,
   Runtime
 > = Nullability extends "never"
-  ? Expression.NullabilityOf<Value> extends "never" ? Runtime : NonNullable<Runtime>
+  ? Expression.NullabilityOf<Value> extends "never" ? Runtime : WithoutSqlNull<Value, Exclude<Runtime, undefined>>
   : Nullability extends "always" ? null : Runtime | null
 
 type InputNullabilityOfJsonConversion<
@@ -2277,6 +2307,15 @@ type CollectionCall = Expression.Any & {
   readonly [ExpressionAst.TypeId]: { readonly kind: "function"; readonly aggregateCall: true }
 }
 
+// A builder or collection can embed columns whose join is not known until FROM.
+// Resolve the root in that scope before navigating its stored properties.
+type JsonRead = "jsonGet" | "jsonPath" | "jsonAccess"
+type JsonContainer = "jsonBuildObject" | "jsonBuildArray" | ExpressionAst.JsonBinaryKind | JsonRead
+type ScopedJsonRoot = Expression.Any & {
+  readonly [ExpressionAst.TypeId]: { readonly kind: JsonContainer | "case" | "coalesce" | "window" }
+    | { readonly aggregateCall: true }
+}
+
 /** A missing joined field becomes JSON null within a constructed value. */
 type JsonFieldOutput<
   Value,
@@ -2284,16 +2323,21 @@ type JsonFieldOutput<
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = Value extends Expression.Any
-  ? AstOf<Value> extends { readonly kind: "jsonBuildObject" | "jsonBuildArray" }
+  ? AstOf<Value> extends { readonly kind: JsonContainer }
       | { readonly aggregateCall: true; readonly name: "json_agg" | "jsonb_agg" | "json_object_agg" | "jsonb_object_agg" }
     ? ExpressionOutput<Value, Available, Assumptions, Facts>
+    : AstOf<Value> extends ExpressionAst.CaseNode<infer Branches, infer Else>
+    ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts, true>
     : AstOf<Value> extends { readonly aggregateCall: true; readonly name: "array_agg"; readonly args: readonly [infer Item extends Expression.Any] }
     ? readonly JsonFieldOutput<Item, Available, Assumptions, Facts>[] | null
     : AstOf<Value> extends ExpressionAst.WindowNode<"over", infer Item extends CollectionCall>
     ? JsonFieldOutput<Item, Available, Assumptions, Facts>
+    : AstOf<Value> extends ExpressionAst.WindowNode<"firstValue" | "lastValue", infer Item extends Expression.Any>
+    ? ExpressionOutputWithNullability<Value, EffectiveNullability<Value, Available, Assumptions, Facts>,
+        JsonFieldOutput<Item, Available, Assumptions, Facts>>
     : AstOf<Value> extends ExpressionAst.VariadicNode<"coalesce", infer Args>
     ? ExpressionOutputWithNullability<Value, CoalesceEffectiveNullability<Args, Available, Assumptions, Facts>,
-        Exclude<JsonFieldOutput<Args[number], Available, Assumptions, Facts>, null>>
+        NonNullOperandOutput<Args[number], Available, Assumptions, Facts, true>>
     : ExpressionOutputWithNullability<
         Value,
         EffectiveNullability<Value, Available, Assumptions, Facts>,
@@ -2310,14 +2354,28 @@ type JsonBuilderOutput<
   readonly [K in keyof Inputs]: JsonFieldOutput<Inputs[K], Available, Assumptions, Facts>
 }
 
-// Distribute over inputs before reading their ASTs so wrapped collections keep
-// their element nullability while a non-null fallback removes only SQL NULL.
-type CoalesceOperandOutput<
+// Distribute before reading each operand's AST. A joined column can become a
+// stored JSON null in a builder even if its original column was NOT NULL.
+type NonNullOperandOutput<
+  Value extends Expression.Any,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext,
+  Encoded extends boolean = false
+> = Value extends Expression.Any
+  ? AstOf<Value> extends ExpressionAst.JsonAccessNode<JsonRead, ScopedJsonRoot>
+    ? ExpressionOutput<Value, Available, Assumptions, Facts>
+    : AstOf<Value> extends ExpressionAst.VariadicNode<"coalesce", infer Args>
+    ? NonNullOperandOutput<Args[number], Available, Assumptions, Facts, Encoded>
+    : WithoutSqlNull<Value, BranchOutput<Value, Available, Assumptions, Facts, Encoded>>
+  : never
+
+type MergeInput<
   Value extends Expression.Any,
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
-> = Value extends Expression.Any ? ExpressionOutput<Value, Available, Assumptions, Facts> : never
+> = Value extends ScopedJsonRoot ? NonNullOperandOutput<Value, Available, Assumptions, Facts, true> : Value
 
 /** Result runtime type of an expression after effective nullability is resolved. */
 export type ExpressionOutput<
@@ -2332,11 +2390,23 @@ export type ExpressionOutput<
       Expression.RuntimeOf<Value>
     >
   : AstOf<Value> extends infer Ast extends ExpressionAst.Any
-    ? Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
+    // The common column case needs neither recursive expression nor path inference.
+    ? Ast extends ExpressionAst.ColumnNode
+      ? ExpressionOutputWithNullability<Value, BaseEffectiveNullability<Value, Available, Assumptions, Facts>,
+          AssumptionRefinedRuntime<Ast, Value, Facts>>
+    : Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
       ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts>
       : Ast extends { readonly kind: "jsonBuildObject"; readonly entries: { readonly _inputs?: infer Inputs } }
         | { readonly kind: "jsonBuildArray"; readonly values: { readonly _inputs?: infer Inputs } }
         ? JsonBuilderOutput<NonNullable<Inputs>, Available, Assumptions, Facts>
+      : Ast extends ExpressionAst.JsonAccessNode<
+          JsonRead, infer Base extends ScopedJsonRoot,
+          infer Segments extends readonly [JsonPath.CanonicalSegment, ...JsonPath.CanonicalSegment[]]
+        >
+        // Resolve the joined shape once before evaluating a recursive path.
+        ? JsonFieldOutput<Base, Available, Assumptions, Facts> extends infer Root
+          ? JsonValueAtPath<Root, JsonPath.Path<Segments>>
+          : never
       : Ast extends { readonly aggregateCall: true; readonly name: "array_agg"; readonly args: readonly [infer Item extends Expression.Any] }
         ? readonly ExpressionOutput<Item, Available, Assumptions, Facts>[] | null
       : Ast extends { readonly aggregateCall: true; readonly name: "json_agg" | "jsonb_agg"; readonly args: readonly [infer Item extends Expression.Any] }
@@ -2345,16 +2415,19 @@ export type ExpressionOutput<
         ? Readonly<Record<string, JsonFieldOutput<Item, Available, Assumptions, Facts>>> | null
       : Ast extends ExpressionAst.WindowNode<"over", infer Item extends CollectionCall>
         ? ExpressionOutput<Item, Available, Assumptions, Facts>
+      : Ast extends ExpressionAst.WindowNode<"firstValue" | "lastValue", infer Item extends ScopedJsonRoot>
+        ? ExpressionOutputWithNullability<Value, EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts>,
+            ExpressionOutput<Item, Available, Assumptions, Facts>>
       : Ast extends ExpressionAst.VariadicNode<"coalesce", infer Args extends readonly Expression.Any[]>
         ? ExpressionOutputWithNullability<Value, CoalesceEffectiveNullability<Args, Available, Assumptions, Facts>,
-            Exclude<CoalesceOperandOutput<Args[number], Available, Assumptions, Facts>, null>>
+            NonNullOperandOutput<Args[number], Available, Assumptions, Facts>>
       : Ast extends JsonMergeNode<infer Dialect, infer Left, infer Right>
         ? EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts> extends infer Nullability
           ? Nullability extends "always" ? null
             : JsonMergeValue<
                 Dialect,
-                Left,
-                Right,
+                MergeInput<Left, Available, Assumptions, Facts>,
+                MergeInput<Right, Available, Assumptions, Facts>,
                 InputNullabilityOfJsonConversion<Left, Available, Assumptions, Facts>,
                 InputNullabilityOfJsonConversion<Right, Available, Assumptions, Facts>
               > | (Nullability extends "never" ? never : null)
@@ -2526,12 +2599,13 @@ type GroupedOperand<Value, Grouped extends string, Local extends string = string
   : Value extends Expression.Any
     ? Value extends { readonly [ExpressionAst.TypeId]: { readonly kind: "count" | "sum" | "min" | "max" | "avg"; readonly value: infer Input extends Expression.Any } }
       ? KindOf<Input> extends "scalar" ? true : false
+      : Value extends { readonly [ExpressionAst.TypeId]: ExpressionAst.WindowNode<infer Fn, infer Call, infer Partition, infer Order> }
+      ? IsGroupedSelectionValid<Partition[number] | Order[number]["value"], Grouped>
+        | GroupedOperand<Fn extends "over" ? WindowArguments<Call> : Call, Grouped, Local>
       : [DependenciesOf<Value> & Local] extends [never] ? true
       : AstOf<Value> extends infer Node extends ExpressionAst.Any
         ? ExpressionAst.Any["kind"] extends Node["kind"] ? true
           : Node extends { readonly aggregateCall: true } ? true
-          : Node extends { readonly kind: "customSql" }
-            ? KindOf<Value> extends "aggregate" ? true : GroupedOperand<ExpressionChildren<Node>, Grouped, Local>
           : Node extends { readonly plan: infer Inner extends Plan.Any }
             ? GroupedOperand<ExpressionChildren<Node>, Grouped, Local>
               | GroupedOperand<
@@ -2567,9 +2641,18 @@ export type AggregationCompatiblePlan<
   ? PlanValue
   : AggregationCompatibilityError<PlanValue>
 
+// A selection or predicate can precede the clause binding its table. Recheck
+// these at the query boundary once every join and its schema are known.
+export type BindingIssues<P extends Plan.Any> = P extends unknown
+  ? ForeignColumn<
+      SelectionOfPlan<P> | Fields<PlanRequirements<P>, "correlatedWhere" | "having" | "orderBy" | "distinctOn">,
+      AvailableOfPlan<P>[keyof AvailableOfPlan<P>]["_boundTable"]
+    >
+  : never
+
 type CompleteSources<P extends Plan.Any> = HasKnownOutstanding<RequiredOfPlan<P>> extends true
   ? SourceCompletenessError<P, Extract<RequiredOfPlan<P>, string>>
-  : AggregationCompatiblePlan<P>
+  : [BindingIssues<P>] extends [never] ? AggregationCompatiblePlan<P> : never
 
 /** Narrows a query plan to aggregate-compatible, source-complete plans. */
 export type CompletePlan<PlanValue extends Plan.Any> =

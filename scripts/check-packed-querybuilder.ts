@@ -117,6 +117,8 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
     "types/optional-selection-types.ts", "types/optional-selection-spread-types.ts", "types/json-schema-fidelity-types.ts",
     "types/semantic-errors-types.ts", "types/normalized-transactions-types.ts",
     "types/postgres-bulk-types.ts", "types/postgres-collections-types.ts", "types/aggregate-modifiers-types.ts",
+    "types/postgres-bulk-scope-types.ts", "types/postgres-bulk-target-types.ts",
+    "types/postgres-collections-path-types.ts", "types/aggregate-modifiers-validation-types.ts",
     "types/postgres-errors-types.ts", "types/mysql-error-catalog-types.ts", "types/driver-value-mapping-types.ts"
   ]
   for (const fixture of ["conformance/scenarios.ts", "conformance/ddl.ts", "conformance/writes.ts", ...conformanceTypes]) {

@@ -22,11 +22,14 @@ import { expectConflictClause } from "../query/mutations.js"
 import { expectDdlClauseKind, expectTruncateClause, normalizeStatementFlag, normalizeStatementIdentifier, renderTransactionIsolationLevel } from "../query/statements.js"
 import {
   isJsonDbType,
+  type PostgresArrayMapping,
+  postgresArrayMapper,
   renderJsonSelectSql,
   toDriverValue
 } from "../runtime/driver-value-mapping.js"
 import type { Projection } from "../projections.js"
 import { groupingKeyOfExpression } from "../grouping-key.js"
+import { expressionNode } from "../query/visitor.js"
 import * as SchemaExpression from "../schema-expression-value.js"
 import { renderReferentialAction, validateOptions, type DdlExpressionLike, type TableOptionSpec } from "../table-options.js"
 import * as Casing from "../casing.js"
@@ -263,10 +266,11 @@ const renderNumericExpression = (
   state: RenderState,
   dialect: SqlDialect
 ): string => {
+  const ast = expressionNode(expression)
+  if (ast.kind === "literal" && typeof ast.value === "number" && expression[Expression.TypeId].dbType.kind === "real") {
+    return renderProjectedExpression(expression, state, dialect)
+  }
   const rendered = renderExpression(expression, state, dialect)
-  const ast = (expression as Expression.Any & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.Any
-  })[ExpressionAst.TypeId]
   return dialect.name === "postgres" && ast.kind === "literal"
     ? `cast(${rendered} as ${renderCastType(dialect, expression[Expression.TypeId].dbType)})`
     : rendered
@@ -411,7 +415,7 @@ const renderJsonInputExpression = (
     return renderPostgresJsonValue(expression, state, dialect)
   }
   return renderJsonSelectSql(
-    renderExpression(expression, state, dialect),
+    renderExpression(expression, state, dialect, "json"),
     expressionDriverContext(expression, state, dialect)
   )
 }
@@ -1283,11 +1287,18 @@ export const renderSourceReference = (
 export const renderExpression = (
   expression: Expression.Any,
   state: RenderState,
-  dialect: SqlDialect
+  dialect: SqlDialect,
+  target?: "client" | "json"
 ): string => {
+  const db = target && expression[Expression.TypeId]?.dbType
+  const map = db && (isArray(db) || isDomain(db))
+    ? postgresArrayMapper(expressionDriverContext(expression, state, dialect), target === "json")
+    : undefined
+  const sql = map === "text[]"
+    ? `(${renderExpressionSql(expression, state, dialect)})::text[]`
+    : renderExpressionSql(expression, state, dialect, map)
   // PostgreSQL compares the parameter positions as part of the grouped
   // expression. Reusing the expression must reuse its slots in this scope.
-  const sql = renderExpressionSql(expression, state, dialect)
   const groups = state.groupedSql
   if (!groups?.size || !sql.includes("\0")) return sql
   const key = groupingKeyOfExpression(expression)
@@ -1298,10 +1309,36 @@ export const renderExpression = (
   return sql
 }
 
+// DISTINCT must see native values even if two values map to identical text.
+// A correlated subquery can map its ordered result without changing NULL to [].
+// A constant has no outer reference, so keep its aggregate in the original scope.
+const mapArrayAfterAggregation = (ast: ExpressionAst.Any): boolean => {
+  if (ast.kind === "window") return false
+  if (ast.kind !== "function" || ast.name !== "array_agg") return true
+  if (!ast.modifiers?.distinct) return false
+  const arg = expressionNode(ast.args[0]!)
+  return arg.kind !== "literal" && arg.kind !== "parameter"
+}
+
+// generate_subscripts tracks each dimension separately. unnest would silently
+// flatten matrices. Keep unexpected ranks intact for the JSON decoder to reject.
+const mapArray = (sql: string, map: PostgresArrayMapping): string => {
+  const indexes = Array.from({ length: map.rank }, (_, i) => `[i${i + 1}]`).join("")
+  let array = map.item(`q.items${indexes}`)
+  for (let i = map.rank; i > 0; i--) {
+    array = `array(select ${array} from generate_subscripts(q.items, ${i}) i${i} order by i${i})`
+  }
+  const mapped = map.text
+    ? `case when array_ndims(q.items) = ${map.rank} then ${array} else q.items::text[] end`
+    : `case when q.items is not null then ${array} end`
+  return `(select ${mapped} from (select ${sql} as items) q)`
+}
+
 const renderExpressionSql = (
   expression: Expression.Any,
   state: RenderState,
-  dialect: SqlDialect
+  dialect: SqlDialect,
+  mapArrayItem?: PostgresArrayMapping
 ): string => {
   const rawAst = (expression as Expression.Any & {
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
@@ -1311,6 +1348,18 @@ const renderExpressionSql = (
     return jsonSql
   }
   const ast = rawAst as ExpressionAst.Any
+  // Apply transport at the result boundary, never in a CTE, predicate, or
+  // ORDER BY. Keep windows and aggregates in their original query scope.
+  if (mapArrayItem && ast.kind === "coalesce") {
+    return `coalesce(${ast.values.map(value => renderExpressionSql(value, state, dialect, mapArrayItem)).join(", ")})`
+  }
+  if (mapArrayItem && mapArrayAfterAggregation(ast)) {
+    if (expression[Expression.TypeId].kind === "window" ||
+        expression[Expression.TypeId].kind === "aggregate" && !Object.keys(expression[Expression.TypeId].dependencies).length) {
+      throw new TypeError("Project the native array in a subquery before mapping its elements")
+    }
+    return mapArray(renderExpressionSql(expression, state, dialect), mapArrayItem)
+  }
   const renderComparisonOperator = (operator: unknown): "=" | "<>" | "<" | "<=" | ">" | ">=" =>
     ({
       eq: "=",
@@ -1352,6 +1401,7 @@ const renderExpressionSql = (
         // JSON constructors and aggregates use the same stored representation.
         // PostgreSQL's polymorphic array_agg and object keys need typed literals.
         const args = ast.args.map((arg, index) => {
+          if (mapArrayItem && name === "array_agg") return mapArrayItem.item(renderNumericExpression(arg, state, dialect))
           if (!name.startsWith("json") || index !== ast.args.length - 1) return renderNumericExpression(arg, state, dialect)
           const json = renderJsonInputExpression(arg, state, dialect)
           // DISTINCT requires an exact argument match. A JSON cast or a custom
@@ -1506,6 +1556,9 @@ const renderExpressionSql = (
       return `(${renderExpression(left, state, dialect)} ${operator} all (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
     }
     case "window": {
+      const argument = (value: Expression.Any) => mapArrayItem
+        ? renderExpressionSql(value, state, dialect, mapArrayItem)
+        : renderExpression(value, state, dialect)
       const partitionBy = ast.partitionBy as readonly Expression.Any[]
       const orderBy = ast.orderBy as readonly {
         readonly value: Expression.Any
@@ -1534,22 +1587,22 @@ const renderExpressionSql = (
         case "denseRank":
           return `dense_rank() over (${renderSpecification()})`
         case "over":
-          return `${renderExpression(ast.value as Expression.Any, state, dialect)} over (${renderSpecification()})`
+          return `${argument(ast.value as Expression.Any)} over (${renderSpecification()})`
         case "lag":
         case "lead": {
-          const args = [renderExpression(ast.value as Expression.Any, state, dialect)]
+          const args = [argument(ast.value as Expression.Any)]
           if (ast.offset !== undefined) {
             args.push(renderExpression(ast.offset, state, dialect))
           }
           if (ast.defaultValue !== undefined) {
-            args.push(renderExpression(ast.defaultValue, state, dialect))
+            args.push(argument(ast.defaultValue))
           }
           return `${ast.function}(${args.join(", ")}) over (${renderSpecification()})`
         }
         case "firstValue":
-          return `first_value(${renderExpression(ast.value as Expression.Any, state, dialect)}) over (${renderSpecification()})`
+          return `first_value(${argument(ast.value as Expression.Any)}) over (${renderSpecification()})`
         case "lastValue":
-          return `last_value(${renderExpression(ast.value as Expression.Any, state, dialect)}) over (${renderSpecification()})`
+          return `last_value(${argument(ast.value as Expression.Any)}) over (${renderSpecification()})`
       }
       break
     }

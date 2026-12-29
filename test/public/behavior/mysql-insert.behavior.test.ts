@@ -161,7 +161,7 @@ describe("mysql insert behavior", () => {
     })
     const users = StdRoot.Table.make("users", {
       id: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),
-      email: StdRoot.Column.text(),
+      email: StdRoot.Column.text().pipe(StdRoot.Column.unique),
       bio: StdRoot.Column.text().pipe(StdRoot.Column.nullable)
     })
 
@@ -193,7 +193,7 @@ describe("mysql insert behavior", () => {
   test("renders mysql string conflict targets", () => {
     const users = StdRoot.Table.make("users", {
       id: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),
-      email: StdRoot.Column.text()
+      email: StdRoot.Column.text().pipe(StdRoot.Column.unique)
     })
 
     const plan = StdRoot.Query.onConflict("email", {

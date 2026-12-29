@@ -82,6 +82,25 @@ const findInvalidRow = (table: TargetTable, rows: readonly Row[], offset: number
   return index === -1 ? undefined : offset + index
 }
 
+// Class accessors and non-enumerable properties supply real column values.
+// Omitting one here could overwrite an existing value with EXCLUDED's default.
+const readRow = (row: Row, declared: object, fields: readonly string[]): Row => {
+  // Preserve input order for enumerable fields, then read the other declared
+  // fields directly. A proxy may expose a value without enumerating its key.
+  const keys = new Set(Object.keys(row))
+  for (const key of fields) {
+    if (!Object.hasOwn(Object.prototype, key) || Object.hasOwn(row, key)) keys.add(key)
+  }
+  const values: Row = Object.create(null)
+  for (const key of keys) {
+    const value = row[key]
+    if (value === undefined) continue
+    if (!Object.hasOwn(declared, key)) throw new TypeError(`Unknown column '${key}'`)
+    values[key] = value
+  }
+  return values
+}
+
 const writeBatch = <E>(
   sql: SqlClient.SqlClient,
   table: TargetTable,
@@ -123,6 +142,8 @@ export const writeRows = <E = never>(
 ) =>
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
+    const declared = table[Table.TypeId].fields
+    const fields = Object.keys(declared)
     let batch: Row[] = []
     let batchStart = offset
     let previousColumns = ""
@@ -131,11 +152,13 @@ export const writeRows = <E = never>(
       if (typeof row !== "object" || row === null || Array.isArray(row)) {
         return yield* Effect.fail(bulkError("invalid-row", maxParameters, offset + index))
       }
-      const values = Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined))
-      const columns = Object.keys(values).sort()
-      if (columns.some((column) => !Object.hasOwn(table[Table.TypeId].fields, column))) {
-        return yield* Effect.fail(bulkError("invalid-row", maxParameters, offset + index))
+      let values: Row
+      try {
+        values = readRow(row, declared, fields)
+      } catch (cause) {
+        return yield* Effect.fail(bulkError("invalid-row", maxParameters, offset + index, cause))
       }
+      const columns = Object.keys(values).sort()
       const columnSet = JSON.stringify(columns)
       if (batch.length === 0 || previousColumns !== columnSet || batch.length === capacity) {
         if (batch.length > 0) {

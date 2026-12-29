@@ -146,7 +146,7 @@ describe("sqlite behavior", () => {
   test("renders sqlite conflict target and action predicates", () => {
     const users = StdRoot.Table.make("users", {
       id: StdRoot.Column.text().pipe(StdRoot.Column.primaryKey),
-      email: StdRoot.Column.text(),
+      email: StdRoot.Column.text().pipe(StdRoot.Column.unique),
       visits: StdRoot.Column.int()
     })
 
@@ -177,7 +177,7 @@ describe("sqlite behavior", () => {
   test("renders sqlite string conflict targets", () => {
     const users = StdRoot.Table.make("users", {
       id: StdRoot.Column.text().pipe(StdRoot.Column.primaryKey),
-      email: StdRoot.Column.text()
+      email: StdRoot.Column.text().pipe(StdRoot.Column.unique)
     })
 
     const plan = StdRoot.Query.onConflict("email", {

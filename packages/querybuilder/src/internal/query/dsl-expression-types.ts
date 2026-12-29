@@ -1,4 +1,4 @@
-import type { StoredJson } from "../json/storage.js"
+import type { StoredJson, WithoutSqlNull } from "../json/storage.js"
 import type { RuntimeOfDbType } from "../coercion/analysis.js"
 import type { CastTargetError,OperandCompatibilityError } from "../coercion/errors.js"
 import type { CanCastDbType,CanCompareDbTypes,CanContainDbTypes,CanTextuallyCoerceDbType } from "../coercion/rules.js"
@@ -496,10 +496,12 @@ export type CoalesceNullabilityTuple<
     : CoalesceNullability<Expression.NullabilityOf<Head>, CoalesceNullabilityTuple<Tail>>
   : "always"
 
-/** Runtime type of variadic `coalesce(...)` after stripping null branches. */
+/** Remove SQL null per operand, before combining their different codecs. */
 export type CoalesceRuntimeTuple<
   Values extends readonly Expression.Any[]
-> = Exclude<Expression.RuntimeOf<Values[number]>, null>
+> = {
+  [K in keyof Values]: WithoutSqlNull<Values[K], Expression.RuntimeOf<Values[K]>>
+}[number]
 
 /** Normalized expression tuple for generic scalar operator inputs. */
 export type DialectExpressionTuple<

@@ -7,6 +7,7 @@ import { isBoundQuery } from "../compiler.js"
 import type { Driver, DriverResult } from "../executor.js"
 import type { RenderedQuery } from "../renderer.js"
 import type { FlatRow } from "../row-decoder.js"
+import { postgresTransactionStream } from "./postgres-stream.js"
 
 // MySQL rejects transaction control over the binary prepared-statement protocol.
 // These compiler-generated statements have no values to interpolate.
@@ -29,6 +30,11 @@ export const streamFromSqlClient = <Dialect extends string>(
     const sql = yield* SqlClient.SqlClient
     const transaction = yield* Effect.serviceOption(sql.transactionService)
     const connection = Option.isSome(transaction) ? transaction.value[0] : yield* sql.reserve
+    if (query.dialect === "postgres" && Option.isSome(transaction) && isBoundQuery(query) &&
+      (query.analysis.statement === "select" || query.analysis.statement === "set") &&
+      !query.analysis.capabilities.includes("write") && typeof connection.executeUnprepared === "function") {
+      return postgresTransactionStream(connection, query)
+    }
     return connection.executeStream(query.sql, [...query.params], undefined)
   }))
 }

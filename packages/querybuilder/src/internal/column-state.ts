@@ -187,7 +187,8 @@ export interface BoundColumn<
   Ref,
   TableName extends string,
   ColumnName extends string,
-  BaseTableName extends string = TableName
+  BaseTableName extends string = TableName,
+  SchemaName extends string | undefined = string | undefined
 > extends ColumnDefinition<
     Select,
     Insert,
@@ -216,7 +217,7 @@ export interface BoundColumn<
     "scalar",
     TableName
   >
-  readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<TableName, ColumnName>
+  readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<TableName, ColumnName, SchemaName>
 }
 
 /** Convenience alias for any column definition. */
@@ -463,7 +464,7 @@ export const bindColumn = <
   baseTableName: BaseTableName,
   schemaName?: SchemaName,
   casing?: Casing.Options
-): BoundColumnFrom<Column, TableName, ColumnName, BaseTableName> => {
+): BoundColumnFrom<Column, TableName, ColumnName, BaseTableName, SchemaName> => {
   const bound = attachPipe(Object.create(ColumnProto))
   // Effect 4 brands are type-only; BoundColumnFrom carries the provenance brand.
   bound.schema = column.schema
@@ -483,7 +484,8 @@ export const bindColumn = <
   bound[ExpressionAst.TypeId] = {
     kind: "column",
     tableName,
-    columnName
+    columnName,
+    schemaName
   } satisfies ExpressionAst.ColumnNode<TableName, ColumnName>
   bound[ColumnTypeId] = column[ColumnTypeId]
   bound[BoundColumnTypeId] = {
@@ -493,7 +495,7 @@ export const bindColumn = <
     schemaName,
     casing
   }
-  return withJsonPathAccess(bound) as BoundColumnFrom<Column, TableName, ColumnName, BaseTableName>
+  return withJsonPathAccess(bound) as BoundColumnFrom<Column, TableName, ColumnName, BaseTableName, SchemaName>
 }
 
 /** Extracts the internal state record for a column. */
@@ -531,7 +533,8 @@ export type BoundColumnFrom<
   Column extends AnyColumnDefinition,
   TableName extends string,
   ColumnName extends string,
-  BaseTableName extends string = TableName
+  BaseTableName extends string = TableName,
+  SchemaName extends string | undefined = string | undefined
 > = WithJsonPathAccess<BoundColumn<
   Column["metadata"]["brand"] extends true
     ? BrandedValue<SelectType<Column>, `${TableName}.${ColumnName}`>
@@ -551,5 +554,6 @@ export type BoundColumnFrom<
   ReferencesOf<Column>,
   TableName,
   ColumnName,
-  BaseTableName
+  BaseTableName,
+  SchemaName
 >>

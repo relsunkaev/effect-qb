@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect"
 import * as Sink from "effect/Sink"
 import type * as SqlClient from "effect/sql/SqlClient"
 import { toCompileError, type CompileError } from "../internal/compiler.js"
+import { CursorScope } from "../internal/execution/postgres-stream.js"
 import type * as Ast from "../internal/expression-ast.js"
 import type { Unbound } from "../internal/parameter.js"
 import type { ReturningSelection } from "../internal/query/dsl-selection-types.js"
@@ -10,9 +11,10 @@ import type {
 } from "../internal/query/dsl-source-types.js"
 import type * as Plan from "../internal/query/plan.js"
 import type { UnsupportedFeatures } from "../internal/query/requirements.js"
+import { visitQuery } from "../internal/query/visitor.js"
 import { decodeRows, type RowDecodeError } from "../internal/row-decoder.js"
 import type * as Scalar from "../internal/scalar.js"
-import type * as Table from "../internal/table.js"
+import * as Table from "../internal/table.js"
 import * as Query from "../standard/query.js"
 import {
   parameterLimit, writeRows, type BulkInsertError, type BulkRows, type InsertManyOptions, type InsertRow, type TargetTable
@@ -46,10 +48,17 @@ export interface BulkConfigurationError {
 
 export type InsertSinkError = BulkConfigurationError | BulkInsertError | BulkBatchError | PostgresDriverError
 
+// A stream's input is structurally assignable, even with extra properties.
+// Explicitly forbid generated fields, including identity-always columns.
+type FieldNames<T extends TargetTable> = T extends unknown ? keyof T[typeof Table.TypeId]["fields"] : never
+export type SinkRow<T extends TargetTable> = InsertRow<T> & {
+  readonly [K in Exclude<FieldNames<T>, keyof Table.InsertOf<T>>]?: never
+}
+
 /** Pull the next batch only after its predecessor succeeds. Upstream failures skip the partial batch. */
 export const insertSink = <T extends TargetTable>(
   table: T, options: InsertSinkOptions = {}
-): Sink.Sink<void, InsertRow<T>, never, InsertSinkError, SqlClient.SqlClient> => {
+): Sink.Sink<void, SinkRow<T>, never, InsertSinkError, SqlClient.SqlClient> => {
   const { batchSize = 1_000, transaction = "all" } = options
   const limit = parameterLimit(options)
   if (typeof limit !== "number") return Sink.fail(limit)
@@ -61,8 +70,8 @@ export const insertSink = <T extends TargetTable>(
   }
   // Sink.make in Effect 4.0.0 signals success as a failed pull. Use the
   // transform contract shared by all supported versions and return its End.
-  return Sink.fromTransform<InsertRow<T>, void, InsertSinkError, SqlClient.SqlClient>((upstream, scope) => {
-    const consume = Effect.gen(function*() {
+  return Sink.fromTransform<SinkRow<T>, void, InsertSinkError, SqlClient.SqlClient>((upstream, scope) => {
+    const consume = Effect.scopedWith(sink => Effect.gen(function*() {
       let batch: InsertRow<T>[] = []
       let rowIndex = 0
       let batchIndex = 0
@@ -80,10 +89,10 @@ export const insertSink = <T extends TargetTable>(
           batchIndex++
           batch = []
         }
-      })).transform(upstream, scope)
+      })).transform(Effect.provideService(upstream, CursorScope, sink), scope)
       if (batch.length) yield* flush()
       return end
-    })
+    }))
     if (transaction === "batch") return consume
     // Effect 4.0 also passes upstream failures through the sink. Only errors
     // from our transaction controls should undergo SQL normalization.
@@ -103,8 +112,9 @@ type OutOfScope<T extends TargetTable, Sources> = T extends unknown ? Exclude<So
 type InvalidTarget<T extends TargetTable, C extends Columns> = T extends unknown
   ? C extends ValidateConflictColumnInput<TargetTable, T, C, false> ? never : C : never
 
-// EXCLUDED is not a regular table dependency. Follow expression children,
-// including CASE branches and JSON object entries, but never literal payloads.
+// Names alone cannot distinguish same-named tables in different schemas.
+// Check direct references against the target and let subqueries bind their own
+// columns. EXCLUDED still refers to the insert target across those boundaries.
 type MatchingColumn<E extends Scalar.Any> = {
   readonly [Scalar.TypeId]: Pick<E[typeof Scalar.TypeId], "runtime" | "dbType" | "nullability">
 }
@@ -112,22 +122,34 @@ type Child<P> = P extends readonly (infer Item)[]
   ? Item extends Ast.CaseBranchNode ? Item["when"] | Item["then"]
     : Item extends Ast.JsonBuildObjectEntryNode ? Item["value"] : Item
   : P
-type ExcludedIssue<T, E> = 0 extends (1 & E) ? never
+type ColumnIssue<T, E extends Scalar.Any, Node extends Ast.ColumnNode | Ast.ExcludedNode> =
+  T extends TargetTable & Record<Node["columnName"], MatchingColumn<E>>
+    ? Exclude<Node["tableName"], T[typeof Table.TypeId]["name"]>
+      | Exclude<Node["columnName"], keyof T[typeof Table.TypeId]["fields"]>
+      | Exclude<Node["schemaName"], T[typeof Table.TypeId]["schemaName"] | undefined>
+    : Node["columnName"]
+type ClauseExpressions<C> = C extends unknown ? C[Extract<keyof C, "correlatedWhere" | "having" | "orderBy" | "distinctOn">] : never
+type NestedReferences<T, S, Local> = 0 extends (1 & S) ? never
+  : S extends Scalar.Any ? ReferenceIssue<T, S, Local>
+  : S extends Record<string, unknown> ? NestedReferences<T, S[keyof S], Local> : never
+type ReferenceIssue<T, E, Local = never> = 0 extends (1 & E) ? never
   : E extends Scalar.Any & { readonly [Ast.TypeId]: infer N }
-    ? N extends Ast.ExcludedNode<infer Name, infer Source>
-      ? T extends TargetTable & Record<Name, MatchingColumn<E>>
-        ? Exclude<Source, T[typeof Table.TypeId]["name"]> | Exclude<Name, keyof T[typeof Table.TypeId]["fields"]>
-        : Name
-      : N extends Ast.LiteralNode ? never : ExcludedIssue<T, Child<N[keyof N]>>
+    ? N extends Ast.ColumnNode ? N["tableName"] extends Local ? never : ColumnIssue<T, E, N>
+      : N extends Ast.ExcludedNode ? ColumnIssue<T, E, N>
+      : N extends Ast.LiteralNode ? never
+      : ReferenceIssue<T, Child<N[keyof N]>, Local>
+        | (N extends { readonly plan: infer P extends Plan.Plan.Any }
+            ? Plan.BindingIssues<P> | NestedReferences<T, Plan.SelectionOfPlan<P> | ClauseExpressions<Plan.PlanRequirements<P>>, Local | Plan.ScopedNamesOfPlan<P>>
+            : never)
     : never
 
 type AssignmentIssue<T, U> = U extends Scalar.Any
-  ? ExcludedIssue<T, U> | Exclude<Scalar.KindOf<U>, "scalar">
+  ? ReferenceIssue<T, U> | Exclude<Scalar.KindOf<U>, "scalar">
   : never
 
-type ReturningIssue<S> = 0 extends (1 & S) ? never : S extends Scalar.Any
-  ? ExcludedIssue<undefined, S> | Exclude<Scalar.KindOf<S>, "scalar">
-  : S extends Record<string, unknown> ? ReturningIssue<S[keyof S]> : never
+type ReturningIssue<T, S> = 0 extends (1 & S) ? never : S extends Scalar.Any
+  ? AssignmentIssue<T, S>
+  : S extends Record<string, unknown> ? ReturningIssue<T, S[keyof S]> : never
 
 type Conflict<T extends TargetTable, C extends Columns, U extends Update<T>> = {
   readonly target: C & Valid<InvalidTarget<T, C>>
@@ -135,6 +157,7 @@ type Conflict<T extends TargetTable, C extends Columns, U extends Update<T>> = {
     | OutOfScope<T, ConflictRequired<{ update: U }, C>>
     | Exclude<ConflictDialect<{ update: U }, C>, "postgres" | "standard">
     | Extract<Plan.MutationRequirements<U>, InvalidFeature>
+    | ReferenceIssue<T, Extract<Plan.MutationRequirements<U>, { readonly excluded: unknown }>["excluded"]>
     | (U extends unknown ? AssignmentIssue<T, U[keyof U]> : never)
   >
 }
@@ -143,8 +166,8 @@ type Returning<T extends TargetTable, S extends Plan.SelectionShape> = {
   readonly returning: ReturningSelection<S> & Valid<
     | OutOfScope<T, Plan.ExtractRequired<S>>
     | Exclude<Plan.ExtractDialect<S>, "postgres" | "standard">
-    | Extract<Plan.SelectionRequirements<S>, InvalidFeature>
-    | ReturningIssue<S>
+    | Extract<Plan.SelectionRequirements<S>, InvalidFeature | { readonly excluded: unknown }>
+    | ReturningIssue<T, S>
   >
 }
 
@@ -167,6 +190,25 @@ interface ConflictOptions {
 const onConflict = Query.onConflict as (target: Columns, options: Pick<ConflictOptions, "update">) => (plan: Plan.Plan.Any) => Plan.Plan.Any
 const returning = Query.returning as (selection: Plan.SelectionShape) => (plan: Plan.Plan.Any) => Plan.Plan.Any
 
+const checkReferences = (table: TargetTable, plan: Plan.Plan.Any) => {
+  const target = table[Table.TypeId]
+  visitQuery(plan, {
+    expression(scope, _, node) {
+      if (node.kind !== "excluded" && node.kind !== "column") return
+      // A subquery may bind the same name to a different local table.
+      if (node.kind === "column") {
+        for (let local = scope; local.parent; local = local.parent) {
+          if (local.aliases.has(node.tableName)) return
+        }
+      }
+      if (node.tableName !== target.name || (node.schemaName ?? "public") !== (target.schemaName ?? "public") ||
+        !Object.hasOwn(target.fields, node.columnName)) {
+        throw new TypeError(`Column '${node.tableName}.${node.columnName}' does not belong to the insert target`)
+      }
+    }
+  })
+}
+
 const write = (
   table: TargetTable, rows: readonly Record<string, unknown>[], options: Options, conflict?: ConflictOptions
 ): Effect.Effect<
@@ -177,10 +219,17 @@ const write = (
   if (rows.length === 0) return Effect.succeed(options.returning === undefined ? undefined : [])
   return withNormalizedTransaction(Effect.gen(function*() {
     const output: unknown[] | undefined = options.returning === undefined ? undefined : []
+    // The update and projection are constant across every chunk.
+    let checkScope = options.returning !== undefined || conflict?.update !== undefined
     yield* writeRows(table, rows, limit, 0, {
       modify(insert) {
         const plan = conflict ? onConflict(conflict.target, { update: conflict.update })(insert) : insert
-        return options.returning === undefined ? plan : returning(options.returning)(plan)
+        const result = options.returning === undefined ? plan : returning(options.returning)(plan)
+        if (checkScope) {
+          checkReferences(table, result)
+          checkScope = false
+        }
+        return result
       },
       ...(output && {
         receive: (plan, query, result) => Effect.try({

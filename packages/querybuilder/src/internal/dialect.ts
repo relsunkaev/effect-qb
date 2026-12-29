@@ -28,6 +28,7 @@ export interface RenderState {
   readonly sourceNames?: Map<string, {
     readonly tableName: string
     readonly columns: ReadonlyMap<string, string>
+    readonly physical?: { readonly schemaName: string | undefined; readonly fields: object }
   }>
   readonly rowLocalColumns?: boolean
   readonly allowExcluded?: boolean
@@ -81,6 +82,7 @@ export interface SqlDialect<Name extends string = string> {
   renderExpression(
     expression: Expression.Any,
     state: RenderState,
-    dialect: SqlDialect<Name>
+    dialect: SqlDialect<Name>,
+    target?: "client"
   ): string
 }

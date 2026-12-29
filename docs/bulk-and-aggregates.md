@@ -42,6 +42,17 @@ discards that partial batch and preserves the upstream error.
   if a later batch fails. Inside an existing transaction each batch uses a
   savepoint, so the outer transaction still decides whether to commit.
 
+For a PostgreSQL source, pipe `Pg.Executor.make().stream(query)` into the
+sink. Within a transaction, the executor reads pages through a PostgreSQL
+cursor so each batch can write on the same connection.
+When the source opens outside the write transaction, it holds a pool
+connection and each write needs another one. This can happen with per-batch
+writes or a buffered source that starts before the sink. To share a single
+connection, wrap the entire `Stream.run` in `Pg.Executor.withTransaction`.
+Avoid using a raw `SqlClient` statement's
+`.stream` on the sink's transaction. The driver can hold that connection
+until the stream closes, leaving the sink waiting for its own write.
+
 A `BulkBatchError` gives the zero-based `batchIndex`, the first input
 `rowIndex`, the `rowCount` and the underlying `cause`. Check the cause with
 [the database error helpers](database-errors.md). A batch can span multiple
@@ -64,9 +75,13 @@ encode column values and split statements at 65,535 bound parameters,
 including parameters in the update and selection. Set `maxParameters` to
 use a smaller limit. Omit `returning` for a write that returns `void`.
 
-Choose a primary key, a non-deferrable unique constraint or an unconditional
-unique index. For a composite key, supply every column once. Omitting
-`update` skips conflicts. Only written rows appear in `returning`, so match
+Choose a non-deferrable primary key or unique constraint, or an unconditional
+unique index. For a composite key, supply every column once. `Pg.Index.key`
+and `Pg.Index.keys` replace the original columns. If you define the index
+outside the table's pipe, type the first selector, for example
+`Index.make((t: typeof readings) => t.id)`, so TypeScript knows its columns.
+
+Omitting `update` skips conflicts. Only written rows appear in `returning`, so match
 them by key. Resolve repeated keys in the input before updating. PostgreSQL
 can reject two updates to the same row in one statement.
 

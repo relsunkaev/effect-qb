@@ -12,9 +12,11 @@ export type TypeId = typeof TypeId
 /** Bound column reference captured by the internal expression AST. */
 export interface ColumnNode<
   TableName extends string = string,
-  ColumnName extends string = string
+  ColumnName extends string = string,
+  SchemaName extends string | undefined = string | undefined
 > {
   readonly kind: "column"
+  readonly schemaName?: SchemaName
   readonly tableName: TableName
   readonly columnName: ColumnName
 }
@@ -60,11 +62,26 @@ export interface AggregateModifiers {
   readonly orderBy?: readonly (WindowOrderByNode & { readonly argument?: number })[]
 }
 
+// A scalar wrapper such as coalesce(sum(x), 0) has aggregate kind but
+// cannot itself receive FILTER, DISTINCT or OVER.
+const unaryAggregates = ["count", "max", "min", "sum", "avg"] as const
+type AggregateCall = UnaryNode<typeof unaryAggregates[number]>
+  | FunctionCallNode & { readonly aggregateCall: true }
+  | CustomSqlNode & { readonly aggregateCall: true; readonly arguments: readonly Expression.Any[] }
+
+export const isAggregateCall = (node: Any): node is AggregateCall =>
+  "aggregateCall" in node
+    ? !!node.aggregateCall && (node.kind !== "customSql" || "arguments" in node)
+    : unaryAggregates.some(kind => kind === node.kind)
+
 /** A FILTER may be windowed. DISTINCT, local ordering and WITHIN GROUP may not. */
-export type Windowable<Value> = Extract<Value, {
-  readonly [TypeId]: { readonly withinGroup: string }
-    | { readonly modifiers: { readonly distinct: true } | { readonly orderBy: readonly WindowOrderByNode[] } }
-}> extends never ? unknown : never
+export type Windowable<Value> =
+  [Value] extends [{ readonly [TypeId]: AggregateCall }]
+    ? Extract<Value, {
+        readonly [TypeId]: { readonly withinGroup: string }
+          | { readonly modifiers: { readonly distinct: true } | { readonly orderBy: readonly WindowOrderByNode[] } }
+      }> extends never ? unknown : never
+    : never
 
 /** General SQL function call captured by the internal expression AST. */
 export interface FunctionCallNode<
@@ -107,9 +124,11 @@ export interface CustomSqlNode<
 /** `excluded.column` reference used inside insert conflict handlers. */
 export interface ExcludedNode<
   ColumnName extends string = string,
-  TableName extends string = string
+  TableName extends string = string,
+  SchemaName extends string | undefined = string | undefined
 > {
   readonly kind: "excluded"
+  readonly schemaName?: SchemaName
   readonly tableName: TableName
   readonly columnName: ColumnName
 }

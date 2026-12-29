@@ -1,6 +1,6 @@
 import * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
-import { toMutationValueExpression } from "./query/dsl-runtime.js"
+import { toMutationValueExpression, windowInputs } from "./query/dsl-runtime.js"
 import {
   makeExpression,
   mergeManyDependencies,
@@ -13,14 +13,14 @@ import { literal } from "../standard/internal/dsl.js"
 import { validateWindowFrame } from "./window-frame.js"
 
 export interface WindowOrderTerm<
-  Value extends Expression.Any = Expression.Any
+  Value extends Expression.AggregateInput = Expression.AggregateInput
 > {
   readonly value: Value
   readonly direction?: "asc" | "desc"
 }
 
 export interface WindowOrderSpec<
-  PartitionBy extends readonly Expression.Any[] = readonly Expression.Any[],
+  PartitionBy extends readonly Expression.AggregateInput[] = readonly Expression.AggregateInput[],
   OrderBy extends readonly [WindowOrderTerm, ...WindowOrderTerm[]] =
     readonly [WindowOrderTerm, ...WindowOrderTerm[]]
 > {
@@ -30,7 +30,7 @@ export interface WindowOrderSpec<
 }
 
 export interface WindowSpec<
-  PartitionBy extends readonly Expression.Any[] = readonly Expression.Any[],
+  PartitionBy extends readonly Expression.AggregateInput[] = readonly Expression.AggregateInput[],
   OrderBy extends readonly [WindowOrderTerm, ...WindowOrderTerm[]] =
     readonly [WindowOrderTerm, ...WindowOrderTerm[]]
 > {
@@ -51,14 +51,14 @@ type SpecExpressions<Spec extends WindowSpec> = readonly [
 ]
 
 type WindowInputDialect<
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowSpec,
   Extra extends readonly Expression.Any[] = readonly []
 > = TupleDialect<readonly [Value, ...SpecExpressions<Spec>, ...Extra]>
 
 type WindowDialectConstraint<
   Dialect extends string,
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowSpec
 > = Exclude<WindowInputDialect<Value, Spec>, Dialect | "standard"> extends never
   ? unknown
@@ -70,7 +70,7 @@ type WindowDialectConstraint<
 
 export type WindowResult<
   Kind extends Extract<ExpressionAst.WindowKind, "lag" | "lead" | "firstValue" | "lastValue">,
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowSpec,
   Nullable extends Expression.Nullability,
   Extra extends readonly Expression.Any[] = readonly [],
@@ -116,7 +116,7 @@ const rejectExplicitPortableFrame = (
 
 const windowExpression = <
   Kind extends Extract<ExpressionAst.WindowKind, "lag" | "lead" | "firstValue" | "lastValue">,
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowSpec,
   Nullable extends Expression.Nullability
 >(
@@ -132,13 +132,13 @@ const windowExpression = <
 ): WindowResult<Kind, Value, Spec, Nullable> => {
   const normalized = normalizeSpec(spec)
   const { fallbackDialect, ...astOptions } = options
-  const expressions = [
+  const expressions = windowInputs([
     value,
     ...normalized.partitionBy,
     ...normalized.orderBy.map((term) => term.value),
     ...(options.offset === undefined ? [] : [options.offset]),
     ...(options.defaultValue === undefined ? [] : [options.defaultValue])
-  ]
+  ])
   return makeExpression({
     runtime: undefined as unknown as Expression.RuntimeOf<Value>,
     dbType: value[Expression.TypeId].dbType,
@@ -160,7 +160,7 @@ const windowExpression = <
 }
 
 export interface OffsetOptions<
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowOrderSpec
 > {
   readonly spec: Spec
@@ -170,7 +170,7 @@ export interface OffsetOptions<
 
 const offsetWindow = <
   Kind extends "lag" | "lead",
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowOrderSpec
 >(
   kind: Kind,
@@ -192,7 +192,7 @@ const offsetWindow = <
 
 /** Value from a preceding row in the ordered window. */
 export const lag = <
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowOrderSpec
 >(
   value: Value,
@@ -201,7 +201,7 @@ export const lag = <
 
 /** Value from a following row in the ordered window. */
 export const lead = <
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowOrderSpec
 >(
   value: Value,
@@ -210,7 +210,7 @@ export const lead = <
 
 /** First value in the portable default window frame. */
 export const firstValue = <
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowOrderSpec
 >(
   value: Value,
@@ -222,7 +222,7 @@ export const firstValue = <
 
 /** Last value in the portable default window frame. */
 export const lastValue = <
-  Value extends Expression.Any,
+  Value extends Expression.AggregateInput,
   Spec extends WindowOrderSpec
 >(
   value: Value,
@@ -234,7 +234,7 @@ export const lastValue = <
 
 export const makeDialectFirstValue = <Dialect extends string>(dialect: Dialect) =>
   <
-    Value extends Expression.Any,
+    Value extends Expression.AggregateInput,
     Spec extends WindowSpec
   >(
     value: Value,
@@ -250,7 +250,7 @@ export const makeDialectFirstValue = <Dialect extends string>(dialect: Dialect) 
 
 export const makeDialectLastValue = <Dialect extends string>(dialect: Dialect) =>
   <
-    Value extends Expression.Any,
+    Value extends Expression.AggregateInput,
     Spec extends WindowSpec
   >(
     value: Value,

@@ -96,6 +96,7 @@ const registerSourceReference = (
       : new Map(Object.keys(tableState.fields).map((name) => [name, Casing.apply(casing.columns, name)]))
     state.sourceNames?.set(tableName, {
       tableName: renderedTableName,
+      physical: tableState,
       columns
     })
     return

@@ -16,6 +16,8 @@ export const renderNestedQuery = (
 ): RenderedAst => {
   const child: RenderState = {
     root: state.root ?? state,
+    // A PostgreSQL conflict update may correlate a scalar SELECT to EXCLUDED.
+    allowExcluded: dialect.name === "postgres" && state.allowExcluded === true,
     projection,
     params: state.params,
     valueMappings: state.valueMappings,

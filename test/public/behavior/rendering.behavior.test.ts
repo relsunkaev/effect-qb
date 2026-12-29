@@ -144,7 +144,7 @@ describe("rendering behavior", () => {
   test("standard renderer rejects insert conflict clauses", () => {
     const users = Standard.Table.make("users", {
       id: Standard.Column.uuid().pipe(Standard.Column.primaryKey),
-      email: Standard.Column.text()
+      email: Standard.Column.text().pipe(Standard.Column.unique)
     })
     const id = "11111111-1111-4111-8111-111111111111"
     const insert = Standard.Query.insert(users, {

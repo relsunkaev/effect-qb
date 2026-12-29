@@ -1,10 +1,11 @@
 import { isArray } from "../datatypes/guards.js"
-import type { AssignmentClause, InsertSourceClause } from "./ast.js"
+import type { AssignmentClause, ConflictTargetClause, InsertSourceClause } from "./ast.js"
 import { isExpressionValue, toMutationValueExpression } from "./dsl-runtime.js"
 import { makeRuntimePlan, getAst, getQueryState, currentRequiredList } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
+import { normalizeColumnList } from "../table-options.js"
 import * as Table from "../table.js"
 import { normalizeStatementFlag } from "./statements.js"
 
@@ -13,10 +14,8 @@ type DslMutationRuntimeContext = {
     readonly dialect: string
   }
   readonly toDialectExpression: (value: any) => Expression.Any
-  readonly buildConflictTarget: (target: any, input: any) => any
   readonly mutationTargetClauses: (target: any) => readonly any[]
   readonly mutationAvailableSources: (target: any) => Record<string, any>
-  readonly normalizeConflictColumns: (target: any, columns: string | readonly string[]) => readonly string[]
   readonly targetSourceDetails: (target: any) => { readonly sourceName: string; readonly sourceBaseName: string }
   readonly sourceDetails: (source: any) => { readonly sourceName: string; readonly sourceBaseName: string }
 }
@@ -33,6 +32,37 @@ export const expectConflictClause = <
 
 type TargetColumns = Table.AnyTable & Record<string, Expression.Any>
 type MutationRow = Record<string, unknown>
+
+type ConflictColumns = string | readonly string[]
+type ConflictInput = ConflictColumns | { readonly columns: ConflictColumns; readonly where?: Query.PredicateInput } |
+  { readonly constraint: string }
+
+const conflictClause = (
+  table: Table.AnyTable, input: ConflictInput, asExpression: DslMutationRuntimeContext["toDialectExpression"]
+): ConflictTargetClause => {
+  const target = typeof input === "string" || !("columns" in input || "constraint" in input)
+    ? { columns: input }
+    : input
+  const keys = table[Table.TypeId].conflictArbiters
+  if ("constraint" in target) {
+    // Named constraints can be managed outside this schema.
+    if (keys.some(key => key.name === target.constraint && key.scope === "deferrable")) {
+      throw new TypeError("A deferrable constraint cannot be a conflict target")
+    }
+    return { kind: "constraint", name: target.constraint }
+  }
+  const columns = normalizeColumnList(target.columns)
+  const names = new Set(columns)
+  const matches = keys.filter(key => key.columns.length === names.size && key.columns.every(column => names.has(column)))
+  // PostgreSQL infers all matching indexes, even when just one is deferrable.
+  if (names.size !== columns.length || matches.some(key => key.scope === "deferrable") ||
+    !matches.some(key => key.scope === "unconditional" || target.where !== undefined)) {
+    throw new TypeError("Conflict target must match a primary key, non-deferrable unique constraint or unique index")
+  }
+  return target.where === undefined
+    ? { kind: "columns", columns }
+    : { kind: "columns", columns, where: asExpression(target.where) }
+}
 
 const writableColumns = (target: Table.AnyTable, record: MutationRow, action: "insert" | "update") => {
   Table.assertWritable(target)
@@ -176,11 +206,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       const currentAst = getAst(plan)
       const currentQuery = getQueryState(plan)
       const insertTarget = currentAst.into!.source as TargetColumns
-      const conflictTarget = expectConflictClause({
-        kind: "conflict",
-        action: "doNothing",
-        target: ctx.buildConflictTarget(insertTarget, target)
-      }).target
+      const conflictTarget = conflictClause(insertTarget, target, ctx.toDialectExpression)
       const updateAssignments = options.update !== undefined
         ? assignmentsFor(insertTarget, options.update, "update")
         : []
@@ -252,51 +278,8 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     })
   }
 
-  const upsert = (target: any, values: Record<string, unknown>, conflictColumns: string | readonly string[], updateValues?: Record<string, unknown>) => {
-    const { sourceName, sourceBaseName } = ctx.targetSourceDetails(target)
-    const assignments = assignmentsFor(target, values, "insert")
-    const updateAssignments = updateValues !== undefined ? assignmentsFor(target, updateValues, "update") : []
-    const required = [
-      ...assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies)),
-      ...updateAssignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
-    ]
-    return makeRuntimePlan({
-      selection: {},
-      required: required.filter((name, index, list) => name !== sourceName && list.indexOf(name) === index),
-      available: {
-        [sourceName]: {
-          name: sourceName,
-          mode: "required",
-          baseName: sourceBaseName
-        }
-      },
-      dialect: target[Plan.TypeId].dialect
-    }, {
-      kind: "insert",
-      select: {},
-      into: {
-        kind: "from",
-        tableName: sourceName,
-        baseTableName: sourceBaseName,
-        source: target
-      },
-      values: assignments,
-      conflict: {
-        kind: "conflict",
-        target: {
-          kind: "columns",
-          columns: ctx.normalizeConflictColumns(target, conflictColumns) as readonly [string, ...string[]]
-        },
-        action: updateAssignments.length > 0 ? "doUpdate" : "doNothing",
-        values: updateAssignments.length > 0 ? updateAssignments : undefined
-      }
-    }, {
-      capabilities: "write",
-      statement: "insert",
-      target,
-      insertSource: "ready"
-    })
-  }
+  const upsert = (target: any, values: MutationRow, columns: string | readonly string[], update?: MutationRow) =>
+    onConflict(columns, { update })(insert(target, values))
 
   const delete_ = (target: any) => {
     const targets = ctx.mutationTargetClauses(target)

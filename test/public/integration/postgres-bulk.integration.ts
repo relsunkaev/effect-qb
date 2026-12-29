@@ -99,3 +99,19 @@ test("one stream batch and a returning upsert both cross PostgreSQL's bind limit
     expect(new Set(updated.map(row => row.id)).size).toBe(size)
     expect(updated.every(row => row.amount === 2 * row.id)).toBe(true)
   }).pipe(Pg.Executor.withNormalizedTransaction)), 30_000)
+
+test("bulk subqueries can refer to the conflict row or bind their own table", () =>
+  runPostgres(Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    const target = Table.make("qb_bulk_nested", { id: Column.int().pipe(Column.primaryKey), amount: Column.int() })
+    yield* sql.unsafe("create temporary table qb_bulk_nested(id int primary key, amount int) on commit drop")
+    yield* Pg.Bulk.insert(target, [{ id: 1, amount: 1 }])
+    const proposed = Query.select({ amount: Query.excluded(target.amount) })
+    const original = Query.select({ amount: target.amount }).pipe(Query.from(target))
+    const rows = yield* Pg.Bulk.upsert(target, [{ id: 1, amount: 2 }], {
+      target: "id",
+      update: { amount: Query.coalesce(Query.scalar(proposed), 0) },
+      returning: { amount: target.amount, before: Query.scalar(original) }
+    })
+    expect(rows).toEqual([{ amount: 2, before: 1 }])
+  }).pipe(Pg.Executor.withNormalizedTransaction)))

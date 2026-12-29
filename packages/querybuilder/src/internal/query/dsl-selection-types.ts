@@ -13,6 +13,9 @@ import type {
 import type {
   ClausePresenceWitnessKeys,
   ClauseSource,
+  ForeignColumn,
+  JoinIssue,
+  TableBinding,
   FromInput,
   FromPlan,
   MutationLockModeForStatement,
@@ -178,8 +181,13 @@ export interface GroupByModifier<Values extends readonly CoreQuery.GroupByInput[
   ): GroupByResult<PlanValue, Values>
 }
 
-export type PredicateInputPlan<PlanValue extends CoreQuery.Plan.Any, Clause extends "where" | "having"> =
-  PlanValue & (Clause extends "where" ? RequireWhereStatement<PlanValue> : RequireSelectStatement<PlanValue>)
+export type PredicateInputPlan<
+  PlanValue extends CoreQuery.Plan.Any, Clause extends "where" | "having", Predicate extends Expression.Any = never
+> =
+  PlanValue & (Clause extends "where" ? RequireWhereStatement<PlanValue> : RequireSelectStatement<PlanValue>) &
+  ([ForeignColumn<
+    Predicate, CoreQuery.AvailableOfPlan<PlanValue>[CoreQuery.DependenciesOf<Predicate>]["_boundTable"]
+  >] extends [never] ? unknown : never)
 
 // Capture each branch once. Otherwise pipe instantiates every state accessor
 // against a fresh generic input as well as the concrete plan.
@@ -207,7 +215,7 @@ export type PredicateResult<
 
 export interface PredicateModifier<Clause extends "where" | "having", Predicate extends Expression.Any> {
   <PlanValue extends CoreQuery.Plan.Any>(
-    plan: PredicateInputPlan<PlanValue, Clause>
+    plan: PredicateInputPlan<PlanValue, Clause, Predicate>
   ): PredicateResult<PlanValue, Predicate, Clause>
 }
 
@@ -253,7 +261,8 @@ export type CrossJoinResult<PlanValue extends CoreQuery.Plan.Any, Source extends
       CoreQuery.SourceNameOf<Source>,
       "required",
       TrueFormula,
-      ClausePresenceWitnessKeys<Source>
+      ClausePresenceWitnessKeys<Source>,
+      TableBinding<Source>
     >,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source>,
     CoreQuery.GroupedOfBranch<PlanValue>,
@@ -306,7 +315,8 @@ interface JoinBranch<
       this["name"],
       Kind,
       Kind extends "inner" | "left" ? FormulaOfPredicate<Predicate> : TrueFormula,
-      ClausePresenceWitnessKeys<Source>
+      ClausePresenceWitnessKeys<Source>,
+      TableBinding<Source>
     >,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source> | CoreQuery.DialectOf<Predicate>,
     CoreQuery.GroupedOfBranch<PlanValue>,
@@ -353,7 +363,7 @@ export type JoinApi<
 > = <Kind extends QueryAst.JoinKind, Source extends CoreQuery.SourceLike, Predicate extends CoreQuery.PredicateInput>(
   kind: Kind,
   table: Source,
-  on: Predicate
+  on: Predicate & ([JoinIssue<Predicate, TableBinding<ClauseSource<Source>>>] extends [never] ? unknown : never)
 ) => JoinPlan<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Kind, ClauseSource<Source>, Predicate>
 
 export type BinaryJoinApi<
@@ -366,7 +376,7 @@ export type BinaryJoinApi<
   Kind extends QueryAst.JoinKind
 > = <Source extends CoreQuery.SourceLike, Predicate extends CoreQuery.PredicateInput>(
   table: Source,
-  on: Predicate
+  on: Predicate & ([JoinIssue<Predicate, TableBinding<ClauseSource<Source>>>] extends [never] ? unknown : never)
 ) => JoinPlan<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Kind, ClauseSource<Source>, Predicate>
 
 export type HavingApi<

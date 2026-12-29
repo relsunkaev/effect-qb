@@ -2036,41 +2036,6 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     })
   ) as unknown as CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Target>, Mode>
 
-  const normalizeConflictColumns = <Target extends MutationTargetLike>(
-    target: Target,
-    columnsInput: string | readonly string[]
-  ): readonly [string, ...string[]] => {
-    const columns = normalizeColumnList(columnsInput) as readonly [string, ...string[]]
-    return columns
-  }
-
-  const buildConflictTarget = <Target extends MutationTargetLike>(
-    target: Target,
-    input: string | readonly string[] | { readonly columns: string | readonly string[]; readonly where?: CoreQuery.PredicateInput } | { readonly constraint: string }
-  ): QueryAst.ConflictTargetClause => {
-    if (typeof input === "string" || Array.isArray(input)) {
-      return {
-        kind: "columns",
-        columns: normalizeConflictColumns(target, input)
-      }
-    }
-    if (!Array.isArray(input) && "constraint" in input) {
-      return {
-        kind: "constraint",
-        name: input.constraint
-      }
-    }
-    const columnTarget = input as {
-      readonly columns: string | readonly string[]
-      readonly where?: CoreQuery.PredicateInput
-    }
-    return {
-      kind: "columns",
-      columns: normalizeConflictColumns(target, columnTarget.columns),
-      where: columnTarget.where === undefined ? undefined : toDialectExpression(columnTarget.where)
-    }
-  }
-
 type ValidateConflictColumnInput<Target extends MutationTargetLike, Columns extends DdlColumnInput, AllowPartial extends boolean> = DialectValidateConflictColumnInput<MutationTargetLike, Target, Columns, AllowPartial>
 
 
@@ -2846,10 +2811,8 @@ type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
   const mutationRuntime = makeDslMutationRuntime({
     profile,
     toDialectExpression,
-    buildConflictTarget,
     mutationTargetClauses,
     mutationAvailableSources,
-    normalizeConflictColumns,
     targetSourceDetails,
     sourceDetails
   })

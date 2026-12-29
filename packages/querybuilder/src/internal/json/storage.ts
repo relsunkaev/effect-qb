@@ -25,3 +25,9 @@ export type StoredJsonValueOf<Value extends Expression.Any> =
   Expression.DbTypeOf<Value> extends StoredJson<infer Encoded>
     ? Encoded
     : Expression.RuntimeOf<Value>
+
+/** SQL COALESCE and IS NOT NULL cannot remove null inside a JSON document. */
+export type WithoutSqlNull<Value extends Expression.Any, Output> =
+  [Extract<Expression.DbTypeOf<Value>, Expression.DbType.Json<any, any>>] extends [never]
+    ? Exclude<Output, null>
+    : null extends StoredJsonValueOf<Value> ? Output : Exclude<Output, null>

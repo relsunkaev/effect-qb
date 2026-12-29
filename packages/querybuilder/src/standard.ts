@@ -46,15 +46,16 @@ export type {
   WithPlanRequirements
 } from "./internal/query/dsl-selection-types.js"
 export type {
-  AstBackedExpression, BinaryPredicateExpression, CaseBranch, CaseExpression, CastResult, ProjectionAliasedExpression, SubqueryPredicateExpression
+  AstBackedExpression, BinaryPredicateExpression, CaseBranch, CaseExpression, CastResult, ProjectionAliasedExpression, SubqueryPredicateExpression, WindowedExpression
 } from "./internal/query/dsl-expression-types.js"
 export type { Comparison, StandardQueryProfile, TextPredicate } from "./standard/query.js"
 export type { DialectLiteralExpression } from "./internal/query/literal.js"
+export type { AggregateResult } from "./internal/dialect-numeric.js"
 export type {
-  BinaryNode, ExistsNode, InSubqueryNode, JsonAccessNode, JsonKeyPredicateKind, JsonKeyPredicateNode, LiteralNode, QuantifiedComparisonNode, ScalarSubqueryNode,
+  BinaryNode, ExcludedNode, ExistsNode, InSubqueryNode, JsonAccessNode, JsonKeyPredicateKind, JsonKeyPredicateNode, LiteralNode, QuantifiedComparisonNode, ScalarSubqueryNode,
   UnaryNode, VariadicNode, WindowOrderByNode
 } from "./internal/expression-ast.js"
-export type { JsonMutationResult } from "./internal/query/dsl-json-types.js"
+export type { JsonArrayOutput, JsonDb, JsonMutationResult, JsonObjectOutput, JsonValueExpression } from "./internal/query/dsl-json-types.js"
 export type { KeySegment, IndexSegment } from "./internal/json/path.js"
 export type { RenderedQuery } from "./internal/renderer.js"
 export type {

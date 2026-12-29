@@ -45,25 +45,20 @@ type InvalidIndexKeyMetadata<Key> =
 type NonEmptyIndexKeyInput<Key> =
   [InvalidIndexKeyMetadata<Key>] extends [never] ? unknown : never
 
-type NormalizedIndexKey<Key> = Key extends { readonly expression: infer Expression extends BaseTable.DdlExpressionLike }
-  ? {
-      readonly kind: "expression"
-      readonly expression: Expression
-      readonly order: Key extends { readonly order: infer Order extends "asc" | "desc" } ? Order : undefined
-      readonly nulls: Key extends { readonly nulls: infer Nulls extends "first" | "last" } ? Nulls : undefined
-      readonly operatorClass: Key extends { readonly operatorClass: infer OperatorClass extends string } ? OperatorClass : undefined
-      readonly collation: Key extends { readonly collation: infer Collation extends string } ? Collation : undefined
-    }
-  : Key extends { readonly column: infer Column extends BaseTable.AnyColumnSelection }
-    ? {
-        readonly kind: "column"
-        readonly column: BaseTable.SelectedColumns<Column>[number]
-        readonly order: Key extends { readonly order: infer Order extends "asc" | "desc" } ? Order : undefined
-        readonly nulls: Key extends { readonly nulls: infer Nulls extends "first" | "last" } ? Nulls : undefined
-        readonly operatorClass: Key extends { readonly operatorClass: infer OperatorClass extends string } ? OperatorClass : undefined
-        readonly collation: Key extends { readonly collation: infer Collation extends string } ? Collation : undefined
-      }
-    : never
+// Omit absent attributes so that consumers with exactOptionalPropertyTypes
+// can still match these options to the schema table's pipe overloads.
+type NormalizedIndexKey<Key> = Pick<Key, keyof Key & keyof IndexKeyOptions> & (
+  Key extends { readonly expression: infer Expression extends BaseTable.DdlExpressionLike }
+    ? { readonly kind: "expression"; readonly expression: Expression }
+    : Key extends { readonly column: infer Column extends BaseTable.AnyColumnSelection }
+      ? { readonly kind: "column"; readonly column: BaseTable.SelectedColumns<Column>[number] }
+      : never
+)
+
+type IndexKeys = readonly [IndexKeyInput, ...IndexKeyInput[]]
+type WithKeys<Spec extends IndexSpec, Keys extends IndexKeys> = Extract<Omit<Spec, "columns" | "keys"> & {
+  readonly keys: { readonly [I in keyof Keys]: NormalizedIndexKey<Keys[I]> }
+}, IndexSpec>
 
 const normalizeIndexKey = (key: IndexKeyInput): BaseTable.IndexKeySpec =>
   "expression" in key
@@ -181,48 +176,31 @@ export const indexPredicate = <Predicate extends BaseTable.DdlExpressionLike>(
 
 /** Replaces standard index columns with a single Postgres index key. */
 export const key = <
+  TableContext extends BaseTable.SchemaTableDefinition,
   Column extends BaseTable.TableColumn<BaseTable.SchemaTableDefinition>,
   const Options extends IndexKeyOptions = {}
 >(
-  column: (table: any) => Column,
+  column: (table: TableContext) => Column,
   options?: Options & NonEmptyIndexKeyInput<Options>
 ) =>
-  <Spec extends IndexSpec, TableContext extends BaseTable.SchemaTableDefinition>(
-    option: BaseTable.TableOption<Spec, TableContext>
-  ): BaseTable.TableOption<Spec & {
-    readonly keys: readonly [NormalizedIndexKey<{ readonly column: Column } & Options>]
-  }, TableContext> =>
-    BaseTable.optionFromTable({
-      ...option.option,
-      columns: undefined,
-      keys: [] as unknown as readonly [NormalizedIndexKey<{ readonly column: Column } & Options>]
-    } as unknown as Spec & { readonly keys: readonly [NormalizedIndexKey<{ readonly column: Column } & Options>] }, (table) => ({
-      ...BaseTable.resolveOption(option, table as TableContext),
-      columns: undefined,
-      keys: [normalizeIndexKey({ column: column(table), ...options })]
-    } as unknown as Spec & { readonly keys: readonly [NormalizedIndexKey<{ readonly column: Column } & Options>] }))
+  keys((table: TableContext) => [{ ...options, column: column(table) } as Options & { readonly column: Column }])
 
 /** Replaces standard index columns with Postgres index keys. */
-export const keys = (
-  keys: (table: any) => readonly [IndexKeyInput, ...IndexKeyInput[]]
+export const keys = <TableContext extends BaseTable.SchemaTableDefinition, const Keys extends IndexKeys>(
+  select: (table: TableContext) => Keys
 ) =>
-  <Spec extends IndexSpec, TableContext extends BaseTable.SchemaTableDefinition>(
+  <Spec extends IndexSpec>(
     option: BaseTable.TableOption<Spec, TableContext>
-  ): BaseTable.TableOption<Spec & {
-    readonly keys: readonly [BaseTable.IndexKeySpec, ...BaseTable.IndexKeySpec[]]
-  }, TableContext> =>
+  ): BaseTable.TableOption<WithKeys<Spec, Keys>, TableContext> =>
     BaseTable.optionFromTable({
       ...option.option,
       columns: undefined,
-      keys: [] as unknown as readonly [BaseTable.IndexKeySpec, ...BaseTable.IndexKeySpec[]]
-    } as Spec & { readonly keys: readonly [BaseTable.IndexKeySpec, ...BaseTable.IndexKeySpec[]] }, (table) => {
-      const resolvedKeys = keys(table)
-      return {
-        ...BaseTable.resolveOption(option, table as TableContext),
-        columns: undefined,
-        keys: [normalizeIndexKey(resolvedKeys[0]), ...resolvedKeys.slice(1).map(normalizeIndexKey)]
-      } as Spec & { readonly keys: readonly [BaseTable.IndexKeySpec, ...BaseTable.IndexKeySpec[]] }
-    })
+      keys: []
+    } as unknown as WithKeys<Spec, Keys>, (table) => ({
+      ...BaseTable.resolveOption(option, table as TableContext),
+      columns: undefined,
+      keys: select(table as TableContext).map(normalizeIndexKey)
+    } as unknown as WithKeys<Spec, Keys>))
 
 /** Adds Postgres NO INHERIT to a standard check option. */
 export const noInherit = <Spec extends CheckSpec, TableContext extends BaseTable.SchemaTableDefinition>(

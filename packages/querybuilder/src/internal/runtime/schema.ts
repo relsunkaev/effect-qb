@@ -6,6 +6,7 @@ import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
 import * as Query from "../query/plan.js"
 import * as JsonPath from "../json/path.js"
+import { memberAst, storedAstAtPath, unionAst } from "../json/schema-path.js"
 import type { ProjectionScope } from "../projection-model.js"
 import { flattenSelection } from "../projections.js"
 import { isJsonDbType } from "./driver-value-mapping.js"
@@ -107,121 +108,27 @@ export const runtimeSchemaForDbType = (
 const makeSchemaFromAst = (ast: SchemaAST.AST): RuntimeSchema =>
   Schema.make<RuntimeSchema>(ast)
 
-const unionAst = (asts: ReadonlyArray<SchemaAST.AST>): SchemaAST.AST | undefined => {
-  if (asts.length === 0) {
-    return undefined
-  }
-  if (asts.length === 1) {
-    return asts[0]
-  }
-  return new SchemaAST.Union(asts, { mode: "anyOf" })
-}
-
-const propertyAstOf = (
-  ast: SchemaAST.AST,
-  key: string
-): SchemaAST.AST | undefined => {
-  switch (ast._tag) {
-    case "Suspend":
-      return propertyAstOf(ast.thunk(), key)
-    case "Objects": {
-      const property = ast.propertySignatures.find((entry) => entry.name === key)
-      if (property !== undefined) {
-        return property.type
-      }
-      const index = ast.indexSignatures.find((entry) => entry.parameter._tag === "String")
-      return index?.type
-    }
-    case "Union": {
-      const values = ast.types.flatMap((member) => {
-        const next = propertyAstOf(member, key)
-        return next === undefined ? [] : [next]
-      })
-      return unionAst(values)
-    }
-    default:
-      return undefined
-  }
-}
-
 /** The decoded value of a transformed field can have several valid SQL spellings. */
 export const hasTransformedJsonField = (ast: SchemaAST.AST, path: readonly string[]): boolean => {
   const [head, ...tail] = path
   if (head === undefined) return ast.encoding !== undefined
   if (ast._tag === "Suspend") return hasTransformedJsonField(ast.thunk(), path)
   if (ast._tag === "Union") return ast.types.some(member => hasTransformedJsonField(member, path))
-  const property = propertyAstOf(ast, head)
+  const property = memberAst(ast, head)
   if (property !== undefined) return hasTransformedJsonField(property, tail)
   if (!ast.encoding || ast._tag !== "Objects") return false
   // encodeKeys preserves each property's encoded AST under its new name.
   // Ignore unrelated transforms, regardless of the order of the keys.
-  const encoded = propertyAstOf(SchemaAST.toEncoded(ast), head)
+  const encoded = memberAst(SchemaAST.toEncoded(ast), head)
   return encoded !== undefined && ast.propertySignatures.some(
     ({ type }) => SchemaAST.toEncoded(type) === encoded && hasTransformedJsonField(type, tail)
   )
-}
-
-const numberAstOf = (
-  ast: SchemaAST.AST,
-  index: number
-): SchemaAST.AST | undefined => {
-  switch (ast._tag) {
-    case "Suspend":
-      return numberAstOf(ast.thunk(), index)
-    case "Arrays": {
-      const element = index < 0 && ast.rest.length === 0 ? ast.elements.at(index) : ast.elements[index]
-      if (element !== undefined) {
-        return element
-      }
-      if (ast.rest.length === 0) {
-        return undefined
-      }
-      return unionAst(ast.rest)
-    }
-    case "Union": {
-      const values = ast.types.flatMap((member) => {
-        const next = numberAstOf(member, index)
-        return next === undefined ? [] : [next]
-      })
-      return unionAst(values)
-    }
-    default:
-      return undefined
-  }
 }
 
 const exactJsonSegments = (
   segments: readonly JsonPath.CanonicalSegment[]
 ): segments is readonly (JsonPath.KeySegment | JsonPath.IndexSegment)[] =>
   segments.every((segment) => segment.kind === "key" || segment.kind === "index")
-
-const schemaAstAtExactJsonPath = (
-  schema: RuntimeSchema,
-  segments: readonly JsonPath.CanonicalSegment[]
-): SchemaAST.AST | undefined => {
-  // SQL paths address stored keys and return stored values, not decoded leaves.
-  let current: SchemaAST.AST = Schema.toEncoded(schema).ast
-  for (const segment of segments) {
-    if (segment.kind === "key") {
-      const property = propertyAstOf(current, segment.key)
-      if (property === undefined) {
-        return undefined
-      }
-      current = property
-      continue
-    }
-    if (segment.kind === "index") {
-      const next = numberAstOf(current, segment.index)
-      if (next === undefined) {
-        return undefined
-      }
-      current = next
-      continue
-    }
-    return undefined
-  }
-  return current
-}
 
 // JSON literals are operands too. Their keys and tuple positions determine
 // which stored fields an insert or a merge can change.
@@ -257,7 +164,7 @@ const editJsonPathAst = (
   }
   if (head.kind === "key" && ast._tag === "Objects") {
     const existing = ast.propertySignatures.find((property) => property.name === head.key)
-    const child = existing?.type ?? propertyAstOf(ast, head.key)
+    const child = existing?.type ?? memberAst(ast, head.key)
     const siblings = ast.propertySignatures.filter((property) => property.name !== head.key)
     if (!tail.length && edit.kind === "delete") return new SchemaAST.Objects(siblings, ast.indexSignatures)
     if (tail.length && !child) return ast
@@ -578,12 +485,7 @@ const deriveRuntimeSchema = (
     case "jsonAccess":
     case "jsonTraverse": {
       const rootSchema = expressionRuntimeSchema(ast.base!, context)
-      const baseSchema = rootSchema === undefined ? undefined : Schema.toEncoded(rootSchema)
-      const segments = ast.segments
-      if (baseSchema === undefined || segments === undefined || !exactJsonSegments(segments)) {
-        return JsonValueSchema
-      }
-      const subAst = schemaAstAtExactJsonPath(baseSchema, segments)
+      const subAst = rootSchema && ast.segments && storedAstAtPath(rootSchema.ast, ast.segments)
       return subAst === undefined ? JsonValueSchema : makeSchemaFromAst(subAst)
     }
     case "jsonDelete":

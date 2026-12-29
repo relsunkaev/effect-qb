@@ -190,7 +190,7 @@ describe("casing rendering behavior", () => {
   test("mutation casing maps insert and conflict identifiers", () => {
     const users = StdRoot.Table.make("UserAccounts", {
       id: Column.uuid().pipe(Column.primaryKey),
-      emailAddress: Column.text(),
+      emailAddress: Column.text().pipe(Column.unique),
       displayName: Column.text()
     }).pipe(
       Casing.withCasing({

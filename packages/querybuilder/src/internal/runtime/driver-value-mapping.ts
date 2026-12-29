@@ -239,26 +239,54 @@ const postgresTime = (microseconds: bigint): string => {
 
 const textCast = (sql: string): string => `(${sql})::text`
 
-const postgresJsonSql = (
-  sql: string,
-  dbType: Expression.DbType.Any
-): string => {
+const postgresJsonSql = (dbType: Expression.DbType.Any): ((sql: string) => string) | undefined => {
   const runtimeTag = runtimeTagOfDbType(dbType)
   switch (runtimeTag) {
     case "bigintString":
-    case "decimalString":
-    case "localDate":
-    case "localTime":
-    case "offsetTime":
-    case "localDateTime":
-    case "instant":
     case "year":
-      return textCast(sql)
+      return textCast
+    case "decimalString":
+      return sql => textCast(`trim_scale(${sql})`)
+    case "offsetTime":
+      // timetz prints whole-hour offsets as +HH, even inside JSON.
+      return sql => `regexp_replace(${textCast(sql)}, '[+-][0-9]{2}$', '\\&:00')`
     case "bytes":
-      return `encode(${sql}, 'base64')`
+      return sql => `encode(${sql}, 'base64')`
     default:
-      return sql
+      // The native PostgreSQL JSON encoder emits ISO dates, times and
+      // timestamps including microseconds, independent of DateStyle.
+      return undefined
   }
+}
+
+export interface PostgresArrayMapping {
+  readonly item: (sql: string) => string
+  readonly rank: number
+  readonly text: boolean
+}
+
+/** An explicit mapping for the entire array takes priority over element mappings. */
+export const postgresArrayMapper = (context: DriverValueContext, json: boolean): PostgresArrayMapping | "text[]" | undefined => {
+  if (!context.dbType) return
+  let db: Expression.DbType.Any = context.dbType
+  const key = json ? "jsonSelectSql" : "selectSql"
+  while (isDomain(db)) db = db.base
+  if (!isArray(db) || findMapping(context, key)) return
+  let rank = 0
+  while (isArray(db)) {
+    rank++
+    const element: Expression.DbType.Any = db.element
+    const custom = findMapping({ valueMappings: context.valueMappings, dbType: element }, key)
+    if (custom) return { item: sql => custom(sql, element), rank, text: false }
+    db = element
+    while (isDomain(db)) db = db.base
+  }
+  if (!json) return
+  // PostgreSQL array types don't constrain rank. A whole-array cast preserves
+  // every dimension, unlike unnest, even when the declared type is bigint[].
+  if (db.runtime === "bigintString") return "text[]"
+  const item = postgresJsonSql(db)
+  return item && { item, rank, text: true }
 }
 
 export const renderSelectSql = (
@@ -290,6 +318,6 @@ export const renderJsonSelectSql = (
     return context.dialect === "sqlite" ? `json(${booleanJson})` : `cast(${booleanJson} as json)`
   }
   return context.dialect === "postgres" && dbType !== undefined
-    ? postgresJsonSql(sql, dbType)
+    ? postgresJsonSql(dbType)?.(sql) ?? sql
     : sql
 }

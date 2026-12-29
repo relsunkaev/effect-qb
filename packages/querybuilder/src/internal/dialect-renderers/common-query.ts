@@ -125,9 +125,10 @@ export const renderInsertSource = (
 export const renderProjectedExpression = (
   expression: Expression.Any,
   state: RenderState,
-  dialect: SqlDialect
+  dialect: SqlDialect,
+  target?: "client"
 ): string => {
-  const sql = dialect.renderExpression(expression, state, dialect)
+  const sql = dialect.renderExpression(expression, state, dialect, target)
   if (dialect.name !== "postgres") return sql
   const ast = expressionNode(expression)
   if (ast.kind !== "literal") return sql
@@ -139,13 +140,27 @@ export const renderProjectedExpression = (
 
 type StatementAst = QueryAst.Ast<Record<string, unknown>, string, QueryAst.QueryStatement>
 
+// The outer call in sum(count(x)) OVER () is a window, but its input
+// still groups the current SELECT. Do not follow nested SELECTs here.
+const containsAggregate = (value: Expression.Any): boolean => {
+  const kind = value[Expression.TypeId].kind
+  if (kind !== "window") return kind === "aggregate"
+  const node = expressionNode(value)
+  const call = node.kind === "window" && node.function === "over" && node.value
+  let found = false
+  expressionChildren(call ? expressionNode(call) : node, child => {
+    if (child) found ||= containsAggregate(child)
+  }, () => {})
+  return found
+}
+
 // HAVING and aggregate ORDER BY expressions can turn a plain SELECT into
 // a grouped query. Each nested SELECT validates its own expressions.
 const validateGrouping = (ast: StatementAst, fields: readonly FlattenedProjection[]): void => {
   if (!ast.groupBy.length && !ast.having.length &&
-    !fields.some(({ expression }) => expression[Expression.TypeId].kind === "aggregate") &&
-    !ast.distinctOn?.some(value => value[Expression.TypeId].kind === "aggregate") &&
-    !ast.orderBy.some(({ value }) => value[Expression.TypeId].kind === "aggregate")) return
+    !fields.some(({ expression }) => containsAggregate(expression)) &&
+    !ast.distinctOn?.some(containsAggregate) &&
+    !ast.orderBy.some(({ value }) => containsAggregate(value))) return
   const keys = new Set(ast.groupBy.map(groupingKeyOfExpression))
   const check = (value: Expression.Any | undefined): void => {
     if (!value) return
@@ -162,8 +177,7 @@ const validateGrouping = (ast: StatementAst, fields: readonly FlattenedProjectio
       for (const term of node.orderBy) check(term.value)
       return
     }
-    if (node.kind === "function" && node.aggregateCall) return
-    if (node.kind === "customSql" && value[Expression.TypeId].kind === "aggregate") return
+    if ("aggregateCall" in node && node.aggregateCall) return
     if (keys.size && keys.has(groupingKeyOfExpression(value))) return
     if (node.kind === "column") {
       if (node.tableName !== ast.from?.tableName && !ast.joins.some(join => node.tableName === join.tableName)) return
@@ -198,7 +212,7 @@ export const renderSelectionList = (
   if (ast.kind === "select") validateGrouping(ast, flattened)
   const projections = selectionProjections(flattened)
   const sql = flattened.map(({ expression, alias }) => {
-    const value = renderProjectedExpression(expression, state, dialect)
+    const value = renderProjectedExpression(expression, state, dialect, state.projection === "server" ? undefined : "client")
     // Driver transport belongs only at the result boundary. Derived columns,
     // views and insert-select rows must retain database-native values.
     const selected = state.projection === "server" ? value

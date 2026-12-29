@@ -32,9 +32,13 @@ export const excludedColumn = <Dialect extends string>(dialect: Dialect) =>
     readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode
   }>(value: Value): AstBackedExpression<
     Expression.RuntimeOf<Value>, Expression.DbTypeOf<Value>, Expression.NullabilityOf<Value>, Dialect, "scalar", never,
-    ExpressionAst.ExcludedNode<Value[typeof ExpressionAst.TypeId]["columnName"], Value[typeof ExpressionAst.TypeId]["tableName"]>
+    ExpressionAst.ExcludedNode<
+      Value[typeof ExpressionAst.TypeId]["columnName"],
+      Value[typeof ExpressionAst.TypeId]["tableName"],
+      Value[typeof ExpressionAst.TypeId]["schemaName"]
+    >
   > => {
-    const { columnName, tableName } = value[ExpressionAst.TypeId]
+    const { columnName, tableName, schemaName } = value[ExpressionAst.TypeId]
     const state = value[Expression.TypeId]
     return CoreQuery.makeExpression({
       runtime: undefined as Expression.RuntimeOf<Value>,
@@ -43,7 +47,7 @@ export const excludedColumn = <Dialect extends string>(dialect: Dialect) =>
       driverValueMapping: state.driverValueMapping,
       nullability: state.nullability as Expression.NullabilityOf<Value>,
       dialect, kind: "scalar", dependencies: {}
-    }, { kind: "excluded", columnName, tableName })
+    }, { kind: "excluded", columnName, tableName, schemaName })
   }
 
 export const retargetLiteralExpression = (
@@ -101,6 +105,11 @@ export const flattenVariadicBooleanExpressions = <
   return flattened
 }
 
+export const windowInputs = (values: readonly Expression.Any[]): readonly Expression.Any[] => {
+  if (values.some(value => value[Expression.TypeId].kind === "window")) throw new TypeError("Window functions cannot be nested")
+  return values
+}
+
 export const mergeWindowExpressions = (
   value: Expression.Any | undefined,
   partitionBy: readonly Expression.Any[],
@@ -108,12 +117,12 @@ export const mergeWindowExpressions = (
 ): readonly Expression.Any[] => {
   if (value) {
     const node = (value as { readonly [ExpressionAst.TypeId]?: ExpressionAst.Any })[ExpressionAst.TypeId]
-    if (node && ("withinGroup" in node && node.withinGroup ||
-      "modifiers" in node && (node.modifiers?.distinct || node.modifiers?.orderBy))) {
+    if (!node || !ExpressionAst.isAggregateCall(node)) throw new TypeError("OVER requires an aggregate call")
+    if ("withinGroup" in node && node.withinGroup || node.modifiers?.distinct || node.modifiers?.orderBy) {
       throw new TypeError("OVER does not support DISTINCT, local ordering or WITHIN GROUP")
     }
   }
-  return [...(value ? [value] : []), ...partitionBy, ...orderBy.map((term) => term.value)]
+  return windowInputs([...(value ? [value] : []), ...partitionBy, ...orderBy.map((term) => term.value)])
 }
 
 export const driverValueMapping = <Db extends Expression.DbType.Any>(

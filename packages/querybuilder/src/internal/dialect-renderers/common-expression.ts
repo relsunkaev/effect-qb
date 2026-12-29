@@ -78,10 +78,16 @@ export const renderCommonExpression = (
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
   })[ExpressionAst.TypeId]
   switch (ast.kind) {
-    case "column":
+    case "column": {
+      const table = state.sourceNames?.get(ast.tableName)?.physical
+      if (table && "schemaName" in ast &&
+        (ast.schemaName !== table.schemaName || !Object.hasOwn(table.fields, ast.columnName))) {
+        throw new TypeError(`Column '${ast.tableName}.${ast.columnName}' does not belong to the bound table`)
+      }
       return state.rowLocalColumns || ast.tableName.length === 0
         ? quoteColumn(ast.columnName, state, dialect, ast.tableName)
         : `${dialect.quoteIdentifier(casedTableReferenceName(ast.tableName, state))}.${quoteColumn(ast.columnName, state, dialect, ast.tableName)}`
+    }
     case "parameter":
     case "literal":
       if (ast.kind === "literal" && ast.encodingFailure) throw ast.encodingFailure.cause
