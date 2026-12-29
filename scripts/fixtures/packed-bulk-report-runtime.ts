@@ -1,5 +1,4 @@
 import * as assert from "node:assert/strict"
-import { createRequire } from "node:module"
 import { PgClient } from "@effect/sql-pg"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
@@ -41,20 +40,13 @@ await Effect.runPromise(Effect.gen(function*() {
   ])
   assert.deepEqual(yield* sql.unsafe("select name from pg_cursors where name like 'effect_qb_%'"), [])
 
-  const bare = yield* Stream.make(reading(4000, 1)).pipe(
+  yield* Stream.make(reading(4000, 1)).pipe(
     Stream.mapEffect(row => Pg.Bulk.insert(readings, [reading(4001, 2)]).pipe(Effect.as(row)), { concurrency: 2 }),
-    Stream.run(Pg.Bulk.insertSink(readings)), Effect.timeout("5 seconds"), Effect.result)
-  const legacy = createRequire(import.meta.url)("effect/package.json").version === "4.0.0"
-  if (legacy) {
-    assert.equal(bare._tag, "Failure")
-    assert.equal(bare.failure._tag, "@postgres/unknown/driver")
-    assert.match(bare.failure.message, /Pg.Bulk.insertStream/)
-  } else assert.equal(bare._tag, "Success")
+    Stream.run(Pg.Bulk.insertSink(readings)), Effect.timeout("5 seconds"))
   assert.deepEqual(yield* sql.unsafe("select id from sensor_readings where id >= 4000 order by id"),
-    legacy ? [] : [{ id: 4000 }, { id: 4001 }])
+    [{ id: 4000 }, { id: 4001 }])
 
-  // A producer may have started before the sink. Effect 4.0 can't identify
-  // detached producers from the stream scope, so establish ownership first.
+  // Establish ownership before a buffered producer can start.
   const buffer = Stream.buffer({ capacity: 2 })
   for (const transaction of ["all", "batch"] as const) {
     const write = Pg.Bulk.insertStream(readings, { transaction, batchSize: 1 })
