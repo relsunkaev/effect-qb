@@ -247,10 +247,11 @@ type OptionRequirements<Spec> =
         : Spec extends { readonly kind: "foreignKey"; readonly deferrable: true } ? "deferrableForeignKey"
           : never
 
+// A broad default must not swallow a requirement introduced by an option.
+type KnownCheckDialects<Checks> = string extends Checks ? never : NonNullable<Checks>
+
 type TableCheckDialects<Table extends AnyTable> =
-  string extends Table[typeof TypeId][typeof CheckDialectsTypeId]
-    ? never
-    : NonNullable<Table[typeof TypeId][typeof CheckDialectsTypeId]>
+  KnownCheckDialects<Table[typeof TypeId][typeof CheckDialectsTypeId]>
 
 type ApplyOption<
   Table extends TableDefinition<any, any, any, "schema", any, any>,
@@ -380,9 +381,9 @@ type TableOptionPipe<
   : {}
 
 /**
- * A schema table after several options piped at once, computed from the
- * table's own parameters rather than by applying one option at a time, so
- * relating tables never has to unfold nested option applications.
+ * Resolve the options together. Binding the keys in a tuple keeps composite
+ * keys and keyless tables intact and gives declaration emit a public
+ * TableDefinition to name without expanding the table's pipe overloads.
  */
 type ApplyTableOptions<
   Name extends string,
@@ -392,15 +393,17 @@ type ApplyTableOptions<
   ConflictArbiters extends ConflictArbiter,
   CheckDialects extends string,
   Specs extends readonly TableOptionSpec[]
-> = TableDefinition<
-  Name,
-  Fields,
-  PrimaryKeyAfterOptions<Fields, PrimaryKeyColumns, Specs>,
-  "schema",
-  SchemaName,
-  ConflictArbiters | ConflictArbitersFromOptions<Specs>,
-  CheckDialects | OptionRequirements<Specs[number]>
->
+> = [PrimaryKeyAfterOptions<Fields, PrimaryKeyColumns, Specs>] extends [infer Keys extends keyof Fields & string]
+  ? TableDefinition<
+      Name,
+      Fields,
+      Keys,
+      "schema",
+      SchemaName,
+      ConflictArbiters | ConflictArbitersFromOptions<Specs>,
+      KnownCheckDialects<CheckDialects> | OptionRequirements<Specs[number]>
+    >
+  : never
 
 /** The primary key after `Specs`: the last primary-key option's columns, or the table's own. */
 type PrimaryKeyAfterOptions<
