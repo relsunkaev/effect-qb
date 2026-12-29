@@ -1220,7 +1220,7 @@ describe("postgres dialect behavior", () => {
     })
     const users = StdRoot.Table.make("users", {
       id: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),
-      email: StdRoot.Column.text(),
+      email: StdRoot.Column.text().pipe(StdRoot.Column.unique),
       bio: StdRoot.Column.text().pipe(StdRoot.Column.nullable)
     })
 

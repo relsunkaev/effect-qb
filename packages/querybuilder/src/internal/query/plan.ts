@@ -287,6 +287,23 @@ export const mergeManyDependencies = <Values extends readonly Expression.Any[]>(
 export const concreteDialect = (...dialects: readonly (string | undefined)[]): string =>
   dialects.find(dialect => dialect !== undefined && dialect !== "standard") ?? "standard"
 
+// Snapshot all record fields (including getters), without treating class
+// methods or the prototype's constructor as SQL columns.
+export const sourceFields = <A>(row: Record<string, A>) => {
+  const names = new Set(Object.getOwnPropertyNames(row))
+  for (let proto = Object.getPrototypeOf(row); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    for (const key of Object.getOwnPropertyNames(proto)) {
+      const field = Object.getOwnPropertyDescriptor(proto, key)
+      if (field && (field.get || typeof field.value !== "function")) names.add(key)
+    }
+  }
+  return Array.from(names, name => [name, row[name]!] as const)
+}
+
+// A proxy can hide keys during enumeration. Until an insert target is known
+// these keys cannot be distinguished from intentionally omitted defaults.
+export const sourceInputs = /*#__PURE__*/ new WeakMap<object, readonly Record<string, unknown>[]>()
+
 /** Collect the inputs and engine of a projection in one walk. */
 export const selectionMetadata = (selection: SelectionShape, dialect = "standard") => {
   if (hasPresence(selection)) throw new Error("Selection.optional must be nested under a result key")
@@ -301,7 +318,7 @@ export const selectionMetadata = (selection: SelectionShape, dialect = "standard
     }
     // Keep the plan's structure stable even if a caller reuses and edits their
     // selection object. Expressions and their codecs retain their identity.
-    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, child]) => [key, visit(child)])))
+    return Object.freeze(Object.fromEntries(sourceFields(value).map(([key, child]) => [key, visit(child)])))
   }
   return { selection: visit(selection), required: [...required], dialect }
 }

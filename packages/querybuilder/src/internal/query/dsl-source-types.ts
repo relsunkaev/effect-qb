@@ -1,4 +1,5 @@
 import type * as ExpressionAst from "../expression-ast.js"
+import type { BoundColumnTypeId } from "../column-state.js"
 import type { EmptyFacts } from "../predicate/analysis.js"
 import type { TrueFormula } from "../predicate/formula.js"
 import type * as Plan from "../row-set.js"
@@ -19,8 +20,6 @@ import type { SqlFeature } from "./requirements.js"
 export type MutationStatement = "insert" | "update" | "delete"
 
 export type DdlStatement = "createTable" | "createIndex" | "dropIndex" | "dropTable"
-
-export type TransactionStatement = "transaction" | "commit" | "rollback" | "savepoint" | "rollbackTo" | "releaseSavepoint"
 
 export type DdlColumnInput = string | readonly string[]
 
@@ -201,42 +200,39 @@ export type TruncateApi<Dialect extends string, MutationTable extends Table.AnyT
   EmptyFacts
 >
 
-export type UpsertConflictOptions = {
-  readonly update?: Record<string, unknown>
+export type RequiredKeys<Shape> = CoreQuery.MutationRequiredKeys<Shape>
+
+export type ValuesRowsInput = CoreQuery.ValuesRowsInput
+
+// Validate each row's declared fields without requiring a string index signature.
+type ValuesFields<Rows extends ValuesRowsInput> = {
+  [I in keyof Rows]: Record<keyof Rows[I], CoreQuery.ExpressionInput>
 }
 
-export type RequiredKeys<Shape> = Extract<{
-  [K in keyof Shape]-?: {} extends Pick<Shape, K> ? never : K
-}[keyof Shape], string>
-
-export type ValuesRowInput = Record<string, CoreQuery.ExpressionInput>
-
-export type ValuesRowsInput = readonly [ValuesRowInput, ...ValuesRowInput[]]
-
 export type ValuesColumnInput<Row, Key extends PropertyKey> =
-  Row extends ValuesRowInput
-    ? Key extends keyof Row ? Row[Key] : never
+  Row extends object
+    ? Key extends keyof Row ? Extract<Row[Key], CoreQuery.ExpressionInput> : never
     : never
 
 export type ValuesRowShapeMismatch<
-  First extends ValuesRowInput,
-  Row extends ValuesRowInput
+  First extends object,
+  Row extends object
 > =
   | Exclude<Extract<keyof Row, string>, Extract<keyof First, string>>
   | Exclude<Extract<keyof First, string>, Extract<keyof Row, string>>
 
 export type ValuesRowsShapeMismatchesFor<
-  First extends ValuesRowInput,
+  First extends object,
   Row
-> = Row extends ValuesRowInput ? ValuesRowShapeMismatch<First, Row> : never
+> = Row extends object ? ValuesRowShapeMismatch<First, Row> : never
 
 export type ValuesRowsShapeMismatches<Rows extends ValuesRowsInput> =
-  Rows extends readonly [infer First extends ValuesRowInput, ...infer Rest extends ValuesRowInput[]]
+  Rows extends readonly [infer First extends object, ...infer Rest extends object[]]
     ? ValuesRowsShapeMismatchesFor<First, Rest[number]>
     : never
 
 export type ValuesRowsColumnKeys<Rows extends ValuesRowsInput> =
-  Rows extends readonly [infer First extends ValuesRowInput, ...ValuesRowInput[]]
+  Rows extends readonly [infer First extends object, ...object[]]
     ? Extract<keyof First, string>
     : never
 
@@ -251,7 +247,7 @@ export type ValuesRowsShapeInput<Rows extends ValuesRowsInput> =
         readonly __effect_qb_error__: "effect-qb: values rows must project at least one column"
       }
     : [ValuesRowsShapeMismatches<Rows>] extends [never]
-      ? IndependentValues<Rows[number][keyof Rows[number]]>
+      ? ValuesFields<Rows> & IndependentValues<Rows[number][keyof Rows[number]]>
     : {
         readonly __effect_qb_error__: "effect-qb: values rows must project the same columns"
         readonly __effect_qb_mismatched_columns__: ValuesRowsShapeMismatches<Rows>
@@ -269,7 +265,7 @@ export type ValuesRowsDialect<
   ? DialectOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
   : never
 
-export type UnnestColumnsInput = Record<string, readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]>
+export type UnnestColumnsInput<Columns> = Record<keyof Columns, readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]>
 
 export type IsNever<Value> = [Value] extends [never] ? true : false
 
@@ -277,13 +273,13 @@ export type IsUnion<Value, All = Value> = Value extends any
   ? ([All] extends [Value] ? false : true)
   : never
 
-export type UnnestColumnKeys<Columns extends UnnestColumnsInput> =
+export type UnnestColumnKeys<Columns extends UnnestColumnsInput<Columns>> =
   Extract<keyof Columns, string>
 
-export type UnnestColumnLengths<Columns extends UnnestColumnsInput> =
+export type UnnestColumnLengths<Columns extends UnnestColumnsInput<Columns>> =
   Columns[UnnestColumnKeys<Columns>]["length"]
 
-export type UnnestColumnsShapeInput<Columns extends UnnestColumnsInput> =
+export type UnnestColumnsShapeInput<Columns extends UnnestColumnsInput<Columns>> =
   IsNever<UnnestColumnKeys<Columns>> extends true
     ? {
         readonly __effect_qb_error__: "effect-qb: unnest requires at least one column array"
@@ -296,7 +292,7 @@ export type UnnestColumnsShapeInput<Columns extends UnnestColumnsInput> =
         : IndependentValues<Columns[UnnestColumnKeys<Columns>][number]>
 
 export type UnnestColumnsDialect<
-  Columns extends UnnestColumnsInput,
+  Columns extends UnnestColumnsInput<Columns>,
   Dialect extends string,
   TextDb extends Expression.DbType.Any,
   NumericDb extends Expression.DbType.Any,
@@ -306,10 +302,6 @@ export type UnnestColumnsDialect<
 > = Columns[UnnestColumnKeys<Columns>][number] extends infer Value extends CoreQuery.ExpressionInput
   ? DialectOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
   : never
-
-export type UnnestRowShape<Shape extends Record<string, readonly unknown[]>> = {
-  readonly [K in keyof Shape]: Shape[K] extends readonly (infer Item)[] ? Item : never
-}
 
 export type ValuesOutputShape<
   Rows extends ValuesRowsInput,
@@ -324,7 +316,7 @@ export type ValuesOutputShape<
 }
 
 export type UnnestOutputShape<
-  Columns extends UnnestColumnsInput,
+  Columns extends UnnestColumnsInput<Columns>,
   Dialect extends string,
   TextDb extends Expression.DbType.Any,
   NumericDb extends Expression.DbType.Any,
@@ -380,7 +372,7 @@ export type UpdateValuesNonEmptyError<Values> = Values & {
 }
 
 export type UpdateValuesNonEmptyConstraint<Values> =
-  {} extends Values
+  Partial<Values> extends Values
     ? UpdateValuesNonEmptyError<Values>
     : unknown
 
@@ -388,7 +380,7 @@ export type UpdateValuesNonEmptyConstraint<Values> =
 // target whose assignment object cannot be empty.
 type NestedAssignments<Values> = Values extends unknown
   ? true extends {
-      [K in RequiredKeys<Values>]: {} extends Values[K] ? false : true
+      [K in RequiredKeys<Values>]: Partial<Values[K]> extends Values[K] ? false : true
     }[RequiredKeys<Values>] ? true : false
   : never
 
@@ -403,8 +395,6 @@ export type InsertShapeMismatchedKeys<TargetShape, SourceShape> = Extract<{
   [K in Extract<keyof SourceShape, keyof TargetShape>]:
     SourceShape[K] extends TargetShape[K] ? never : K
 }[Extract<keyof SourceShape, keyof TargetShape>], string>
-
-export type FlatSelectionKeys<Selection> = Extract<keyof Selection, string>
 
 export type IsFlatExpressionSelection<Selection> = Selection extends Record<string, any>
   ? Extract<{
@@ -437,11 +427,47 @@ type ConflictUpdates<Options> =
 export type ConflictActionUpdateNonEmptyConstraint<Options> =
   UpdateValuesNonEmptyConstraint<ConflictUpdates<Options>>
 
+type MatchingColumn<E extends Expression.Any> = {
+  readonly [Expression.TypeId]: Pick<E[typeof Expression.TypeId], "runtime" | "dbType" | "nullability">
+}
+export type InsertColumnIssue<T, E extends Expression.Any, Node extends ExpressionAst.ColumnNode | ExpressionAst.ExcludedNode> =
+  T extends Table.AnyTable
+    ? T[typeof Plan.TypeId]["selection"] extends Record<Node["columnName"], MatchingColumn<E>>
+      ? Exclude<Node["tableName"], T[typeof Table.TypeId]["name"]>
+      | (Node extends ExpressionAst.ExcludedNode
+        ? string extends T[typeof Table.TypeId]["name"] ? Node["columnName"] : never
+        : never)
+      | Exclude<Node["baseTableName"], T[typeof Table.TypeId]["baseName"] | undefined>
+      | Exclude<Node["columnName"], keyof T[typeof Table.TypeId]["fields"]>
+      | Exclude<Node["schemaName"], T[typeof Table.TypeId]["schemaName"] | undefined>
+      : Node["columnName"]
+    : Node["columnName"]
+
+// EXCLUDED still identifies the insert target inside a correlated SELECT.
+type ExcludedIssue<Target, Requirement> =
+  Requirement extends { readonly excluded: "shadowed" }
+    ? { readonly __effect_qb_error__: "effect-qb: a local source shadows EXCLUDED" }
+  : Requirement extends { readonly excluded: infer E extends Expression.Any }
+    ? E extends { readonly [ExpressionAst.TypeId]: infer Node extends ExpressionAst.ExcludedNode }
+      ? [InsertColumnIssue<Target, E, Node>] extends [never] ? never
+        : { readonly __effect_qb_error__: "effect-qb: EXCLUDED column does not belong to the insert target" }
+      : never
+    : never
+
+// UPDATE can acquire more sources through FROM. Check only references
+// already bound by the target and leave unrelated names for later clauses.
+type TargetScope<Target, Input> = Target extends CoreQuery.MutationTargetLike
+  ? [CoreQuery.NoGroupingAggregate<Input, string>] extends [never]
+    ? { readonly __effect_qb_error__: "effect-qb: aggregates cannot belong to a write" }
+  : [ForeignColumn<Input, TableBinding<ClauseSource<Target>>>] extends [never] ? never
+    : { readonly __effect_qb_error__: "effect-qb: column does not belong to the mutation target" }
+  : never
+
 // An action may be built before its target is known. Check the actual table
 // when the modifier is applied, including every branch of a conditional action.
 type InvalidAssignment<Mode extends "insert" | "update", Target, Values> =
   Target extends CoreQuery.MutationTargetLike
-    ? Values extends Record<string, unknown>
+    ? Values extends object
       ? Values extends CoreQuery.MutationValuesInput<Mode, Target, Values>
         ? never
         : { readonly __effect_qb_error__: "effect-qb: invalid mutation assignments"
@@ -450,7 +476,10 @@ type InvalidAssignment<Mode extends "insert" | "update", Target, Values> =
     : never
 
 export type ActionConstraint<Mode extends "insert" | "update", Target, Values> =
-  RequireNoErrors<InvalidAssignment<Mode, Target, Values>>
+  RequireNoErrors<InvalidAssignment<Mode, Target, Values>> &
+  (Mode extends "update" ? RequireNoErrors<
+    ExcludedIssue<Target, CoreQuery.MutationRequirements<Values>> | TargetScope<Target, AssignmentExpressions<Values>>
+  > : unknown)
 
 // A union's shared columns alone cannot express the required inputs of each target.
 export type InlineMutationValues<
@@ -458,16 +487,34 @@ export type InlineMutationValues<
   Target extends CoreQuery.MutationTargetLike,
   Values extends Record<string, unknown>
 > = CoreQuery.MutationValuesInput<Mode, Target, Values> &
-  (true extends IsUnion<Target> ? ActionConstraint<Mode, Target, Values> : unknown)
+  (true extends IsUnion<Target> ? ActionConstraint<Mode, Target, Values>
+    : Mode extends "update" ? RequireNoErrors<TargetScope<Target, AssignmentExpressions<Values>>> : unknown)
 
 export type ConflictUpdateConstraint<Target, Options> =
-  ActionConstraint<"update", Target, ConflictUpdates<Options>>
+  ActionConstraint<"update", Target, ConflictUpdates<Options>> &
+  RequireNoErrors<ExcludedIssue<Target, CoreQuery.ExpressionRequirements<WhereExpression<Options>>>
+    | TargetScope<Target, WhereExpression<Options>>>
+
+// Each branch can update a different subset of tables. Check the writable
+// fields against their own target and the expressions against all targets.
+type MultiUpdateIssues<Targets extends readonly CoreQuery.MutationTargetLike[], Values> =
+  Values extends unknown
+    ? Exclude<keyof Values & string, CoreQuery.SourceNameOf<Targets[number]>> extends never
+      ? {
+          [T in Targets[number] as CoreQuery.SourceNameOf<T>]:
+            InvalidAssignment<"update", T, Values[CoreQuery.SourceNameOf<T> & keyof Values]>
+            | TargetScope<T, AssignmentExpressions<Values[keyof Values]>>
+        }[CoreQuery.SourceNameOf<Targets[number]>]
+      : { readonly __effect_qb_error__: "effect-qb: unknown update target" }
+    : never
 
 export type MultiUpdateConstraint<Targets extends readonly CoreQuery.MutationTargetLike[], Values> =
-  RequireNoErrors<{
-    [T in Targets[number] as CoreQuery.SourceNameOf<T>]:
-      InvalidAssignment<"update", T, Values[CoreQuery.SourceNameOf<T> & keyof Values]>
-  }[CoreQuery.SourceNameOf<Targets[number]>]>
+  RequireNoErrors<MultiUpdateIssues<Targets, Values>>
+
+export type MultiUpdateRequirements<Targets extends readonly CoreQuery.MutationTargetLike[], Values> =
+  Values extends unknown
+    ? CoreQuery.MutationRequirements<Values[keyof Values]> | UpdateSourceRequirement<Targets[number], Values[keyof Values]>
+    : never
 
 // Distribute over assignment objects before reading their keys. Literals and
 // omitted properties contribute no source, but a possible expression still does.
@@ -520,25 +567,20 @@ export type MutationOrderLimitSupported<PlanValue extends CoreQuery.Plan.Any, Di
 
 export type MutationRequiredFromValues<Values> = RequiredFromInput<AssignmentExpressions<Values>>
 
+// An assignment may refer to a table introduced later by UPDATE ... FROM.
+// Keep those expressions until the completed plan can check their bindings.
+export type UpdateSourceRequirement<Target extends CoreQuery.MutationTargetLike, Values> =
+  Exclude<MutationRequiredFromValues<Values>, CoreQuery.SourceNameOf<Target>> extends never
+    ? never : { readonly correlatedClause: AssignmentExpressions<Values> }
+
 export type NestedMutationRequiredFromValues<Values> =
   Values extends unknown ? MutationRequiredFromValues<Values[keyof Values]> : never
 
-export type NestedMutationDialectFromValues<
-  Values,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> =
-  Values extends CoreQuery.ExpressionInput
-    ? DialectOfDialectInput<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    : Values extends Record<string, unknown>
-      ? {
-          [K in keyof Values]: NestedMutationDialectFromValues<Values[K], Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-        }[keyof Values]
-      : never
+// Only multi-table UPDATE has a second level of assignments. Never follow
+// a user payload (which may be recursive) past that boundary.
+type AssignmentOperand<V> = V extends CoreQuery.ExpressionInput ? V
+  : V extends object ? Extract<V[keyof V], CoreQuery.ExpressionInput> : never
+type AssignmentOperands<Row> = Row extends unknown ? AssignmentOperand<Row[keyof Row]> : never
 
 export type KnownMutationDialectFromValues<
   Values,
@@ -548,20 +590,11 @@ export type KnownMutationDialectFromValues<
   BoolDb extends Expression.DbType.Any,
   TimestampDb extends Expression.DbType.Any,
   NullDb extends Expression.DbType.Any
-> = NestedMutationDialectFromValues<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer Current
+> = DialectOfDialectInput<AssignmentOperands<Values>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer Current
   ? Current extends string
     ? string extends Current ? never : Current
     : never
   : never
-
-export type MutationAssignments<Shape extends Record<string, unknown>> = {
-  readonly [K in keyof Shape]: QueryAst.AssignmentClause
-}
-
-export type AstOf<Value extends Expression.Any> =
-  Value extends { readonly [ExpressionAst.TypeId]: infer Ast extends ExpressionAst.Any }
-    ? Ast
-    : never
 
 export type RequiredFromInput<Value extends CoreQuery.ExpressionInput> =
   Value extends Expression.Any
@@ -587,14 +620,21 @@ export type InsertDirectSource =
 
 export type FromInput = CoreQuery.SourceLike | InsertDirectSource
 
-declare const ClauseTableTypeId: unique symbol
+export declare const ClauseTableTypeId: unique symbol
 
-/** Table inputs carry the name, dialect and witness keys used by FROM and JOIN. */
-export interface ClauseTable<Name extends string, Dialect extends string, WitnessKeys extends string> extends Plan.RowSet<unknown, never, {}, Dialect> {
+/** Keep physical identity and field names without carrying each column's codec through every join. */
+export interface ClauseTable<
+  Name extends string, Dialect extends string, WitnessKeys extends string,
+  Schema extends string | undefined = string | undefined, Keys extends string = string,
+  BaseName extends string = Name
+> extends Plan.RowSet<unknown, never, {}, Dialect> {
   readonly [ClauseTableTypeId]: WitnessKeys
   readonly [Table.TypeId]: {
     readonly name: Name
-    readonly baseName: string
+    readonly baseName: BaseName
+    readonly schemaName: Schema
+    readonly fields: Keys
+    readonly aliased: Name extends BaseName ? false : true
   }
 }
 
@@ -605,7 +645,10 @@ export type ClauseSource<Source extends FromInput> =
       ? Source extends { readonly kind: "values" | "unnest" } ? Source : ClauseTable<
           Source[typeof Table.TypeId]["name"],
           Source[typeof Plan.TypeId]["dialect"],
-          CoreQuery.PresenceWitnessKeysOfSource<Source>
+          CoreQuery.PresenceWitnessKeysOfSource<Source>,
+          Source[typeof Table.TypeId]["schemaName"],
+          keyof Source[typeof Plan.TypeId]["selection"] & string,
+          Source[typeof Table.TypeId]["baseName"]
         >
       : Source
 
@@ -635,6 +678,83 @@ export type SourceRequirementConstraint<
     ? unknown
     : CoreQuery.SourceRequirementError<CurrentSource>
 
+// The derived column carries its flattened SQL alias. Stop at the column
+// itself so properties of a JSON value never become SQL columns.
+type ProjectedColumns<Fields> =
+  Fields extends { readonly [ExpressionAst.TypeId]: { readonly projected: infer Column } } ? Column
+  : Fields extends object ? string extends keyof Fields ? unknown : ProjectedColumns<Fields[keyof Fields]>
+  : never
+
+// A derived source binds the same SQL namespace, but has no physical table.
+export type TableBinding<Source> = Source extends { readonly [Table.TypeId]: infer Binding } ? Binding
+  : Source extends { readonly name: infer Name extends string; readonly columns: infer Fields }
+    ? { readonly name: Name; readonly baseName: undefined; readonly schemaName: undefined; readonly fields: ProjectedColumns<Fields> }
+    : never
+
+// Distribute before projecting the target so each mutation branch retains
+// its own binding and consumer declarations expose the concrete Source.
+export type MutationAvailable<Target extends CoreQuery.MutationTargetLike> = Target extends unknown
+  ? CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>, "required", TrueFormula, never, TableBinding<ClauseSource<Target>>>
+  : never
+
+// MERGE and multi-table writes bind all relations at once. Keep the
+// physical identity of each one, including tables introduced by an alias.
+export type MutationBindings<Sources extends CoreQuery.SourceLike> =
+  TableBinding<ClauseSource<Sources>> extends infer B extends { readonly name: string }
+    ? BoundRelations<B> : never
+
+export type BoundRelations<Bindings extends { readonly name: string }> = {
+  [B in Bindings as B["name"]]: Plan.Source<B["name"], "required", TrueFormula, never, B>
+}
+
+// Collect operands independently of the plan. Recursing over both at once
+// forces TypeScript to expand generic modifiers such as when(enabled, where).
+type ModifierInputs<N> = N extends { readonly modifiers: infer M }
+  ? (M extends { readonly filter: infer Filter } ? Filter : never)
+    | (M extends { readonly orderBy: readonly { readonly value: infer Term }[] } ? Term : never)
+  : never
+type CorrelatedColumns<N> = N extends { readonly plan: infer P extends CoreQuery.Plan.Any }
+  ? [CoreQuery.RequiredOfPlan<P>] extends [never] ? never
+    : Extract<ColumnOf<CoreQuery.SelectionOfPlan<P>[keyof CoreQuery.SelectionOfPlan<P>] | CoreQuery.ClauseInputs<P>>,
+        { readonly tableName: CoreQuery.RequiredOfPlan<P> }>
+  : never
+type ColumnOf<S> = S extends Expression.Any
+  ? CoreQuery.AstOf<S> extends ExpressionAst.ColumnNode ? CoreQuery.AstOf<S>
+    : ExpressionAst.Any["kind"] extends CoreQuery.AstOf<S>["kind"] ? never
+    : ColumnOf<CoreQuery.ExpressionChildren<CoreQuery.AstOf<S>> | ModifierInputs<CoreQuery.AstOf<S>>>
+      | CorrelatedColumns<CoreQuery.AstOf<S>>
+  : never
+
+type SourceBinding = { readonly name: string; readonly baseName: unknown; readonly schemaName: unknown; readonly fields: unknown }
+type ColumnMismatch<C, Source extends SourceBinding> =
+  C extends ExpressionAst.ColumnNode<Source["name"], infer Field, infer Schema, infer Base>
+    ? string extends Base
+      ? string extends Field ? never
+        : Source["baseName"] extends undefined ? C extends { readonly projected: Source["fields"] } ? never : Field : never
+      : Exclude<Base, Source["baseName"]> | Exclude<Schema, Source["schemaName"] | undefined> | Exclude<Field, Source["fields"]>
+    : never
+
+// Only walk expressions referencing this binding. Other dependencies may
+// belong to later joins or a correlated outer query.
+export type ForeignColumn<S, Source> = Source extends SourceBinding
+  ? 0 extends (1 & S) ? never
+    : S extends Expression.Any
+      ? Source["name"] extends CoreQuery.DependenciesOf<S> ? ColumnMismatch<ColumnOf<S>, Source> : never
+      : S extends Record<string, unknown> ? ForeignColumn<S[keyof S], Source> : never
+  : never
+
+// Skip the expression walk only if both operands and the binding are
+// unaliased physical tables in the same schema.
+type ColumnIn<Schema> = {
+  readonly [BoundColumnTypeId]: { readonly aliased?: false; readonly schemaName?: Schema }
+}
+type SameSchemaComparison<Schema> = {
+  readonly [ExpressionAst.TypeId]: { readonly left: ColumnIn<Schema>; readonly right: ColumnIn<Schema> }
+}
+export type JoinIssue<P, S> = S extends { readonly schemaName: infer Schema; readonly aliased: false }
+  ? P extends SameSchemaComparison<Schema> ? never : ForeignColumn<P, S>
+  : ForeignColumn<P, S>
+
 export type SelectFromConstraint<
   PlanValue extends CoreQuery.Plan.Any,
   CurrentSource extends CoreQuery.SourceLike
@@ -643,6 +763,7 @@ export type SelectFromConstraint<
   // A projection may only reference a later join. Completeness is checked
   // when the plan is consumed, but FROM can never replace an existing source.
   ([CoreQuery.ScopedNamesOfPlan<PlanValue>] extends [never] ? unknown : never) &
+  ([ForeignColumn<CoreQuery.SelectionOfPlan<PlanValue>, TableBinding<CurrentSource>>] extends [never] ? unknown : never) &
   (CoreQuery.SourceRequiredOf<CurrentSource> extends never ? unknown : CoreQuery.SourceRequirementError<CurrentSource>)
 
 export type UpdateFromConstraint<
@@ -659,7 +780,8 @@ export type SelectFromResult<
 > = CoreQuery.QueryPlan<
   CoreQuery.SelectionOfPlan<PlanValue>,
   Exclude<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
-  CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<CurrentSource>, "required", TrueFormula, ClausePresenceWitnessKeys<CurrentSource>>,
+  CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<CurrentSource>, "required", TrueFormula,
+    ClausePresenceWitnessKeys<CurrentSource>, TableBinding<CurrentSource>>,
   CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
   CoreQuery.GroupedOfPlan<PlanValue>,
   CoreQuery.SourceNameOf<CurrentSource>,
@@ -683,7 +805,8 @@ export type UpdateFromResult<
     CoreQuery.SourceNameOf<CurrentSource>,
     "required",
     TrueFormula,
-    ClausePresenceWitnessKeys<CurrentSource>
+    ClausePresenceWitnessKeys<CurrentSource>,
+    TableBinding<CurrentSource>
   >,
   CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
   CoreQuery.GroupedOfBranch<PlanValue>,
@@ -774,7 +897,7 @@ export type MergeResult<
 > = Target extends unknown ? Source extends unknown ? CoreQuery.QueryPlan<
   {},
   MergeRequired<Target, Source, Conditions, Updates, MissingCondition, Inserts>,
-  CoreQuery.AddAvailable<CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>, CoreQuery.SourceNameOf<Source>>,
+  MutationBindings<Target | Source>,
   CoreQuery.TableDialectOf<Target> | CoreQuery.SourceDialectOf<Source>
     | CoreQuery.DialectOf<MergeExpressions<Conditions | MissingCondition, Updates | Inserts>>,
   never,
@@ -782,6 +905,7 @@ export type MergeResult<
   MergeRequired<Target, Source, Conditions, Updates, MissingCondition, Inserts>,
   TrueFormula,
   "write" | "merge" | CoreQuery.SourceRequirements<Source>
+    | { readonly correlatedClause: MergeExpressions<Conditions | MissingCondition, Updates | Inserts> }
     | CoreQuery.ExpressionRequirements<MergeExpressions<Conditions | MissingCondition, Updates | Inserts>>,
   "merge",
   any,
@@ -910,7 +1034,7 @@ export type ValidateTargetColumnInput<
 export type ConflictArbitersOf<
   MutationTable extends Table.AnyTable<string>,
   Target extends MutationTable> =
-  Target[typeof Table.TypeId]["conflictArbiters"][number]
+  Target[typeof Table.TypeId]["conflictArbiters"][number] | Table.DeclaredConflictArbiters<Target>
 
 export type MatchingConflictArbiter<
   MutationTable extends Table.AnyTable<string>,
@@ -919,11 +1043,14 @@ export type MatchingConflictArbiter<
   AllowPartial extends boolean
 > = ConflictArbitersOf<MutationTable, Target> extends infer Arbiter extends Table.ConflictArbiter
   ? Arbiter extends Table.ConflictArbiter
-    ? SameColumnSet<Arbiter["columns"], Columns> extends true
-      ? Arbiter["scope"] extends "unconditional"
-        ? true
+    ? Arbiter["scope"] extends "deferrable"
+      ? Columns["length"] extends Arbiter["columns"]["length"]
+        ? Columns[number] extends Arbiter["columns"][number] ? false : never
+        : never
+      : SameColumnSet<Arbiter["columns"], Columns> extends true
+        ? Arbiter["scope"] extends "unconditional" ? true
         : AllowPartial extends true ? true : never
-      : never
+        : never
     : never
   : never
 
@@ -932,11 +1059,15 @@ export type HasConflictArbiter<
   Target extends MutationTable,
   Columns extends readonly string[],
   AllowPartial extends boolean
-> = string extends Extract<keyof Target[typeof Table.TypeId]["fields"], string>
-  ? true
-  : Columns extends unknown
-    ? true extends MatchingConflictArbiter<MutationTable, Target, Columns, AllowPartial> ? true : false
-    : never
+> = Target extends unknown
+  ? string extends Extract<keyof Target[typeof Table.TypeId]["fields"], string>
+    ? true
+    : Columns extends unknown
+      ? MatchingConflictArbiter<MutationTable, Target, Columns, AllowPartial> extends infer Matches
+        ? [Matches] extends [never] ? false : [Matches] extends [true] ? true : false
+        : false
+      : never
+  : never
 
 export type ValidateConflictColumnInput<
   MutationTable extends Table.AnyTable<string>,
@@ -949,20 +1080,13 @@ export type ValidateConflictColumnInput<
     ? Columns
     : ConflictTargetArbiterError<NormalizeDdlColumns<Columns>, AllowPartial>
 
-export type ConflictColumnPlanConstraint<
+type ConflictColumnIssue<
   MutationTable extends Table.AnyTable<string>,
   Target extends MutationTable,
   Columns extends DdlColumnInput,
   AllowPartial extends boolean
-> = ValidateTargetColumnInput<MutationTable, Target, Columns> extends never
-  ? never
-  : HasConflictArbiter<MutationTable, Target, NormalizeDdlColumns<Columns>, AllowPartial> extends true
-    ? unknown
-    : ConflictTargetArbiterError<NormalizeDdlColumns<Columns>, AllowPartial>
-
-export type InsertRowInput<
-  MutationTable extends Table.AnyTable<string>,
-  Target extends MutationTable> = CoreQuery.MutationInputOf<Table.InsertOf<Target>>
+> = [Columns] extends [ValidateConflictColumnInput<MutationTable, Target, Columns, AllowPartial>]
+  ? never : ConflictTargetArbiterError<NormalizeDdlColumns<Columns>, AllowPartial>
 
 export type InsertShapeCompatibilityError<
   MutationTable extends Table.AnyTable<string>,
@@ -1015,17 +1139,6 @@ export type InsertSelectSource<
     : InsertPlanSelectionShapeError<PlanValue>
   : InsertPlanStatementError<PlanValue>
 
-export type InsertSourceInput<
-  MutationTable extends Table.AnyTable<string>,
-  Target extends MutationTable,
-  Dialect extends string,
-  PlanValue extends CoreQuery.Plan.Any = CoreQuery.Plan.Any
-> =
-  | CoreQuery.AnyValuesInput
-  | CoreQuery.AnyValuesSource
-  | InsertRowsSourceInput<MutationTable, Target, CoreQuery.AnyUnnestSource>
-  | InsertSelectSource<MutationTable, Target, PlanValue, Dialect>
-
 type InsertSourceOfTargetInput<
   MutationTable extends Table.AnyTable<string>,
   Target extends MutationTable,
@@ -1043,15 +1156,31 @@ export type ConflictColumnTarget<
   Columns extends DdlColumnInput
 > = ValidateTargetColumnInput<MutationTable, Target, Columns>
 
-export type ConflictTargetPlanConstraint<
+// Only known, literal names can prove a match. The database may also have
+// constraints that are managed outside the declared schema.
+type DeferredName<Arbiter> = Arbiter extends {
+  readonly scope: "deferrable"; readonly constraint: true; readonly name?: infer Name extends string
+} ? string extends Name ? never : Name : never
+
+type ConflictTargetIssue<
   MutationTable extends Table.AnyTable<string>,
   Target extends MutationTable,
   ConflictTarget
 > =
-  ConflictTarget extends { readonly constraint: string }
-    ? unknown
+  ConflictTarget extends { readonly constraint: infer Name extends string }
+    ? [Extract<Name, DeferredName<ConflictArbitersOf<MutationTable, Target>>>] extends [never] ? never
+      : { readonly __effect_qb_error__: "effect-qb: a deferrable constraint cannot arbitrate a conflict" }
     : ConflictTarget extends { readonly columns: infer Columns extends DdlColumnInput }
-      ? ConflictColumnPlanConstraint<MutationTable, Target, Columns, ConflictTargetHasPredicate<ConflictTarget>>
+      ? ConflictColumnIssue<MutationTable, Target, Columns, ConflictTargetHasPredicate<ConflictTarget>>
+        | TargetScope<Target, WhereExpression<ConflictTarget>>
       : ConflictTarget extends DdlColumnInput
-        ? ConflictColumnPlanConstraint<MutationTable, Target, ConflictTarget, false>
-        : unknown
+        ? ConflictColumnIssue<MutationTable, Target, ConflictTarget, false>
+        : never
+
+// Accumulate failures before narrowing the plan so a valid alternative
+// cannot hide an invalid conflict target.
+export type ConflictTargetPlanConstraint<
+  MutationTable extends Table.AnyTable<string>, Target extends MutationTable, ConflictTarget
+> = [ConflictTarget] extends [DdlColumnInput | { readonly columns: DdlColumnInput } | { readonly constraint: string }]
+  ? RequireNoErrors<ConflictTargetIssue<MutationTable, Target, ConflictTarget>>
+  : unknown // The dialect already reports unsupported target syntax at onConflict(...).

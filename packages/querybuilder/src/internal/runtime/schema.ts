@@ -4,12 +4,13 @@ import * as SchemaAST from "effect/SchemaAST"
 
 import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
-import * as Query from "../query/plan.js"
 import * as JsonPath from "../json/path.js"
+import { memberAst, storedAstAtPath, unionAst } from "../json/schema-path.js"
 import type { ProjectionScope } from "../projection-model.js"
-import { flattenSelection } from "../projections.js"
 import { isJsonDbType } from "./driver-value-mapping.js"
 import {
+  isRecord,
+  runtimeTag,
   BigIntStringSchema,
   DecimalStringSchema,
   InstantStringSchema,
@@ -26,54 +27,26 @@ export type RuntimeSchema = Schema.Top
 
 const schemaCache = new WeakMap<Expression.Any, RuntimeSchema | undefined>()
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-
 const FiniteNumberSchema = Schema.Number.check(Schema.isFinite())
 
-const runtimeSchemaForTag = (tag: RuntimeTag): RuntimeSchema | undefined => {
-  switch (tag) {
-    case "string":
-      return Schema.String
-    case "number":
-      return FiniteNumberSchema
-    case "bigintString":
-      return BigIntStringSchema
-    case "boolean":
-      return Schema.Boolean
-    case "json":
-      return JsonValueSchema
-    case "localDate":
-      return LocalDateStringSchema
-    case "localTime":
-      return LocalTimeStringSchema
-    case "offsetTime":
-      return OffsetTimeStringSchema
-    case "localDateTime":
-      return LocalDateTimeStringSchema
-    case "instant":
-      return InstantStringSchema
-    case "year":
-      return YearStringSchema
-    case "decimalString":
-      return DecimalStringSchema
-    case "bytes":
-      return Schema.Uint8Array
-    case "array":
-      return Schema.Array(Schema.Unknown)
-    case "record":
-      return Schema.Record(Schema.String, Schema.Unknown)
-    case "null":
-      return Schema.Null
-    case "unknown":
-      return undefined
-  }
-}
-
-const runtimeTagOfBaseDbType = (
-  dbType: Expression.DbType.Base<string, string>
-): RuntimeTag | undefined => {
-  return dbType.runtime
+const runtimeSchemas: Readonly<Record<RuntimeTag, RuntimeSchema | undefined>> = {
+  string: Schema.String,
+  number: FiniteNumberSchema,
+  bigintString: BigIntStringSchema,
+  boolean: Schema.Boolean,
+  json: JsonValueSchema,
+  localDate: LocalDateStringSchema,
+  localTime: LocalTimeStringSchema,
+  offsetTime: OffsetTimeStringSchema,
+  localDateTime: LocalDateTimeStringSchema,
+  instant: InstantStringSchema,
+  year: YearStringSchema,
+  decimalString: DecimalStringSchema,
+  bytes: Schema.Uint8Array,
+  get array() { return Schema.Array(Schema.Unknown) },
+  get record() { return Schema.Record(Schema.String, Schema.Unknown) },
+  null: Schema.Null,
+  unknown: undefined
 }
 
 export const runtimeSchemaForDbType = (
@@ -94,55 +67,12 @@ export const runtimeSchemaForDbType = (
     )
     return Schema.Struct(fields as Record<string, RuntimeSchema>)
   }
-  if ("variant" in dbType && dbType.variant === "json") {
-    return JsonValueSchema
-  }
-  if ("variant" in dbType && (dbType.variant === "enum" || dbType.variant === "set")) {
-    return Schema.String
-  }
-  const runtimeTag = runtimeTagOfBaseDbType(dbType)
-  return runtimeTag === undefined ? undefined : runtimeSchemaForTag(runtimeTag)
+  const tag = runtimeTag(dbType)
+  return tag !== undefined && Object.hasOwn(runtimeSchemas, tag) ? runtimeSchemas[tag] : undefined
 }
 
 const makeSchemaFromAst = (ast: SchemaAST.AST): RuntimeSchema =>
   Schema.make<RuntimeSchema>(ast)
-
-const unionAst = (asts: ReadonlyArray<SchemaAST.AST>): SchemaAST.AST | undefined => {
-  if (asts.length === 0) {
-    return undefined
-  }
-  if (asts.length === 1) {
-    return asts[0]
-  }
-  return new SchemaAST.Union(asts, { mode: "anyOf" })
-}
-
-const propertyAstOf = (
-  ast: SchemaAST.AST,
-  key: string
-): SchemaAST.AST | undefined => {
-  switch (ast._tag) {
-    case "Suspend":
-      return propertyAstOf(ast.thunk(), key)
-    case "Objects": {
-      const property = ast.propertySignatures.find((entry) => entry.name === key)
-      if (property !== undefined) {
-        return property.type
-      }
-      const index = ast.indexSignatures.find((entry) => entry.parameter._tag === "String")
-      return index?.type
-    }
-    case "Union": {
-      const values = ast.types.flatMap((member) => {
-        const next = propertyAstOf(member, key)
-        return next === undefined ? [] : [next]
-      })
-      return unionAst(values)
-    }
-    default:
-      return undefined
-  }
-}
 
 /** The decoded value of a transformed field can have several valid SQL spellings. */
 export const hasTransformedJsonField = (ast: SchemaAST.AST, path: readonly string[]): boolean => {
@@ -150,44 +80,15 @@ export const hasTransformedJsonField = (ast: SchemaAST.AST, path: readonly strin
   if (head === undefined) return ast.encoding !== undefined
   if (ast._tag === "Suspend") return hasTransformedJsonField(ast.thunk(), path)
   if (ast._tag === "Union") return ast.types.some(member => hasTransformedJsonField(member, path))
-  const property = propertyAstOf(ast, head)
+  const property = memberAst(ast, head)
   if (property !== undefined) return hasTransformedJsonField(property, tail)
   if (!ast.encoding || ast._tag !== "Objects") return false
   // encodeKeys preserves each property's encoded AST under its new name.
   // Ignore unrelated transforms, regardless of the order of the keys.
-  const encoded = propertyAstOf(SchemaAST.toEncoded(ast), head)
+  const encoded = memberAst(SchemaAST.toEncoded(ast), head)
   return encoded !== undefined && ast.propertySignatures.some(
     ({ type }) => SchemaAST.toEncoded(type) === encoded && hasTransformedJsonField(type, tail)
   )
-}
-
-const numberAstOf = (
-  ast: SchemaAST.AST,
-  index: number
-): SchemaAST.AST | undefined => {
-  switch (ast._tag) {
-    case "Suspend":
-      return numberAstOf(ast.thunk(), index)
-    case "Arrays": {
-      const element = index < 0 && ast.rest.length === 0 ? ast.elements.at(index) : ast.elements[index]
-      if (element !== undefined) {
-        return element
-      }
-      if (ast.rest.length === 0) {
-        return undefined
-      }
-      return unionAst(ast.rest)
-    }
-    case "Union": {
-      const values = ast.types.flatMap((member) => {
-        const next = numberAstOf(member, index)
-        return next === undefined ? [] : [next]
-      })
-      return unionAst(values)
-    }
-    default:
-      return undefined
-  }
 }
 
 const exactJsonSegments = (
@@ -195,33 +96,8 @@ const exactJsonSegments = (
 ): segments is readonly (JsonPath.KeySegment | JsonPath.IndexSegment)[] =>
   segments.every((segment) => segment.kind === "key" || segment.kind === "index")
 
-const schemaAstAtExactJsonPath = (
-  schema: RuntimeSchema,
-  segments: readonly JsonPath.CanonicalSegment[]
-): SchemaAST.AST | undefined => {
-  // SQL paths address stored keys and return stored values, not decoded leaves.
-  let current: SchemaAST.AST = Schema.toEncoded(schema).ast
-  for (const segment of segments) {
-    if (segment.kind === "key") {
-      const property = propertyAstOf(current, segment.key)
-      if (property === undefined) {
-        return undefined
-      }
-      current = property
-      continue
-    }
-    if (segment.kind === "index") {
-      const next = numberAstOf(current, segment.index)
-      if (next === undefined) {
-        return undefined
-      }
-      current = next
-      continue
-    }
-    return undefined
-  }
-  return current
-}
+const isLiteral = (value: unknown): value is string | number | boolean =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean"
 
 // JSON literals are operands too. Their keys and tuple positions determine
 // which stored fields an insert or a merge can change.
@@ -231,8 +107,7 @@ const literalJsonAst = (value: unknown): SchemaAST.AST => {
     new SchemaAST.PropertySignature(key, literalJsonAst(item))
   ), [])
   if (value === null) return Schema.Null.ast
-  return typeof value === "number" || typeof value === "string" || typeof value === "boolean"
-    ? Schema.Literal(value).ast : JsonValueSchema.ast
+  return isLiteral(value) ? Schema.Literal(value).ast : JsonValueSchema.ast
 }
 
 type JsonEdit =
@@ -257,7 +132,7 @@ const editJsonPathAst = (
   }
   if (head.kind === "key" && ast._tag === "Objects") {
     const existing = ast.propertySignatures.find((property) => property.name === head.key)
-    const child = existing?.type ?? propertyAstOf(ast, head.key)
+    const child = existing?.type ?? memberAst(ast, head.key)
     const siblings = ast.propertySignatures.filter((property) => property.name !== head.key)
     if (!tail.length && edit.kind === "delete") return new SchemaAST.Objects(siblings, ast.indexSignatures)
     if (tail.length && !child) return ast
@@ -397,13 +272,6 @@ const unionSchemas = (schemas: ReadonlyArray<RuntimeSchema | undefined>): Runtim
   return Schema.Union(resolved)
 }
 
-const firstSelectedExpression = (
-  plan: Query.Plan.Any
-): Expression.Any | undefined => {
-  const selection = Query.getAst(plan).select
-  return flattenSelection(selection as Record<string, unknown>)[0]?.expression
-}
-
 const isJsonCompatibleAst = (ast: SchemaAST.AST): boolean => {
   ast = SchemaAST.toType(ast)
   switch (ast._tag) {
@@ -415,9 +283,7 @@ const isJsonCompatibleAst = (ast: SchemaAST.AST): boolean => {
     case "Objects":
       return true
     case "Literal":
-      return typeof ast.literal === "string" ||
-        typeof ast.literal === "number" ||
-        typeof ast.literal === "boolean"
+      return isLiteral(ast.literal)
     case "Union":
       return ast.types.every(isJsonCompatibleAst)
     case "Suspend":
@@ -431,8 +297,7 @@ const jsonCompatibleSchema = (schema: RuntimeSchema | undefined): RuntimeSchema 
   if (schema === undefined) {
     return undefined
   }
-  const ast = SchemaAST.toType(schema.ast)
-  return isJsonCompatibleAst(ast) ? schema : JsonValueSchema
+  return isJsonCompatibleAst(schema.ast) ? schema : JsonValueSchema
 }
 
 const elementSchema = (
@@ -441,10 +306,9 @@ const elementSchema = (
   encoded = true
 ): RuntimeSchema | undefined => {
   const schema = expressionRuntimeSchema(expression, context)
-  const { dbType, runtimeSchema } = expression[Expression.TypeId]
-  const stored = encoded && schema !== undefined && (isJsonDbType(dbType) || runtimeSchema !== undefined)
-    ? Schema.toEncoded(schema)
-    : schema
+  // JSON carries stored values even when the codec is derived from a CASE,
+  // COALESCE, or aggregate. Native arrays keep the full element codec.
+  const stored = encoded && schema !== undefined ? Schema.toEncoded(schema) : schema
   const mode = context?.nullabilityOf(expression) ?? expression[Expression.TypeId].nullability
   if (mode === "always") return Schema.Null
   return stored !== undefined && mode === "maybe"
@@ -481,21 +345,36 @@ const deriveCaseSchema = (
   ))
 }
 
+const booleanKinds = new Set<ExpressionAst.Any["kind"]>([
+  "isNull", "isNotNull", "not", "eq", "neq", "lt", "lte", "gt", "gte", "like", "ilike",
+  "isDistinctFrom", "isNotDistinctFrom", "contains", "containedBy", "overlaps", "and", "or",
+  "in", "notIn", "between", "exists", "inSubquery", "comparisonAny", "comparisonAll",
+  "jsonHasKey", "jsonKeyExists", "jsonHasAnyKeys", "jsonHasAllKeys", "jsonPathExists", "jsonPathMatch"
+])
+
+const stringKinds = new Set<ExpressionAst.Any["kind"]>([
+  "upper", "lower", "concat", "jsonGetText", "jsonPathText", "jsonAccessText", "jsonTraverseText", "jsonTypeOf"
+])
+
 const deriveRuntimeSchema = (
   expression: Expression.Any,
-  context?: ProjectionScope
+  context?: ProjectionScope,
+  windowed = false
 ): RuntimeSchema | undefined => {
   const state = expression[Expression.TypeId]
   const ast = (expression as Expression.Any & {
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
   })[ExpressionAst.TypeId]
-  if (context && ast.kind === "scalarSubquery") return context.scalar(ast.plan).codec
-  if (state.runtimeSchema !== undefined) return state.runtimeSchema
+  const schema = context?.source(expression)?.codec ?? state.runtimeSchema
+  // A value window carries its input codec for binding literals. At projection
+  // time resolve that input again with the joins visible to the window.
+  if (schema !== undefined && !(context && ast?.kind === "window")) return schema
   switch (ast.kind) {
     case "function": {
       if (!ast.collection) return
       const json = ast.collection !== "array"
-      const item = elementSchema(ast.args.at(-1)!, context, json) ?? (json ? JsonValueSchema : Schema.Unknown)
+      const owner = windowed ? context : context?.aggregate(expression)
+      const item = elementSchema(ast.args.at(-1)!, owner, json) ?? (json ? JsonValueSchema : Schema.Unknown)
       return ast.collection === "object" ? Schema.Record(Schema.String, item) : Schema.Array(item)
     }
     case "column":
@@ -506,53 +385,10 @@ const deriveRuntimeSchema = (
       if (ast.value === null) {
         return Schema.Null
       }
-      if (typeof ast.value === "string" || typeof ast.value === "number" || typeof ast.value === "boolean") {
-        return Schema.Literal(ast.value)
-      }
+      if (isLiteral(ast.value)) return Schema.Literal(ast.value)
       return runtimeSchemaForDbType(state.dbType)
     case "cast":
       return runtimeSchemaForDbType(ast.target)
-    case "isNull":
-    case "isNotNull":
-    case "not":
-    case "eq":
-    case "neq":
-    case "lt":
-    case "lte":
-    case "gt":
-    case "gte":
-    case "like":
-    case "ilike":
-    case "isDistinctFrom":
-    case "isNotDistinctFrom":
-    case "contains":
-    case "containedBy":
-    case "overlaps":
-    case "and":
-    case "or":
-    case "in":
-    case "notIn":
-    case "between":
-    case "exists":
-    case "inSubquery":
-    case "comparisonAny":
-    case "comparisonAll":
-    case "jsonHasKey":
-    case "jsonKeyExists":
-    case "jsonHasAnyKeys":
-    case "jsonHasAllKeys":
-    case "jsonPathExists":
-    case "jsonPathMatch":
-      return Schema.Boolean
-    case "upper":
-    case "lower":
-    case "concat":
-    case "jsonGetText":
-    case "jsonPathText":
-    case "jsonAccessText":
-    case "jsonTraverseText":
-    case "jsonTypeOf":
-      return Schema.String
     case "count":
       return runtimeSchemaForDbType(state.dbType)
     case "jsonLength":
@@ -564,26 +400,24 @@ const deriveRuntimeSchema = (
       return deriveCaseSchema(ast, context)
     case "coalesce":
       return unionSchemas(ast.values.map((value) => expressionRuntimeSchema(value, context)))
-    case "scalarSubquery":
-      {
-        const selection = firstSelectedExpression(ast.plan)
-        return selection === undefined ? undefined : expressionRuntimeSchema(selection)
-      }
-    case "window":
-      return ast.function === "over" && ast.value !== undefined
-        ? expressionRuntimeSchema(ast.value, context)
-        : runtimeSchemaForDbType(state.dbType)
+    case "window": {
+      // A CASE guard can narrow this row, but a window reads other rows
+      // from the query after WHERE and before the guard.
+      if (!ast.value) return runtimeSchemaForDbType(state.dbType)
+      const rows = context?.window ?? context
+      // OVER keeps a collection local even when all its arguments are outer references.
+      if (ast.function === "over") return deriveRuntimeSchema(ast.value, rows, true)
+      const input = expressionRuntimeSchema(ast.value, rows)
+      // An empty array, for example, needs no wider element codec.
+      if (!ast.defaultValue || !context || (input && Schema.is(input)(ast.defaultValue[Expression.TypeId].runtime))) return input
+      return unionSchemas([input, expressionRuntimeSchema(ast.defaultValue)])
+    }
     case "jsonGet":
     case "jsonPath":
     case "jsonAccess":
     case "jsonTraverse": {
       const rootSchema = expressionRuntimeSchema(ast.base!, context)
-      const baseSchema = rootSchema === undefined ? undefined : Schema.toEncoded(rootSchema)
-      const segments = ast.segments
-      if (baseSchema === undefined || segments === undefined || !exactJsonSegments(segments)) {
-        return JsonValueSchema
-      }
-      const subAst = schemaAstAtExactJsonPath(baseSchema, segments)
+      const subAst = rootSchema && ast.segments && storedAstAtPath(rootSchema.ast, ast.segments)
       return subAst === undefined ? JsonValueSchema : makeSchemaFromAst(subAst)
     }
     case "jsonDelete":
@@ -625,6 +459,9 @@ const deriveRuntimeSchema = (
       return jsonCompatibleSchema(elementSchema(ast.value!, context))
     case "jsonKeys":
       return Schema.Array(Schema.String)
+    default:
+      if (booleanKinds.has(ast.kind)) return Schema.Boolean
+      if (stringKinds.has(ast.kind)) return Schema.String
   }
 }
 
@@ -632,14 +469,8 @@ export const expressionRuntimeSchema = (
   expression: Expression.Any,
   context?: ProjectionScope
 ): RuntimeSchema | undefined => {
-  if (context !== undefined) {
-    return deriveRuntimeSchema(expression, context) ?? runtimeSchemaForDbType(expression[Expression.TypeId].dbType)
-  }
-  const cached = schemaCache.get(expression)
-  if (cached !== undefined || schemaCache.has(expression)) {
-    return cached
-  }
-  const resolved = deriveRuntimeSchema(expression) ?? runtimeSchemaForDbType(expression[Expression.TypeId].dbType)
-  schemaCache.set(expression, resolved)
+  if (context === undefined && schemaCache.has(expression)) return schemaCache.get(expression)
+  const resolved = deriveRuntimeSchema(expression, context) ?? runtimeSchemaForDbType(expression[Expression.TypeId].dbType)
+  if (context === undefined) schemaCache.set(expression, resolved)
   return resolved
 }

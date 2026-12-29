@@ -1,4 +1,4 @@
-import { isDomain } from "./internal/datatypes/guards.js"
+import { isArray, isComposite, isDomain } from "./internal/datatypes/guards.js"
 import { postgresNonComparableKinds } from "./internal/datatypes/matrix.js"
 import * as Ast from "./internal/expression-ast.js"
 import type { OrderedInput } from "./internal/function-constraints.js"
@@ -13,7 +13,11 @@ type Predicate = Scalar.BooleanExpression<"scalar">
 type Call =
   | Ast.UnaryNode<"count" | "max" | "min" | "sum" | "avg", Input>
   | Ast.FunctionCallNode<string, readonly Input[]> & { readonly aggregateCall: true }
-  | Ast.CustomSqlNode & { readonly aggregateCall: true; readonly arguments: readonly Input[] }
+  | Ast.CustomSqlNode & {
+      readonly aggregateCall: true
+      readonly arguments: readonly Input[]
+      readonly parameterTypes: readonly Scalar.DbType.Any[]
+    }
 
 type Aggregate = Scalar.Scalar<unknown, Scalar.DbType.Any, Scalar.Nullability, string, "aggregate", string> & {
   readonly [Ast.TypeId]: Call
@@ -49,18 +53,33 @@ type Column = { readonly [Ast.TypeId]: Ast.ColumnNode }
 // Keep this in sync with postgresJsonSql. Sorting an encoded argument would
 // silently change its order (e.g. text "10" sorts before "2").
 type JsonEncoded<Db> = Db extends { readonly base: infer Base } ? JsonEncoded<Base>
-  : Db extends { readonly runtime: "bigintString" | "decimalString" | "localDate" | "localTime" |
-      "offsetTime" | "localDateTime" | "instant" | "year" | "bytes" } ? true : false
+  : Db extends { readonly runtime: "bigintString" | "decimalString" | "offsetTime" | "year" | "bytes" } ? true : false
 type OrderableArgs<N extends Call> = N extends { readonly name: `json${string}_agg`; readonly args: readonly [...infer Keys, infer Value extends Input] }
   ? Keys[number] | (true extends JsonEncoded<Scalar.DbTypeOf<Value>> ? never : Value)
   : Args<N>[number]
 type OrderedArgument<A extends Aggregate> = Extract<OrderableArgs<Node<A>>, Column>
-type Comparable<Db> = Db extends { readonly base: infer Base } ? Comparable<Base>
-  : Db extends { readonly kind: typeof postgresNonComparableKinds[number] } ? false : true
+// Registered routines cast literals and compatible aliases to their signature.
+type ComparisonType<N extends Call> = N extends { readonly parameterTypes: readonly (infer Db)[] }
+  ? Db : Scalar.DbTypeOf<Args<N>[number]>
+
+// PostgreSQL sorts DISTINCT aggregate inputs. Equality alone (e.g. xid)
+// is insufficient, including inside the array and record comparators.
+const unsortable = [...postgresNonComparableKinds, "box", "cid", "circle", "line", "lseg", "path", "xid"] as const
+type Sortable<Db> = 0 extends (1 & Db) ? true
+  : Db extends { readonly base: infer Base } ? Sortable<Base>
+  : Db extends { readonly element: infer Item } ? Sortable<Item>
+  : Db extends { readonly fields: infer Fields } ? Sortable<Fields[keyof Fields]>
+  : Db extends { readonly kind: typeof unsortable[number] } ? false : true
+
+const sortable = (db: Scalar.DbType.Any): boolean =>
+  isDomain(db) ? sortable(db.base)
+  : isArray(db) ? sortable(db.element)
+  : isComposite(db) ? Object.values(db.fields).every(sortable)
+  : !unsortable.some(kind => kind === db.kind)
 
 type DistinctInput<A extends Aggregate> =
   Current<Node<A>> extends { readonly distinct: true } ? never
-  : false extends Comparable<Scalar.DbTypeOf<Args<Node<A>>[number]>> ? never
+  : false extends Sortable<ComparisonType<Node<A>>> ? never
   : Terms<Current<Node<A>>>[number]["value"] extends OrderedArgument<A> ? Ordinary<A> : never
 
 type Ordered<A extends Aggregate, V extends Input> = Compatible<A, V> & Ordinary<A> &
@@ -71,8 +90,7 @@ const base = (db: Scalar.DbType.Any): Scalar.DbType.Any => isDomain(db) ? base(d
 const decorate = (call: Aggregate, change: Ast.AggregateModifiers, extra?: Input): unknown => {
   const state = call?.[Scalar.TypeId]
   const node = call?.[Ast.TypeId]
-  if (state?.kind !== "aggregate" || !node ||
-    !("aggregateCall" in node && node.aggregateCall || ["count", "max", "min", "sum", "avg"].includes(node.kind))) {
+  if (state?.kind !== "aggregate" || !node || !Ast.isAggregateCall(node)) {
     throw new TypeError("Expected an aggregate call")
   }
   const args = node.kind === "function" ? node.args : node.kind === "customSql" ? node.arguments : [node.value]
@@ -92,8 +110,10 @@ const decorate = (call: Aggregate, change: Ast.AggregateModifiers, extra?: Input
   const modifiers = { ...current, ...change }
   if (change.orderBy && current?.orderBy) modifiers.orderBy = [...current.orderBy, ...change.orderBy]
   if (modifiers.distinct) {
-    if (args.some(a => postgresNonComparableKinds.some(kind => kind === base(a[Scalar.TypeId].dbType).kind))) {
-      throw new TypeError("DISTINCT requires comparable arguments")
+    if (node.kind === "customSql"
+      ? node.parameterTypes.some(type => !sortable(type))
+      : args.some(a => !sortable(a[Scalar.TypeId].dbType))) {
+      throw new TypeError("DISTINCT requires comparable and sortable arguments")
     }
     // PostgreSQL requires the ORDER BY expression to match an argument. Match
     // only columns so positional parameters are never duplicated.
@@ -101,7 +121,8 @@ const decorate = (call: Aggregate, change: Ast.AggregateModifiers, extra?: Input
       const key = expressionNode(term.value)
       const argument = args.findIndex(arg => {
         const node = expressionNode(arg)
-        return key.kind === "column" && node.kind === "column" && key.tableName === node.tableName && key.columnName === node.columnName
+        return key.kind === "column" && node.kind === "column" && key.schemaName === node.schemaName &&
+          key.tableName === node.tableName && key.columnName === node.columnName
       })
       if (argument < 0) throw new TypeError("DISTINCT requires ordering by an aggregate argument column")
       return { ...term, argument }

@@ -3,7 +3,7 @@ import * as Pg from "effect-qb/postgres"
 import * as My from "effect-qb/mysql"
 import {
   analysis, description, duplicateKey, metadata, sequence, magnitudes, allIds, arrays, byTitle, docs, fromDocs, fromView, grouped, insertDoc, joined, maybeFirst, nestedPages, onlyFirst, pageSize,
-  clearDocs, mergeDocs, read, readIds, readWhere, returnId, rows, score, token, updateDoc, withExtra
+  clearDocs, groupByDoc, mergeDocs, read, readIds, readWhere, returnId, rows, score, token, updateDoc, withExtra
 } from "./dist/query.js"
 
 const title: typeof description.resultSchema.Type = "page"
@@ -21,6 +21,7 @@ const body: string | null = ({} as Query.ResultRow<typeof joined>).body
 const rank: Scalar.RuntimeOf<typeof score> = 0.5
 const continued = read.pipe(Query.where(Query.eq(docs.id, 5)))
 Pg.Renderer.make().render(continued)
+Pg.Renderer.make().render(read.pipe(groupByDoc(true)))
 Pg.Renderer.make().render(readWhere)
 Pg.Renderer.make().render(insertDoc)
 My.Renderer.make().render(updateDoc)

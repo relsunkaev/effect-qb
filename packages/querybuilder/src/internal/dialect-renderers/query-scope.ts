@@ -16,6 +16,7 @@ export const renderNestedQuery = (
 ): RenderedAst => {
   const child: RenderState = {
     root: state.root ?? state,
+    excludedTarget: state.excludedTarget,
     projection,
     params: state.params,
     valueMappings: state.valueMappings,
@@ -46,6 +47,17 @@ export const renderSqliteOperand = (
 const nameKey = (name: string, dialect: SqlDialect): string =>
   dialect.name === "sqlite" || dialect.name === "mysql" ? name.toLowerCase() : name
 
+// ON CONFLICT introduces the pseudo-table "excluded". Give a target with
+// that SQL name its own binding for the INSERT and its conflict expressions.
+export const withConflictAlias = (state: RenderState, name: string, dialect: SqlDialect): RenderState => {
+  const binding = state.sourceNames?.get(name)
+  if (!binding || nameKey(binding.tableName, dialect) !== "excluded") return state
+  return {
+    ...state,
+    sourceNames: new Map(state.sourceNames).set(name, { ...binding, tableName: "effect_qb_target" })
+  }
+}
+
 const renderBodyWithDependencies = (
   render: RenderBody,
   ast: Ast,
@@ -55,7 +67,32 @@ const renderBodyWithDependencies = (
   Table.assertWritable(ast.into?.source)
   Table.assertWritable(ast.target?.source)
   for (const target of ast.targets ?? []) Table.assertWritable(target.source)
-  registerQuerySources(ast, state)
+  const names = state.sourceNames
+  if (names?.size) {
+    // An inner alias can hide a differently spelled outer table after casing.
+    // Keep explicit references to the inner alias valid.
+    const local: typeof names = new Map()
+    registerQuerySources(ast, { ...state, sourceNames: local })
+    if (local.size) {
+      const aliases = new Set(Array.from(local.values(), source => nameKey(source.tableName, dialect)))
+      // A local alias can hide EXCLUDED, or the target used to qualify
+      // MySQL's VALUES(target.column). Keep ordinary local columns visible.
+      if (state.excludedTarget) {
+        const target = state.excludedTarget[Table.TypeId].name
+        const mysql = dialect.name === "mysql"
+        const incoming = mysql ? names.get(target)?.tableName ?? target : "excluded"
+        if (aliases.has(nameKey(incoming, dialect)) || (mysql && local.has(target))) {
+          state = { ...state, excludedTarget: undefined }
+        }
+      }
+      for (const [key, outer] of names) {
+        if (aliases.has(nameKey(outer.tableName, dialect))) names.set(key, { ...outer, shadowed: true })
+      }
+      for (const [key, source] of local) names.set(key, source)
+    }
+  } else {
+    registerQuerySources(ast, state)
+  }
 
   const entries = directCtes(ast)
   if (!entries.length) return render(ast, state, dialect)

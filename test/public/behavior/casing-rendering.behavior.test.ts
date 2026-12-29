@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import * as Schema from "effect/Schema"
 
 import { Casing, Column, Query, Table } from "../../../packages/querybuilder/src/index.ts"
 import * as Mysql from "#mysql"
@@ -190,7 +191,7 @@ describe("casing rendering behavior", () => {
   test("mutation casing maps insert and conflict identifiers", () => {
     const users = StdRoot.Table.make("UserAccounts", {
       id: Column.uuid().pipe(Column.primaryKey),
-      emailAddress: Column.text(),
+      emailAddress: Column.text().pipe(Column.unique),
       displayName: Column.text()
     }).pipe(
       Casing.withCasing({
@@ -251,7 +252,7 @@ describe("casing rendering behavior", () => {
       })
     )
 
-    const id = "11111111-1111-4111-8111-111111111111"
+    const id = StdRoot.Cast.to("11111111-1111-4111-8111-111111111111", StdRoot.Type.uuid())
     const mysqlPlan = StdRoot.Query.update(users, {
       displayName: "Alice"
     }).pipe(
@@ -264,10 +265,10 @@ describe("casing rendering behavior", () => {
     )
 
     expect(Mysql.Renderer.make().render(mysqlPlan).sql).toBe(
-      "update `user_accounts` set `display_name` = ? where (`user_accounts`.`id` = ?)"
+      "update `user_accounts` set `display_name` = ? where (`user_accounts`.`id` = cast(? as char(36)))"
     )
     expect(Sqlite.Renderer.make().render(sqlitePlan).sql).toBe(
-      'update "user_accounts" set "display_name" = ? where ("user_accounts"."id" = ?)'
+      'update "user_accounts" set "display_name" = ? where ("user_accounts"."id" = cast(? as text))'
     )
   })
 
@@ -340,10 +341,10 @@ describe("casing rendering behavior", () => {
       createdAt: Column.datetime()
     })
 
-    const plan = Query.insert(users, {
+    const plan = Query.insert(users, Schema.decodeUnknownSync(Table.insertSchema(users))({
       id: "11111111-1111-4111-8111-111111111111",
       createdAt: "2026-05-23T12:00:00"
-    })
+    }))
 
     expect(Pg.Renderer.make().render(plan).sql).toBe(
       'insert into "user_accounts" ("id", "created_at") values ($1, $2)'

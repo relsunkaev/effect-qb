@@ -39,6 +39,7 @@ export const mergeDocs = Query.merge(docs, extra, Query.eq(docs.id, extra.id), {
 // Keep reusable clauses generic when a second package composes the exported declarations.
 export const fromDocs = Query.from(docs)
 export const withExtra = (enabled: boolean) => Query.when(enabled, Query.leftJoin(extra, Query.eq(docs.id, extra.id)))
+export const groupByDoc = (enabled: boolean) => Query.when(enabled, Query.groupBy(docs.id))
 export const isFirst = Query.eq(docs.id, 1)
 export const onlyFirst = Query.where(isFirst)
 export const maybeFirst = (enabled: boolean) => Query.when(enabled, onlyFirst)

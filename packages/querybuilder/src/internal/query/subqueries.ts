@@ -1,5 +1,6 @@
 import type * as Ast from "../expression-ast.js"
 import * as RowSet from "../row-set.js"
+import { projectionColumns } from "../projection-model.js"
 import * as Expression from "../scalar.js"
 import type {
   AstBackedExpression,
@@ -50,6 +51,11 @@ type Quantified<D extends Profile, Kind extends "comparisonAny" | "comparisonAll
     value: L, plan: Operand<D, L, P, Op>, operator: Op
   ) => Predicate<D, Input<D, L>, P, Ast.QuantifiedComparisonNode<Kind, Op, Input<D, L>, P>>
 
+// Use the inner query's resolved output, including outer joins that can
+// introduce nullable collection elements. No matching row yields SQL NULL.
+type ScalarValue<P extends Q.Plan.Any, Row = Q.ProjectionRow<P>> =
+  Row extends unknown ? Row[keyof Row] | null : never
+
 // Keep the function signatures generic until a consumer calls them. Deriving this
 // object from the factory's ReturnType instantiates every dialect type on import.
 export interface SubqueryApi<D extends Profile> {
@@ -58,7 +64,7 @@ export interface SubqueryApi<D extends Profile> {
     "scalar", Q.OutstandingOfPlan<P>, Ast.ExistsNode<P>
   >
   scalar: <P extends Q.Plan.Any>(plan: ScalarSubqueryInput<P, D["dialect"]>) => AstBackedExpression<
-    Expression.RuntimeOf<Q.ScalarOutputOfPlan<P>> | null,
+    ScalarValue<P>,
     Expression.DbTypeOf<Q.ScalarOutputOfPlan<P>>,
     "maybe", Q.MergeDialect<D["dialect"], Q.PlanDialectOf<P>>,
     "scalar", Q.OutstandingOfPlan<P>, Ast.ScalarSubqueryNode<P>
@@ -69,6 +75,24 @@ export interface SubqueryApi<D extends Profile> {
   compareAny: Quantified<D, "comparisonAny">
   compareAll: Quantified<D, "comparisonAll">
 }
+
+export const makeScalar = <D extends Profile>({ dialect }: D): SubqueryApi<D>["scalar"] =>
+  <P extends Q.Plan.Any>(plan: ScalarSubqueryInput<P, D["dialect"]>) => {
+    Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection as Q.SelectionShape)
+    // Preserve the subquery's own join and set-operation scope when it later
+    // becomes an input to VALUES, UNNEST, or a comparison.
+    const state = projectionColumns(plan)[0]!
+    return Q.makeExpression({
+      runtime: undefined as unknown as ScalarValue<P>,
+      dbType: state.dbType as Expression.DbTypeOf<Q.ScalarOutputOfPlan<P>>,
+      runtimeSchema: state.codec,
+      driverValueMapping: state.driverValueMapping,
+      nullability: "maybe",
+      dialect: dialectOf<P, D["dialect"]>(plan, dialect),
+      kind: "scalar",
+      dependencies: dependencies(plan)
+    }, { kind: "scalarSubquery", plan, visitQuery })
+  }
 
 export const bindSubqueries = <
   Dialect extends string,
@@ -81,7 +105,7 @@ export const bindSubqueries = <
   profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
   toExpression: <Value extends Q.ExpressionInput>(value: Value) =>
     DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-): SubqueryApi<typeof profile> => {
+): Omit<SubqueryApi<typeof profile>, "scalar"> => {
   type D = typeof profile
 
   const exists = <P extends Q.Plan.Any>(
@@ -94,23 +118,6 @@ export const bindSubqueries = <
     kind: "scalar",
     dependencies: dependencies(plan)
   }, { kind: "exists", plan, visitQuery })
-
-  const scalar = <P extends Q.Plan.Any>(
-    plan: ScalarSubqueryInput<P, Dialect>
-  ) => {
-    const output = Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection as Q.SelectionShape)
-    const state = output[Expression.TypeId]
-    return Q.makeExpression({
-      runtime: undefined as Expression.RuntimeOf<Q.ScalarOutputOfPlan<P>> | null,
-      dbType: state.dbType as Expression.DbTypeOf<Q.ScalarOutputOfPlan<P>>,
-      runtimeSchema: state.runtimeSchema,
-      driverValueMapping: state.driverValueMapping,
-      nullability: "maybe",
-      dialect: dialectOf<P, Dialect>(plan, profile.dialect),
-      kind: "scalar",
-      dependencies: dependencies(plan)
-    }, { kind: "scalarSubquery", plan, visitQuery })
-  }
 
   const predicate = <L extends Expression.Any, P extends Q.Plan.Any, Node extends Ast.Any>(
     left: L, plan: P, node: Node
@@ -144,5 +151,5 @@ export const bindSubqueries = <
       )
     }
 
-  return { exists, scalar, inSubquery, compareAny: quantified("comparisonAny"), compareAll: quantified("comparisonAll") }
+  return { exists, inSubquery, compareAny: quantified("comparisonAny"), compareAll: quantified("comparisonAll") }
 }

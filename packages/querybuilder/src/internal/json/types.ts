@@ -1,5 +1,7 @@
+import type { Brand } from "effect/Brand"
 import type * as Expression from "../scalar.js"
-import type { StoredOf } from "./storage.js"
+import type * as ExpressionAst from "../expression-ast.js"
+import type { StoredJsonValueOf, StoredOf } from "./storage.js"
 import type * as JsonPath from "./path.js"
 import type { JsonPathUsageError } from "./errors.js"
 
@@ -9,11 +11,6 @@ export type JsonValue =
   | JsonPrimitive
   | readonly JsonValue[]
   | { readonly [key: string]: JsonValue }
-
-type OptionalKeyOf<ObjectType extends object, Key extends PropertyKey> =
-  Key extends keyof ObjectType
-    ? string extends keyof ObjectType ? true : {} extends Pick<ObjectType, Key> ? true : false
-    : true
 
 type NormalizeJsonTuple<Values extends readonly unknown[]> =
   Values extends readonly []
@@ -46,15 +43,15 @@ type StripNull<Value> = Exclude<Value, null>
 type KeyStep<
   Root,
   Key extends string,
-  Operation extends string
+  Operation extends string,
+  Missing
 > = Root extends readonly unknown[]
   ? JsonPathUsageError<Operation, Root, JsonPath.KeySegment<Key>, "key segments cannot be applied to arrays">
   : Root extends object
     ? Key extends keyof Root
-      ? NormalizeJsonLiteral<Exclude<Root[Key], undefined>> | (OptionalKeyOf<Root, Key> extends true ? null : never)
-      : Root extends Record<string, infer Value>
-        ? NormalizeJsonLiteral<Value> | null
-        : null
+      ? NormalizeJsonLiteral<Exclude<Root[Key], undefined>> |
+        (string extends keyof Root ? Missing : {} extends Pick<Root, Key> ? Missing : never)
+      : [keyof Root & Key] extends [never] ? Missing : NormalizeJsonLiteral<Root[keyof Root]> | Missing
     : JsonPathUsageError<Operation, Root, JsonPath.KeySegment<Key>, "key segments require an object-like json value">
 
 type TupleIndex<
@@ -178,42 +175,49 @@ type InsertTupleIndexAt<
   ? InsertTupleIndexFromEnd<Values, Distance, Next, After>
   : InsertTupleIndex<Values, Index, Next, After>
 
+// An index can carry a numeric brand. Infer the underlying number or
+// literal before comparing it with tuple positions.
+type NumericIndex<I extends number> =
+  I extends (infer N extends number) & Omit<I, keyof number>
+    ? keyof N extends keyof number ? N : number
+    : number
+
+type Position<Segment> = Segment extends JsonPath.IndexSegment<infer I>
+  ? NumericIndex<I extends Brand<any> ? Extract<Brand.Unbranded<I>, number> : I>
+  : never
+
 type IndexStep<
   Root,
   Index extends number,
-  Operation extends string
+  Operation extends string,
+  Missing
 > = Root extends readonly unknown[]
-  ? number extends Root["length"]
-    ? NormalizeJsonLiteral<Root[number]> | null
-    : NormalizeJsonLiteral<TupleIndexAt<Root, Index>> | (TupleIndexAt<Root, Index> extends never ? null : never)
-  : JsonPathUsageError<Operation, Root, JsonPath.IndexSegment<Index>, "index segments require an array-like json value">
-
-type NonExactStep<
-  Root,
-  Segment extends JsonPath.CanonicalSegment
-> = Segment extends JsonPath.WildcardSegment
-  ? NormalizeJsonLiteral<Root> | null
-  : Segment extends JsonPath.SliceSegment<any, any>
-    ? NormalizeJsonLiteral<Root> | null
-    : Segment extends JsonPath.DescendSegment
-      ? NormalizeJsonLiteral<Root> | null
+  // A dynamic index can select any position or miss the tuple. Distribute
+  // literal unions before lookup so each position, including a miss, survives.
+  ? number extends Root["length"] | Index
+    ? NormalizeJsonLiteral<Root[number]> | Missing
+    : Index extends number
+      ? NormalizeJsonLiteral<TupleIndexAt<Root, Index>> | (TupleIndexAt<Root, Index> extends never ? Missing : never)
       : never
+  : JsonPathUsageError<Operation, Root, JsonPath.IndexSegment<Index>, "index segments require an array-like json value">
 
 type StepValue<
   Root,
   Segment extends JsonPath.CanonicalSegment,
-  Operation extends string
+  Operation extends string,
+  Missing = null
 > = Segment extends JsonPath.KeySegment<infer Key extends string>
-  ? KeyStep<Root, Key, Operation>
-  : Segment extends JsonPath.IndexSegment<infer Index extends number>
-    ? IndexStep<Root, Index, Operation>
-    : NonExactStep<Root, Segment>
+  ? KeyStep<Root, Key, Operation, Missing>
+  : Segment extends JsonPath.IndexSegment
+    ? IndexStep<Root, Position<Segment>, Operation, Missing>
+    : NormalizeJsonLiteral<Root> | Missing
 
 type StepSet<
   Root,
   Segment extends JsonPath.CanonicalSegment,
   Next,
-  Operation extends string
+  Operation extends string,
+  Index extends number = Position<Segment>
 > = Segment extends JsonPath.KeySegment<infer Key extends string>
   ? Root extends readonly unknown[]
     ? JsonPathUsageError<Operation, Root, Segment, "key segments cannot update arrays">
@@ -222,29 +226,30 @@ type StepSet<
           readonly [K in Key]: NormalizeJsonLiteral<Next>
         }
       : JsonPathUsageError<Operation, Root, Segment, "key segments require an object-like json value">
-  : Segment extends JsonPath.IndexSegment<infer Index extends number>
+  : Segment extends JsonPath.IndexSegment
     ? Root extends readonly unknown[]
-      ? number extends Root["length"]
+      ? number extends Root["length"] | Index
         ? readonly (NormalizeJsonLiteral<Root[number]> | NormalizeJsonLiteral<Next>)[]
-        : SetTupleIndexAt<Root, Index, Next>
+        : Index extends number ? SetTupleIndexAt<Root, Index, Next> : never
       : JsonPathUsageError<Operation, Root, Segment, "index segments require an array-like json value">
     : JsonPathUsageError<Operation, Root, Segment, "mutation paths require exact key/index segments">
 
 type StepDelete<
   Root,
   Segment extends JsonPath.CanonicalSegment,
-  Operation extends string
+  Operation extends string,
+  Index extends number = Position<Segment>
 > = Segment extends JsonPath.KeySegment<infer Key extends string>
   ? Root extends readonly unknown[]
     ? JsonPathUsageError<Operation, Root, Segment, "key segments cannot delete from arrays">
     : Root extends object
       ? Omit<Root, Key>
       : JsonPathUsageError<Operation, Root, Segment, "key segments require an object-like json value">
-  : Segment extends JsonPath.IndexSegment<infer Index extends number>
+  : Segment extends JsonPath.IndexSegment
     ? Root extends readonly unknown[]
-      ? number extends Root["length"]
-        ? Root
-        : DropTupleIndexAt<Root, Index>
+      ? number extends Root["length"] ? Root
+        : number extends Index ? readonly Root[number][]
+        : Index extends number ? DropTupleIndexAt<Root, Index> : never
       : JsonPathUsageError<Operation, Root, Segment, "index segments require an array-like json value">
     : JsonPathUsageError<Operation, Root, Segment, "mutation paths require exact key/index segments">
 
@@ -253,12 +258,13 @@ type StepInsert<
   Segment extends JsonPath.CanonicalSegment,
   Next,
   After extends boolean,
-  Operation extends string
-> = Segment extends JsonPath.IndexSegment<infer Index extends number>
+  Operation extends string,
+  Index extends number = Position<Segment>
+> = Segment extends JsonPath.IndexSegment
   ? Root extends readonly unknown[]
-    ? number extends Root["length"]
+    ? number extends Root["length"] | Index
       ? readonly (NormalizeJsonLiteral<Root[number]> | NormalizeJsonLiteral<Next>)[]
-      : InsertTupleIndexAt<Root, Index, Next, After>
+      : Index extends number ? InsertTupleIndexAt<Root, Index, Next, After> : never
     : JsonPathUsageError<Operation, Root, Segment, "index segments require an array-like json value">
   : Segment extends JsonPath.KeySegment<infer Key extends string>
     ? Root extends readonly unknown[]
@@ -275,103 +281,79 @@ type StepInsert<
 type RecurseValue<
   Current,
   Segments extends readonly JsonPath.CanonicalSegment[],
-  Operation extends string
+  Operation extends string,
+  Missing = null
 > = Segments extends readonly [infer Head extends JsonPath.CanonicalSegment, ...infer Tail extends readonly JsonPath.CanonicalSegment[]]
-  ? (StepValue<StripNull<Current>, Head, Operation> | (null extends Current ? null : never)) extends infer Next
-    ? Next extends JsonPathUsageError<any, any, any, any>
-      ? Next
-      : Tail extends readonly []
-        ? Next
-        : null extends Next
-          ? RecurseValue<StripNull<Next>, Tail, Operation> | null
-          : RecurseValue<Next, Tail, Operation>
+  ? (StepValue<StripNull<Current>, Head, Operation, Missing> | (null extends Current ? Missing : never)) extends infer Next
+    ? Tail extends readonly [] ? Next
+      : Next extends JsonPathUsageError<any, any, any, any> ? Next
+      : RecurseValue<Next, Tail, Operation, Missing>
     : never
   : NormalizeJsonLiteral<Current>
 
-type RecurseSet<
-  Current,
-  Segments extends readonly JsonPath.CanonicalSegment[],
-  Next,
-  Operation extends string
-> = Segments extends readonly [infer Head extends JsonPath.CanonicalSegment, ...infer Tail extends readonly JsonPath.CanonicalSegment[]]
-  ? Tail extends readonly []
-    ? StepSet<Current, Head, Next, Operation>
-    : StepValue<Current, Head, Operation> extends infer Child
-      ? [Child] extends [JsonPathUsageError<any, any, any, any>]
-        ? Child
-        : RecurseSet<StripNull<Child>, Tail, Next, Operation> extends infer UpdatedChild
-          ? UpdatedChild extends JsonPathUsageError<any, any, any, any>
-            ? UpdatedChild
-            : (null extends Child ? Current : never) | StepSet<
-                Current,
-                Head,
-                UpdatedChild,
-                Operation
-              >
-          : never
-      : never
-  : NormalizeJsonLiteral<Next>
+// Distribute literal positions before looking up a parent. An edit can only
+// write a child back to the position from which it was read.
+type EditSegment<
+  Head extends JsonPath.CanonicalSegment,
+  Value = Head extends JsonPath.IndexSegment ? Position<Head>
+    : Head extends JsonPath.KeySegment<infer Key> ? Key : Head
+> = Value extends number ? JsonPath.IndexSegment<Value>
+  : Value extends string ? JsonPath.KeySegment<Value> : Head
 
-type RecurseDelete<
+// Validate the whole path before a missing parent can short-circuit it.
+type RecurseEdit<
   Current,
   Segments extends readonly JsonPath.CanonicalSegment[],
-  Operation extends string
-> = Segments extends readonly [infer Head extends JsonPath.CanonicalSegment, ...infer Tail extends readonly JsonPath.CanonicalSegment[]]
+  Operation extends string,
+  Action extends "set" | "delete" | "insert",
+  Next = never,
+  After extends boolean = false
+> = Segments extends readonly [infer Head extends JsonPath.ExactSegment, ...infer Tail extends readonly JsonPath.ExactSegment[]]
   ? Tail extends readonly []
-    ? StepDelete<Current, Head, Operation>
-    : StepValue<Current, Head, Operation> extends infer Child
-      ? Child extends JsonPathUsageError<any, any, any, any>
-        ? Child
-        : RecurseDelete<StripNull<Child>, Tail, Operation> extends infer UpdatedChild
-          ? UpdatedChild extends JsonPathUsageError<any, any, any, any>
-            ? UpdatedChild
-            : StepSet<
-                Current,
-                Head,
-                UpdatedChild,
-                Operation
-              >
+    ? Action extends "delete" ? StepDelete<Current, Head, Operation>
+      : Action extends "insert" ? StepInsert<Current, Head, Next, After, Operation>
+      : StepSet<Current, Head, Next, Operation>
+    // Match the complete path first so a union never mixes one path's
+    // parent with another path's suffix.
+    : EditSegment<Head> extends infer Parent
+      ? Parent extends JsonPath.ExactSegment
+        ? Current extends unknown
+          ? StepValue<Current, Parent, Operation> extends infer Child
+            // A missing or null parent leaves this document unchanged.
+            ? Child extends null ? Current
+              : Child extends JsonPathUsageError<any, any, any, any> ? Child
+              : RecurseEdit<Child, Tail, Operation, Action, Next, After> extends infer Updated
+                ? Updated extends JsonPathUsageError<any, any, any, any> ? Updated
+                  : StepSet<Current, Parent, Updated, Operation>
+                : never
+            : never
           : never
+        : JsonPathUsageError<Operation, Current, Parent, "mutation paths require exact key/index segments">
       : never
-  : NormalizeJsonLiteral<Current>
-
-type RecurseInsert<
-  Current,
-  Segments extends readonly JsonPath.CanonicalSegment[],
-  Next,
-  After extends boolean,
-  Operation extends string
-> = Segments extends readonly [infer Head extends JsonPath.CanonicalSegment, ...infer Tail extends readonly JsonPath.CanonicalSegment[]]
-  ? Tail extends readonly []
-    ? StepInsert<Current, Head, Next, After, Operation>
-    : StepValue<Current, Head, Operation> extends infer Child
-      ? Child extends JsonPathUsageError<any, any, any, any>
-        ? Child
-        : RecurseInsert<StripNull<Child>, Tail, Next, After, Operation> extends infer UpdatedChild
-          ? UpdatedChild extends JsonPathUsageError<any, any, any, any>
-            ? UpdatedChild
-            : StepSet<
-                Current,
-                Head,
-                UpdatedChild,
-                Operation
-              >
-          : never
-      : never
-  : NormalizeJsonLiteral<Current>
+  : Segments extends readonly [] ? NormalizeJsonLiteral<Action extends "set" ? Next : Current>
+  : JsonPathUsageError<Operation, Current, Segments, "mutation paths require exact key/index segments">
 
 export type JsonValueAtPath<
   Root,
   PathValue extends JsonPath.Path<any>,
-  Operation extends string = "json.get"
-> = RecurseValue<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Operation>
+  Operation extends string = "json.get",
+  Missing = null
+> = RecurseValue<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Operation, Missing>
+
+// PostgreSQL propagates SQL NULL from a nullable column or a path miss.
+// A stored JSON null is a scalar, so it must still fail the edit guard.
+export type JsonEditRoot<Base extends Expression.Any> = Base extends {
+  readonly [ExpressionAst.TypeId]: ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, infer Source, infer Segments>
+} ? RecurseValue<NormalizeJsonLiteral<StoredJsonValueOf<Source>>, Segments, "json.get", never>
+  : Base extends { readonly [ExpressionAst.TypeId]: { readonly jsonEditRoot: infer Root } } ? Root
+  : StoredJsonValueOf<Base>
 
 export type JsonSetAtPath<
   Root,
   PathValue extends JsonPath.Path<any>,
   Next,
   Operation extends string = "json.set"
-> = RecurseSet<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Next, Operation>
+> = RecurseEdit<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Operation, "set", Next>
 
 export type JsonInsertAtPath<
   Root,
@@ -379,13 +361,13 @@ export type JsonInsertAtPath<
   Next,
   After extends boolean = false,
   Operation extends string = "json.insert"
-> = RecurseInsert<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Next, After, Operation>
+> = RecurseEdit<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Operation, "insert", Next, After>
 
 export type JsonDeleteAtPath<
   Root,
   PathValue extends JsonPath.Path<any>,
   Operation extends string = "json.delete"
-> = RecurseDelete<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Operation>
+> = RecurseEdit<NormalizeJsonLiteral<Root>, JsonPath.SegmentsOf<PathValue>, Operation, "delete">
 
 type StripNullsTuple<Values extends readonly unknown[]> =
   Values extends readonly []

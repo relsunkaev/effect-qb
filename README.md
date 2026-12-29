@@ -564,7 +564,7 @@ Choose the SQL operation you need:
 - **Filter and label:** [predicates](#predicate-combinators), [CASE/MATCH](#conditional-expressions).
 - **Summarize and rank:** [aggregates](#functions-and-aggregates), [windows](#window-functions).
 - **Compose sources:** [CTEs](#common-table-expressions), [correlated subqueries](#correlated-subqueries), [set operators](#set-operators).
-- **Write safely:** [mutations](#mutations), [transactions](#transactions-and-savepoints), [DDL](#ddl).
+- **Write safely:** [mutations](#mutations), [bulk writes](#postgresql-bulk-writes), [transactions](#transactions-and-savepoints), [DDL](#ddl).
 - **Extend SQL:** [arithmetic](#arithmetic-and-composition), [native division](#native-division-and-rounding), [typed fragments](#typed-sql-fragments).
 
 The examples below build plans; they do not run SQL unless they explicitly call
@@ -694,7 +694,7 @@ const labelled = Query.select({
 Root `Function` contains the portable subset: arithmetic, `concat`, `coalesce`,
 `count`, `min`/`max`, and portable windows. Each dialect owns native
 `lower`/`upper`, `sum`/`avg`, clock functions, `round`, `modulo`, and explicitly
-framed window value functions. See [filtering, ordering and collecting rows](docs/bulk-and-aggregates.md#summarize-readings) for aggregate examples.
+framed window value functions.
 `count`, `rowNumber`, `rank`, and `denseRank` decode to
 `Scalar.BigIntString` so 64-bit results have one portable runtime contract.
 
@@ -732,6 +732,33 @@ const report = Query.select({
 ```
 
 </details>
+
+To count every sensor but report only positive readings, filter the inputs to
+each aggregate independently. Order the JSON array by reading ID so its
+elements have a predictable order.
+
+```ts
+import { Aggregate, Column, Query, Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const readings = Table.make("readings", {
+  id: Column.int().pipe(Column.primaryKey),
+  sensor: Column.text(),
+  value: Column.int()
+})
+
+const positive = Aggregate.filter(Query.gt(readings.value, 0))
+const report = Query.select({
+  sensors: Query.count(readings.sensor).pipe(Aggregate.distinct),
+  values: Pg.Function.jsonbAgg(readings.value).pipe(positive, Aggregate.orderBy(readings.id)),
+  median: Pg.Function.percentileCont(0.5, readings.value).pipe(positive)
+}).pipe(Query.from(readings))
+```
+
+For readings `-1, 2, 5` in ID order, `values` is `[2, 5]` and `median` is `3.5`.
+With no rows, `sensors` is `"0"` and both other fields are `null`. PostgreSQL
+JSON aggregates keep stored values, while `Pg.Function.arrayAgg` decodes
+each item with its column codec. See [aggregate support by dialect](docs/bulk-and-aggregates.md#summarize-readings).
 
 #### Arithmetic and Composition
 
@@ -1586,7 +1613,43 @@ Query.insert(draftUsers, {
 ```
 
 `Query.upsert(table, values, target, update)` checks single and composite conflict targets.
-For PostgreSQL streams, batches and typed `RETURNING`, see [bulk writes](docs/bulk-and-aggregates.md).
+
+#### PostgreSQL Bulk Writes
+
+Stream a large import in batches, then apply corrections by primary key and
+return just the fields you need. Both operations use the table's insert type.
+
+```ts
+import * as Stream from "effect/Stream"
+import { Column, Query, Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const readings = Table.make("readings", {
+  id: Column.int().pipe(Column.primaryKey),
+  sensor: Column.text(),
+  value: Column.int()
+})
+type Reading = Table.InsertOf<typeof readings>
+
+const ingest = (source: Stream.Stream<Reading>) =>
+  source.pipe(Pg.Bulk.insertStream(readings, { batchSize: 1_000 }))
+
+const correct = (rows: readonly Reading[]) =>
+  Pg.Bulk.upsert(readings, rows, {
+    target: ["id"],
+    update: { value: Query.excluded(readings.value) },
+    returning: { id: readings.id, value: readings.value }
+  })
+```
+
+By default, a failed import rolls back the whole stream. With
+`transaction: "batch"`, earlier batches can stay committed. Inside an
+existing transaction the outer transaction still controls the commit.
+
+Use `Pg.Bulk.insert` for an array when conflicts should fail. Both array
+operations split statements at PostgreSQL's bind parameter limit and
+return only written rows. Match results by key. See [bulk writes](docs/bulk-and-aggregates.md)
+for `insertSink`, concurrent producers and batch errors.
 
 ### Result Rows and Predicate Facts
 

@@ -1930,6 +1930,7 @@ describe("executor behavior", () => {
   test("withTransaction delegates to the ambient SqlClient transaction service", () => {
     const effect = Executor.withTransaction(Effect.succeed("ok"))
     const sql = {
+      transactionService: SqlClient.TransactionConnection(0),
       withTransaction: <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.map(self, (value) => `txn:${String(value)}`)
     } as unknown as SqlClient.SqlClient
 
@@ -1940,6 +1941,7 @@ describe("executor behavior", () => {
     let depth = 0
     const scopes: string[] = []
     const sql = {
+      transactionService: SqlClient.TransactionConnection(0),
       withTransaction: <A, E, R>(self: Effect.Effect<A, E, R>) =>
         Effect.acquireUseRelease(
           Effect.sync(() => {

@@ -4,9 +4,11 @@ import type { PredicateKeyOfExpression, ValueKey } from "./key.js"
 import type { AllFormula, AnyFormula, AtomFormula, FalseFormula, Not, PredicateFormula, TrueFormula } from "./formula.js"
 import type { EqColumnAtom, EqLiteralAtom, LiteralSetAtom, NonNullAtom, NullAtom, StrictComparisonAtom, UnknownAtom } from "./atom.js"
 
-type AstOf<Value extends Expression.Any> = Value extends {
-  readonly [ExpressionAst.TypeId]: infer Ast extends ExpressionAst.Any
-} ? Ast : never
+// Read the tagged node directly once the expression has been narrowed. An
+// untyped operand carries no more information than the full node union.
+type AstOf<Value extends Expression.Any> = Value extends { readonly [ExpressionAst.TypeId]: ExpressionAst.Any }
+  ? 0 extends (1 & Value) ? ExpressionAst.Any : Value[typeof ExpressionAst.TypeId]
+  : never
 
 type LiteralValueOfExpression<Value extends Expression.Any> = AstOf<Value> extends ExpressionAst.LiteralNode<infer Literal>
   ? Literal
@@ -228,12 +230,12 @@ type FormulaOfAst<
     : Literal extends false
       ? False
       : UnknownTag<"literal:non-boolean">
-  : [Ast] extends [ExpressionAst.UnaryNode<infer Kind extends ExpressionAst.UnaryKind, infer Inner extends Expression.Any>]
-    ? FormulaOfUnary<Kind, Inner>
-    : [Ast] extends [ExpressionAst.VariadicNode<infer Kind extends ExpressionAst.VariadicKind, infer Values extends readonly Expression.Any[]>]
-      ? FormulaOfVariadic<Kind, Values>
-      : [Ast] extends [ExpressionAst.BinaryNode<infer Kind extends ExpressionAst.BinaryKind, infer Left extends Expression.Any, infer Right extends Expression.Any>]
-        ? FormulaOfBinary<Kind, Left, Right>
+  : [Ast] extends [ExpressionAst.BinaryNode]
+    ? FormulaOfBinary<Ast["kind"], Ast["left"], Ast["right"]>
+    : [Ast] extends [ExpressionAst.UnaryNode<infer Kind extends ExpressionAst.UnaryKind, infer Inner extends Expression.Any>]
+      ? FormulaOfUnary<Kind, Inner>
+      : [Ast] extends [ExpressionAst.VariadicNode<infer Kind extends ExpressionAst.VariadicKind, infer Values extends readonly Expression.Any[]>]
+        ? FormulaOfVariadic<Kind, Values>
         : UnknownTag<`expr:${Ast["kind"]}`>
 
 export type FormulaOfExpression<Value extends Expression.Any> = FormulaOfAst<AstOf<Value>>

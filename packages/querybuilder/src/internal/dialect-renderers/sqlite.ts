@@ -1,6 +1,6 @@
 import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
 import { renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
-import { renderNestedQuery, scopedQuery } from "./query-scope.js"
+import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
 import { isJsonb, expressionDriverContext, renderAggregate, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderBinaryExpression, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isArray } from "../datatypes/guards.js"
@@ -646,7 +646,14 @@ const renderJsonExpression = (
         return `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof(${baseSql})`
       }
       if (dialect.name === "sqlite") {
-        return `json_type(${renderExpression(base, state, dialect)})`
+        const kind = `json_type(${renderExpression(base, state, dialect)})`
+        // Evaluate the operand once, including when it has bound parameters.
+        // The shared API returns JSON names, the dialect API returns native labels.
+        if (expression[Expression.TypeId].dbType.dialect !== "standard") return kind
+        return `(case ${kind}` +
+          " when 'integer' then 'number' when 'real' then 'number' when 'text' then 'string'" +
+          " when 'true' then 'boolean' when 'false' then 'boolean' when 'array' then 'array'" +
+          " when 'object' then 'object' when 'null' then 'null' end)"
       }
       return undefined
     case "jsonLength":
@@ -875,12 +882,14 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
     case "insert": {
       const insertAst = ast as QueryAst.Ast<Record<string, unknown>, any, "insert">
       const targetSource = insertAst.into!
-      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
       const conflict = expectConflictClause(insertAst.conflict)
+      const returningState = state
+      if (conflict) state = withConflictAlias(state, targetSource.tableName, dialect)
+      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
       sql = `insert into ${target} ${renderInsertSource(insertAst, state, dialect)}`
       if (conflict) {
         const targetCasingState = stateWithTableCasing(state, targetSource.source)
-        const conflictValueState = { ...targetCasingState, allowExcluded: true }
+        const conflictValueState = { ...state, excludedTarget: targetSource.source as Table.AnyTable }
         const updateValues = (conflict.values ?? []).map((entry) =>
           `${quoteColumn(entry.columnName, state, dialect, targetSource.tableName)} = ${renderExpression(entry.value, conflictValueState, dialect)}`
         ).join(", ")
@@ -888,7 +897,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
           const targetSql = conflict.target?.kind === "constraint"
             ? ` on conflict on constraint ${dialect.quoteIdentifier(Casing.applyCategory(targetCasingState.casing, "constraints", conflict.target.name))}`
             : conflict.target?.kind === "columns"
-              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${conflict.target.where ? ` where ${renderExpression(conflict.target.where, targetCasingState, dialect)}` : ""}`
+              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${conflict.target.where ? ` where ${renderExpression(conflict.target.where, state, dialect)}` : ""}`
               : " on conflict"
           sql += targetSql
           sql += conflict.action === "doNothing"
@@ -900,7 +909,8 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
           sql += ` on duplicate key update ${updateValues}`
         }
       }
-      const returning = renderSelectionList(insertAst, state, dialect)
+      // SQLite resolves RETURNING against the original table name, even with AS.
+      const returning = renderSelectionList(insertAst, returningState, dialect)
       projections = returning.projections
       if (returning.sql.length > 0) {
         sql += ` returning ${returning.sql}`
@@ -1223,11 +1233,6 @@ export const renderExpression = (
       gte: ">="
     } as const)[operator as "eq" | "neq" | "lt" | "lte" | "gt" | "gte"]!
   switch (ast.kind) {
-    case "excluded":
-      if (state.allowExcluded !== true) {
-        throw new Error("excluded(...) is only supported inside insert conflict handlers")
-      }
-      return `excluded.${quoteColumn(ast.columnName, state, dialect)}`
     case "cast":
       return `cast(${renderExpression(expectValueExpression("cast", ast.value), state, dialect)} as ${renderCastType(dialect, ast.target)})`
     case "function":

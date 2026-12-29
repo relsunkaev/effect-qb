@@ -13,7 +13,7 @@ import {
 import { setProjectionPath, validateProjections, type Projection } from "./projections.js"
 import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
-import { fromDriverValue, hasDriverDecoder, isJsonDbType } from "./runtime/driver-value-mapping.js"
+import { type DriverValueContext, fromDriverValue, hasDriverDecoder, isJsonDbType } from "./runtime/driver-value-mapping.js"
 import { isJsonValue } from "./runtime/normalize.js"
 
 export type { ProjectionColumn, ProjectionOrigin } from "./projection-model.js"
@@ -309,15 +309,17 @@ const decodeValue = (
 ): unknown => {
   const { column, json, transformed, accepts, decode } = bound.decoder
   let normalized = raw
+  let driver: DriverValueContext | undefined
   if (options.driverMode !== "normalized") {
     try {
-      normalized = fromDriverValue(raw, {
+      driver = {
         dialect: rendered.dialect,
         dbType: column.dbType,
         runtimeSchema: column.codec,
         driverValueMapping: column.driverValueMapping,
         valueMappings: options.valueMappings ?? rendered.valueMappings
-      })
+      }
+      normalized = fromDriverValue(raw, driver)
     } catch (cause) {
       throw makeRowDecodeError(rendered, bound, rowIndex, raw, "normalize", cause)
     }
@@ -341,20 +343,13 @@ const decodeValue = (
   }
   // Encoded and decoded shapes can overlap (for example a string normalization).
   // A type guard alone would silently bypass such a transform on raw driver rows.
-  const transform = transformed && options.driverMode !== "normalized"
-  if (!transform && accepts(normalized)) return normalized
+  const transformSource = transformed ? driver : undefined
+  if (!transformSource && accepts(normalized)) return normalized
   const result = decode(normalized, { reportInput: options.reportInput ?? false })
   if (Exit.isSuccess(result)) return result.value
   // An explicit driver mapping can supply an already-decoded scalar. Raw
   // values must pass the wire codec even when both sides are strings.
-  if (transform && !json && accepts(normalized) && hasDriverDecoder({
-    dbType: column.dbType,
-    driverValueMapping: column.driverValueMapping,
-    valueMappings: options.valueMappings ?? rendered.valueMappings
-  })) return normalized
-  const cause = Option.match(Exit.findErrorOption(result), {
-    onNone: () => result.cause,
-    onSome: (schemaError) => schemaError
-  })
+  if (transformSource && !json && accepts(normalized) && hasDriverDecoder(transformSource)) return normalized
+  const cause = Option.getOrElse(Exit.findErrorOption(result), () => result.cause)
   throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema", cause, normalized)
 }

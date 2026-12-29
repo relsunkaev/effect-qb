@@ -127,20 +127,22 @@ export type RoundResult<
     : ExpressionAst.UnaryNode<"round">
 }
 
-export type AggregateResult<
+// Keep the computed AST member on a named type so consumer declarations
+// can reference a modified sum or average without importing our AST symbol.
+export interface AggregateResult<
   Kind extends "sum" | "avg",
   Value extends Input,
   LiteralDb extends Expression.DbType.Any,
   ResultDb extends Expression.DbType.Any,
   Dialect extends string
-> = Expression.Scalar<
+> extends Expression.Scalar<
   Expression.RuntimeOfDbType<ResultDb>,
   ResultDb,
   "maybe",
   Dialect,
   "aggregate",
   Expression.DependenciesOf<AsExpression<Value, LiteralDb, Dialect>>
-> & {
+> {
   readonly [ExpressionAst.TypeId]: ExpressionAst.UnaryNode<
     Kind,
     AsExpression<Value, LiteralDb, Dialect>

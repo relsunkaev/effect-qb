@@ -1,7 +1,9 @@
 import { isDomain, isArray, isComposite } from "../datatypes/guards.js"
-import type * as Expression from "../scalar.js"
 import type { RuntimeTag } from "../datatypes/shape.js"
+import type * as Expression from "../scalar.js"
 import {
+  isRecord,
+  runtimeTag,
   canonicalizeBigIntString,
   canonicalizeDecimalString,
   isValidInstantString,
@@ -10,9 +12,6 @@ import {
   isValidLocalTimeString,
   isValidOffsetTimeString
 } from "./value.js"
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
   if (!isRecord(value)) {
@@ -43,12 +42,6 @@ const formatLocalTime = (value: Date): string => {
 const formatLocalDateTime = (value: Date): string =>
   `${formatLocalDate(value)}T${formatLocalTime(value)}`
 
-const runtimeTagOfBaseDbType = (
-  dbType: Expression.DbType.Base<string, string>
-): RuntimeTag | undefined => {
-  return dbType.runtime
-}
-
 const expectString = (value: unknown, label: string): string => {
   if (typeof value === "string") {
     return value
@@ -78,26 +71,9 @@ const normalizeNumber = (value: unknown): number => {
 }
 
 const normalizeBoolean = (value: unknown): boolean => {
-  if (typeof value === "boolean") {
-    return value
-  }
-  if (typeof value === "number") {
-    if (value === 1) {
-      return true
-    }
-    if (value === 0) {
-      return false
-    }
-  }
-  if (typeof value === "string") {
-    const normalized = value.trim().toLowerCase()
-    if (normalized === "true" || normalized === "t" || normalized === "1") {
-      return true
-    }
-    if (normalized === "false" || normalized === "f" || normalized === "0") {
-      return false
-    }
-  }
+  const input = typeof value === "string" ? value.trim().toLowerCase() : value
+  if (input === true || input === 1 || input === "true" || input === "t" || input === "1") return true
+  if (input === false || input === 0 || input === "false" || input === "f" || input === "0") return false
   throw new Error("Expected a boolean-like value")
 }
 
@@ -150,28 +126,20 @@ const normalizeLocalDate = (value: unknown, kind: "date" | "datetime"): string =
   return format(parseInstant(raw, `a local-${kind}`))
 }
 
-const normalizeLocalTime = (value: unknown): string => {
+const normalizeTime = (value: unknown, kind: "local" | "offset"): string => {
   if (value instanceof Date) {
-    return formatLocalTime(validDate(value))
+    const time = formatLocalTime(validDate(value))
+    return kind === "offset" ? time + "Z" : time
   }
-  const raw = expectString(value, "local time").trim()
-  if (isValidLocalTimeString(raw)) {
-    return raw
+  const raw = expectString(value, `${kind} time`).trim()
+  if (kind === "local") {
+    if (isValidLocalTimeString(raw)) return raw
+    throw new Error("Expected a local-time value")
   }
-  throw new Error("Expected a local-time value")
-}
-
-const normalizeOffsetTime = (value: unknown): string => {
-  if (value instanceof Date) {
-    return `${formatLocalTime(validDate(value))}Z`
-  }
-  const raw = expectString(value, "offset time").trim()
   const canonical = raw
     .replace(/([+-]\d{2})$/, "$1:00")
     .replace(/([+-]\d{2})(\d{2})$/, "$1:$2")
-  if (isValidOffsetTimeString(canonical)) {
-    return canonical
-  }
+  if (isValidOffsetTimeString(canonical)) return canonical
   throw new Error("Expected an offset-time value")
 }
 
@@ -253,6 +221,36 @@ const normalizeJson = (value: unknown): unknown => {
   throw new Error("Expected a JSON value")
 }
 
+const expectArray = (value: unknown): readonly unknown[] => {
+  if (!Array.isArray(value)) throw new Error("Expected an array value")
+  return value
+}
+
+const expectRecord = (value: unknown) => {
+  if (!isRecord(value)) throw new Error("Expected a record value")
+  return value
+}
+
+const normalizers: Readonly<Record<RuntimeTag, (value: unknown) => unknown>> = {
+  string: value => expectString(value, "text"),
+  number: normalizeNumber,
+  bigintString: normalizeBigIntString,
+  boolean: normalizeBoolean,
+  json: normalizeJson,
+  localDate: value => normalizeLocalDate(value, "date"),
+  localTime: value => normalizeTime(value, "local"),
+  offsetTime: value => normalizeTime(value, "offset"),
+  localDateTime: value => normalizeLocalDate(value, "datetime"),
+  instant: normalizeInstant,
+  year: normalizeYear,
+  decimalString: normalizeDecimalString,
+  bytes: normalizeBytes,
+  array: expectArray,
+  record: expectRecord,
+  null: () => null,
+  unknown: value => value
+}
+
 export const normalizeDbValue = (
   dbType: Expression.DbType.Any,
   value: unknown
@@ -264,70 +262,19 @@ export const normalizeDbValue = (
     return normalizeDbValue(dbType.base, value)
   }
   if (isArray(dbType)) {
-    if (!Array.isArray(value)) {
-      throw new Error("Expected an array value")
-    }
-    return value.map((entry) => normalizeDbValue(dbType.element, entry))
+    return expectArray(value).map((entry) => normalizeDbValue(dbType.element, entry))
   }
   if (isComposite(dbType)) {
-    if (!isRecord(value)) {
-      throw new Error("Expected a record value")
-    }
+    const record = expectRecord(value)
     const normalized: Record<string, unknown> = {}
     for (const [key, fieldDbType] of Object.entries(dbType.fields)) {
-      if (key in value) {
-        normalized[key] = normalizeDbValue(fieldDbType, value[key])
+      if (key in record) {
+        normalized[key] = normalizeDbValue(fieldDbType, record[key])
       }
     }
     return normalized
   }
-  if ("variant" in dbType && dbType.variant === "json") {
-    return normalizeJson(value)
-  }
-  if ("variant" in dbType && (dbType.variant === "enum" || dbType.variant === "set")) {
-    return expectString(value, "text")
-  }
-  switch (runtimeTagOfBaseDbType(dbType)) {
-    case "string":
-      return expectString(value, "text")
-    case "number":
-      return normalizeNumber(value)
-    case "bigintString":
-      return normalizeBigIntString(value)
-    case "boolean":
-      return normalizeBoolean(value)
-    case "json":
-      return normalizeJson(value)
-    case "localDate":
-      return normalizeLocalDate(value, "date")
-    case "localTime":
-      return normalizeLocalTime(value)
-    case "offsetTime":
-      return normalizeOffsetTime(value)
-    case "localDateTime":
-      return normalizeLocalDate(value, "datetime")
-    case "instant":
-      return normalizeInstant(value)
-    case "year":
-      return normalizeYear(value)
-    case "decimalString":
-      return normalizeDecimalString(value)
-    case "bytes":
-      return normalizeBytes(value)
-    case "array":
-      if (!Array.isArray(value)) {
-        throw new Error("Expected an array value")
-      }
-      return value
-    case "record":
-      if (!isRecord(value)) {
-        throw new Error("Expected a record value")
-      }
-      return value
-    case "null":
-      return null
-    case "unknown":
-    case undefined:
-      return value
-  }
+  const tag = runtimeTag(dbType)
+  if (tag === undefined) return value
+  if (typeof tag === "string" && Object.hasOwn(normalizers, tag)) return normalizers[tag](value)
 }

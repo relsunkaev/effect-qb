@@ -138,7 +138,7 @@ type TableSchemaNameOf<Table extends TableDefinition<any, any, any, "schema", an
   Table[typeof TypeId]["schemaName"]
 type HasBroadColumns<Columns extends readonly string[]> = string extends Columns[number] ? true : false
 
-export type ConflictArbiterScope = "unconditional" | "partial"
+export type ConflictArbiterScope = "unconditional" | "partial" | "deferrable"
 export type ConflictArbiter<
   Columns extends ColumnList = ColumnList,
   Scope extends ConflictArbiterScope = ConflictArbiterScope,
@@ -151,18 +151,22 @@ export type ConflictArbiter<
   readonly constraint: Constraint
 }
 
+// PostgreSQL infers every matching unique key. Any deferred candidate
+// invalidates column inference, even alongside an immediate unique index.
+type ConstraintScope<Spec> = 0 extends (1 & Spec) ? "unconditional" | "deferrable"
+  : true extends Spec[keyof Spec & "deferrable"] ? "deferrable" : "unconditional"
+
 type InlineConflictArbiters<Fields extends TableFieldMap> = Extract<{
   [K in keyof Fields]: Fields[K] extends AnyColumnDefinition
     ? Fields[K]["metadata"]["primaryKey"] extends true
       ? ConflictArbiter<readonly [Extract<K, string>], "unconditional", undefined, true>
       : Fields[K]["metadata"]["unique"] extends true
-        ? Fields[K]["metadata"]["uniqueConstraint"] extends { readonly deferrable: true } ? never
-          : ConflictArbiter<
-            readonly [Extract<K, string>],
-            "unconditional",
-            Fields[K]["metadata"]["uniqueConstraint"] extends { readonly name?: infer Name extends string } ? Name : undefined,
-            true
-          >
+        ? ConflictArbiter<
+          readonly [Extract<K, string>],
+          ConstraintScope<Fields[K]["metadata"]["uniqueConstraint"]>,
+          Fields[K]["metadata"]["uniqueConstraint"] extends { readonly name?: infer Name extends string } ? Name : undefined,
+          true
+        >
         : never
     : never
 }[keyof Fields], ConflictArbiter>
@@ -178,20 +182,33 @@ type NormalizeArbiterColumns<Columns> =
       : never
 
 type OptionColumns<Spec extends TableOptionSpec> =
-  Spec extends { readonly columns?: infer Columns } ? NormalizeArbiterColumns<Columns> : never
+  Spec extends { readonly keys: infer Keys extends readonly IndexKeySpec[] }
+    ? [Keys] extends [readonly { readonly kind: "column" }[]]
+      ? { readonly [I in keyof Keys]: Keys[I] extends { readonly column: infer Column extends string } ? Column : never }
+      : never
+    : Spec extends { readonly columns?: infer Columns } ? NormalizeArbiterColumns<Columns> : never
 
 type OptionName<Spec extends TableOptionSpec> =
   Spec extends { readonly name: infer Name extends string } ? Name : undefined
 
+// PostgreSQL infers an index from the set of its column keys. Repeated
+// keys remain in the DDL, but each conflict column is written only once.
+type IndexColumns<Keys extends readonly string[], Seen extends readonly string[] = readonly []> =
+  Keys extends readonly [infer K extends string, ...infer Rest extends string[]]
+    ? IndexColumns<Rest, K extends Seen[number] ? Seen : readonly [...Seen, K]>
+    : Extract<Seen, ColumnList>
+
 type ConflictArbiterFromOption<Spec extends TableOptionSpec> =
   OptionColumns<Spec> extends infer Columns extends ColumnList
-    ? HasBroadColumns<Columns> extends true
-      ? never
-      : Spec extends { readonly kind: "primaryKey" | "unique" }
-        ? Spec extends { readonly deferrable: true } ? never
-          : ConflictArbiter<Columns, "unconditional", OptionName<Spec>, true>
+    ? Spec extends { readonly kind: "primaryKey" | "unique" }
+      // A widened selector cannot prove uniqueness. It can still collide
+      // with an immediate index, so keep a possible deferrable key visible.
+      ? ConstraintScope<Spec> extends "deferrable"
+        ? ConflictArbiter<Columns, "deferrable", OptionName<Spec>, true>
+        : HasBroadColumns<Columns> extends true ? never : ConflictArbiter<Columns, "unconditional", OptionName<Spec>, true>
+      : HasBroadColumns<Columns> extends true ? never
         : Spec extends { readonly kind: "index"; readonly unique: true }
-          ? ConflictArbiter<Columns, Spec extends { readonly predicate: DdlExpressionLike } ? "partial" : "unconditional", OptionName<Spec>, false>
+          ? ConflictArbiter<IndexColumns<Columns>, Spec extends { readonly predicate: DdlExpressionLike } ? "partial" : "unconditional", OptionName<Spec>, false>
           : never
     : never
 
@@ -450,9 +467,11 @@ export type MissingSelfGeneric = "Missing `Self` generic - use `class Self exten
 /** Bound columns keyed by field name for a particular table. */
 export type BoundColumns<
   Name extends string,
-  Fields extends TableFieldMap
+  Fields extends TableFieldMap,
+  SchemaName extends string | undefined = string | undefined,
+  BaseName extends string = Name
 > = {
-  readonly [K in keyof Fields]: BoundColumnFrom<Fields[K], Name, Extract<K, string>>
+  readonly [K in keyof Fields]: BoundColumnFrom<Fields[K], Name, Extract<K, string>, BaseName, SchemaName>
 }
 
 /** Derived runtime schemas exposed by a table definition. */
@@ -487,10 +506,11 @@ interface TableState<
   Kind extends TableKind = "schema",
   SchemaName extends string | undefined = DefaultSchemaName,
   ConflictArbiters extends ConflictArbiter = InlineConflictArbiters<Fields>,
-  CheckDialects extends string = string
+  CheckDialects extends string = string,
+  BaseName extends string = Name
 > {
   readonly name: Name
-  readonly baseName: string
+  readonly baseName: BaseName
   readonly schemaName: SchemaName
   readonly fields: Fields
   readonly primaryKey: readonly PrimaryKeyColumns[]
@@ -513,26 +533,31 @@ export type TableDefinition<
   Kind extends TableKind = "schema",
   SchemaName extends string | undefined = DefaultSchemaName,
   ConflictArbiters extends ConflictArbiter = InlineConflictArbiters<Fields>,
-  CheckDialects extends string = string
+  CheckDialects extends string = string,
+  BaseName extends string = Name
 > = TableOptionPipe<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects> & Pipeable & {
   readonly name: Name
-  readonly columns: BoundColumns<Name, Fields>
+  readonly columns: BoundColumns<Name, Fields, SchemaName, BaseName>
   readonly schemas: TableSchemas<Name, Fields, PrimaryKeyColumns> & AnyTableSchemas
-  readonly [TypeId]: TableState<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects>
+  readonly [TypeId]: TableState<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects, BaseName>
   readonly [Plan.TypeId]: Plan.State<
-    BoundColumns<Name, Fields>,
+    BoundColumns<Name, Fields, SchemaName, BaseName>,
     never,
     Record<Name, Plan.Source<Name, "required", TrueFormula>>,
     TableDialect<Fields>
   >
   readonly [OptionsSymbol]: readonly TableOptionSpec[]
   readonly [DeclaredOptionsSymbol]: readonly TableOptionSpec[]
-} & BoundColumns<Name, Fields> & Plan.RowSet<
-    BoundColumns<Name, Fields>,
+} & BoundColumns<Name, Fields, SchemaName, BaseName> & Plan.RowSet<
+    BoundColumns<Name, Fields, SchemaName, BaseName>,
     never,
     Record<Name, Plan.Source<Name, "required", TrueFormula>>,
     TableDialect<Fields>
   >
+
+// Subclasses own name, length and prototype. Table metadata also has a
+// fixed set of static properties. All SQL fields stay available on .columns.
+const classProperties = ["name", "length", "prototype", "columns", "schemas", "tableName", "pipe"] as const
 
 /**
  * Static class-based table definition.
@@ -547,11 +572,11 @@ export type TableClassStatic<
   SchemaName extends string | undefined = DefaultSchemaName,
   ConflictArbiters extends ConflictArbiter = InlineConflictArbiters<Fields>
 > = (abstract new (...args: any[]) => any) & Pipeable & {
-  readonly columns: BoundColumns<Name, Fields>
+  readonly columns: BoundColumns<Name, Fields, SchemaName>
   readonly schemas: TableSchemas<Name, Fields, PrimaryKeyColumns>
   readonly [TypeId]: TableState<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters>
   readonly [Plan.TypeId]: Plan.State<
-    BoundColumns<Name, Fields>,
+    BoundColumns<Name, Fields, SchemaName>,
     never,
     Record<Name, Plan.Source<Name, "required", TrueFormula>>,
     TableDialect<Fields>
@@ -560,12 +585,17 @@ export type TableClassStatic<
   readonly [DeclaredOptionsSymbol]?: readonly TableOptionSpec[]
   readonly [options]?: ClassDeclaredTableOptions<Fields>
   readonly tableName: Name
-} & BoundColumns<Name, Fields> & Plan.RowSet<
-    BoundColumns<Name, Fields>,
+} & Omit<BoundColumns<Name, Fields, SchemaName>, typeof classProperties[number]> & Plan.RowSet<
+    BoundColumns<Name, Fields, SchemaName>,
     never,
     Record<Name, Plan.Source<Name, "required", TrueFormula>>,
     TableDialect<Fields>
   >
+
+export type DeclaredConflictArbiters<Table extends AnyTable> =
+  Table extends { readonly [options]: infer Options extends DeclaredTableOptions }
+    ? { [I in keyof Options]: ConflictArbiterFromOption<Options[I]["option"]> }[number]
+    : never
 
 type CheckRequirementsOf<Table extends AnyTable> =
   Table extends { readonly [options]: infer Options extends DeclaredTableOptions }
@@ -693,9 +723,10 @@ const attachPipe = <Value extends object>(value: Value): Value => {
 type BuildArtifacts<
   Name extends string,
   Fields extends TableFieldMap,
-  PrimaryKeyColumns extends keyof Fields & string
+  PrimaryKeyColumns extends keyof Fields & string,
+  SchemaName extends string | undefined = DefaultSchemaName
 > = {
-  readonly columns: BoundColumns<Name, Fields>
+  readonly columns: BoundColumns<Name, Fields, SchemaName>
   readonly normalizedOptions: readonly TableOptionSpec[]
   readonly primaryKey: readonly PrimaryKeyColumns[]
   readonly conflictArbiters: readonly ConflictArbiter[]
@@ -705,34 +736,27 @@ const conflictArbitersFromOptions = (
   options: readonly TableOptionSpec[]
 ): readonly ConflictArbiter[] =>
   options.flatMap((option): readonly ConflictArbiter[] => {
-    if (typeof option !== "object" || option === null) {
-      return []
+    if (option?.kind === "primaryKey" || option?.kind === "unique") {
+      if (!option.columns?.length) return []
+      return [{
+        columns: option.columns, scope: option.deferrable ? "deferrable" : "unconditional",
+        name: option.name, constraint: true
+      }]
     }
-    if (!("columns" in option) || !Array.isArray(option.columns) || option.columns.length === 0) {
-      return []
-    }
-    switch (option.kind) {
-      case "primaryKey":
-      case "unique":
-        if (option.deferrable) return []
-        return [{
-          columns: option.columns as ColumnList,
-          scope: "unconditional",
-          name: option.name,
-          constraint: true
-        }]
-      case "index":
-        return option.unique === true
-          ? [{
-            columns: option.columns as ColumnList,
-            scope: option.predicate === undefined ? "unconditional" : "partial",
-            name: option.name,
-            constraint: false
-          }]
-          : []
-      default:
-        return []
-    }
+    if (option?.kind !== "index" || !option.unique) return []
+    // PostgreSQL key modifiers replace columns. An expression key cannot
+    // participate in the column-only conflict target API.
+    const columns = option.keys
+      ? option.keys.flatMap(key => key.kind === "column" ? [key.column] : [])
+      : option.columns
+    if (option.keys && columns?.length !== option.keys.length) return []
+    if (!columns?.length) return []
+    return [{
+      columns: [...new Set(columns)] as unknown as ColumnList,
+      scope: option.predicate === undefined ? "unconditional" : "partial",
+      name: option.name,
+      constraint: false
+    }]
   })
 
 const buildArtifacts = <
@@ -744,16 +768,17 @@ const buildArtifacts = <
   fields: Fields,
   declaredOptions: readonly TableOptionSpec[],
   schemaName: SchemaName,
+  baseName: string,
   casing?: Casing.Options
-): BuildArtifacts<Name, Fields, keyof Fields & string> => {
+): BuildArtifacts<Name, Fields, keyof Fields & string, SchemaName> => {
   const normalizedOptions = [...collectInlineOptions(fields), ...declaredOptions]
   validateFieldDialects(name, fields)
   validateOptions(name, fields, normalizedOptions)
   const primaryKey = resolvePrimaryKeyColumns(fields, declaredOptions) as readonly (keyof Fields & string)[]
   const conflictArbiters = conflictArbitersFromOptions(normalizedOptions)
   const columns = Object.fromEntries(
-    Object.entries(fields).map(([key, column]) => [key, bindColumn(name, key, column, name, schemaName, casing)])
-  ) as BoundColumns<Name, Fields>
+    Object.entries(fields).map(([key, column]) => [key, bindColumn(name, key, column, baseName, schemaName, casing)])
+  ) as BoundColumns<Name, Fields, SchemaName>
   return {
     columns,
     normalizedOptions,
@@ -762,12 +787,16 @@ const buildArtifacts = <
   }
 }
 
+type SchemaSource<Name extends string, Fields extends TableFieldMap, Keys extends keyof Fields & string> = {
+  readonly [TypeId]: TableState<Name, Fields, Keys, TableKind, string | undefined, ConflictArbiter, string, string>
+}
+
 const getSchemaCache = <
   Name extends string,
   Fields extends TableFieldMap,
   PrimaryKeyColumns extends keyof Fields & string
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, any> | TableClassStatic<Name, Fields, PrimaryKeyColumns, any>
+  table: SchemaSource<Name, Fields, PrimaryKeyColumns>
 ): TableSchemaCache<Name, Fields, PrimaryKeyColumns> => {
   const target = table as {
     [SchemaCacheSymbol]?: TableSchemaCache<Name, Fields, PrimaryKeyColumns>
@@ -789,7 +818,7 @@ const deriveTableSchema = <
   Fields extends TableFieldMap,
   PrimaryKeyColumns extends keyof Fields & string
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, any> | TableClassStatic<Name, Fields, PrimaryKeyColumns, any>,
+  table: SchemaSource<Name, Fields, PrimaryKeyColumns>,
   variant: Variant
 ): TableSchemas<Name, Fields, PrimaryKeyColumns>[Variant] => {
   const state = table[TypeId]
@@ -809,7 +838,7 @@ const schemaFor = <
   Fields extends TableFieldMap,
   PrimaryKeyColumns extends keyof Fields & string
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, any> | TableClassStatic<Name, Fields, PrimaryKeyColumns, any>,
+  table: SchemaSource<Name, Fields, PrimaryKeyColumns>,
   variant: Variant
 ): TableSchemas<Name, Fields, PrimaryKeyColumns>[Variant] => {
   const cache = getSchemaCache(table)
@@ -827,7 +856,7 @@ export function selectSchema<
   Fields extends TableFieldMap,
   PrimaryKeyColumns extends keyof Fields & string
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, any> | TableClassStatic<Name, Fields, PrimaryKeyColumns, any>
+  table: SchemaSource<Name, Fields, PrimaryKeyColumns>
 ): Schema.ConstraintDecoder<SelectRow<Name, Fields>, never> {
   return schemaFor(table, "select") as Schema.ConstraintDecoder<SelectRow<Name, Fields>, never>
 }
@@ -837,7 +866,7 @@ export function insertSchema<
   Fields extends TableFieldMap,
   PrimaryKeyColumns extends keyof Fields & string
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, any> | TableClassStatic<Name, Fields, PrimaryKeyColumns, any>
+  table: SchemaSource<Name, Fields, PrimaryKeyColumns>
 ): Schema.ConstraintDecoder<InsertRow<Name, Fields>, never> {
   return schemaFor(table, "insert") as Schema.ConstraintDecoder<InsertRow<Name, Fields>, never>
 }
@@ -847,7 +876,7 @@ export function updateSchema<
   Fields extends TableFieldMap,
   PrimaryKeyColumns extends keyof Fields & string
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, any> | TableClassStatic<Name, Fields, PrimaryKeyColumns, any>
+  table: SchemaSource<Name, Fields, PrimaryKeyColumns>
 ): Schema.ConstraintDecoder<UpdateRow<Name, Fields, PrimaryKeyColumns>, never> {
   return schemaFor(table, "update") as Schema.ConstraintDecoder<UpdateRow<Name, Fields, PrimaryKeyColumns>, never>
 }
@@ -857,7 +886,7 @@ const schemasFor = <
   Fields extends TableFieldMap,
   PrimaryKeyColumns extends keyof Fields & string
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, any> | TableClassStatic<Name, Fields, PrimaryKeyColumns, any>
+  table: SchemaSource<Name, Fields, PrimaryKeyColumns>
 ): TableSchemas<Name, Fields, PrimaryKeyColumns> => {
   const cache = getSchemaCache(table)
   if (cache.schemas !== undefined) {
@@ -887,7 +916,7 @@ const defineSchemasGetter = <
   Fields extends TableFieldMap,
   PrimaryKeyColumns extends keyof Fields & string
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, any>
+  table: SchemaSource<Name, Fields, PrimaryKeyColumns>
 ): void => {
   Object.defineProperty(table, "schemas", {
     configurable: true,
@@ -918,7 +947,7 @@ const makeTable = <
   const resolvedSchemaName = schemaMode === "explicit"
     ? schemaName
     : ("public" as SchemaName)
-  const artifacts = buildArtifacts(name, fields, declaredOptions, resolvedSchemaName, casing)
+  const artifacts = buildArtifacts(name, fields, declaredOptions, resolvedSchemaName, baseName, casing)
   const dialect = resolveFieldDialect(fields)
   const table = attachPipe(Object.create(TableProto))
   table.name = name
@@ -956,10 +985,6 @@ const makeTable = <
   }
   return table
 }
-
-const extractDeclaredOptions = (
-  declaredOptions: DeclaredTableOptions | undefined
-): readonly TableOptionSpec[] => declaredOptions?.map((option) => option.option) ?? []
 
 const applyDeclaredOptions = <
   Table extends TableDefinition<any, any, any, "schema", any>
@@ -1029,7 +1054,7 @@ const ensureClassArtifacts = <
     classOptions
   )
   const artifacts = {
-    columns: table.columns,
+    columns: table[Plan.TypeId].selection,
     normalizedOptions: table[OptionsSymbol],
     primaryKey: table[TypeId].primaryKey as readonly PrimaryKeyColumns[],
     conflictArbiters: table[TypeId].conflictArbiters
@@ -1213,7 +1238,8 @@ export const withSchema = <
   Table[typeof TypeId]["kind"],
   SchemaName,
   Table[typeof TypeId]["conflictArbiters"][number],
-  TableCheckDialects<Table>
+  TableCheckDialects<Table>,
+  Table[typeof TypeId]["baseName"]
 > => {
   const state = table[TypeId]
   return makeTable(
@@ -1232,7 +1258,8 @@ export const withSchema = <
     Table[typeof TypeId]["kind"],
     SchemaName,
     Table[typeof TypeId]["conflictArbiters"][number],
-    TableCheckDialects<Table>
+    TableCheckDialects<Table>,
+    Table[typeof TypeId]["baseName"]
   >
 }
 
@@ -1249,9 +1276,10 @@ export const alias = <
   PrimaryKeyColumns extends keyof Fields & string,
   SchemaName extends string,
   ConflictArbiters extends ConflictArbiter,
-  AliasName extends string
+  AliasName extends string,
+  BaseName extends string = Name
 >(
-  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, SchemaName, ConflictArbiters> | TableClassStatic<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters>,
+  table: TableDefinition<Name, Fields, PrimaryKeyColumns, any, SchemaName, ConflictArbiters, string, BaseName> | TableClassStatic<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters>,
   aliasName: LiteralStringInput<AliasName>
 ): TableDefinition<
   AliasName,
@@ -1259,12 +1287,14 @@ export const alias = <
   PrimaryKeyColumns,
   "alias",
   SchemaName,
-  ConflictArbiters
+  ConflictArbiters,
+  string,
+  BaseName
 > => {
   const state = table[TypeId]
   const columns = Object.fromEntries(
     Object.entries(state.fields).map(([key, column]) => [key, bindColumn(aliasName as AliasName, key, column as AnyColumnDefinition, state.baseName, state.schemaName, state.casing)])
-  ) as BoundColumns<AliasName, Fields>
+  ) as BoundColumns<AliasName, Fields, SchemaName, BaseName>
   const aliased = attachPipe(Object.create(TableProto))
   aliased.name = aliasName as AliasName
   aliased.columns = columns
@@ -1352,15 +1382,15 @@ export function Class<
         }
 
         static get [TypeId]() {
-          const declaredOptions = extractDeclaredOptions((this as unknown as TableClassStatic<Name, Fields>)[options])
-          const normalizedOptions = [...collectInlineOptions(fields), ...declaredOptions]
+          const owner = this
           return {
             name,
             baseName: name,
             schemaName: resolvedSchemaName,
             fields,
             primaryKey: resolvePrimaryKeyColumns(fields, collectInlineOptions(fields)),
-            conflictArbiters: conflictArbitersFromOptions(normalizedOptions),
+            // Resolve selectors only once the class has supplied its options.
+            get conflictArbiters() { return ensureClassArtifacts(owner as any).conflictArbiters },
             kind: "schema"
           }
         }
@@ -1391,6 +1421,7 @@ export function Class<
       }
 
       for (const key of Object.keys(fields)) {
+        if (classProperties.some(property => property === key)) continue
         Object.defineProperty(TableClassBase, key, {
           enumerable: true,
           configurable: true,
@@ -1424,29 +1455,39 @@ const referenceFromSelection = <Selection extends AnyColumnSelection>(selection:
   }
 }
 
-type SelectionSpec<Kind extends "primaryKey" | "unique" | "index", Selection extends AnyColumnSelection> = {
+export type SelectionSpec<Kind extends "primaryKey" | "unique" | "index", Selection extends AnyColumnSelection> = {
   readonly kind: Kind
   readonly columns: SelectedColumns<Selection>
 }
 
+// Keep the callable selector nameable when a consumer exports it separately
+// from its table. Inlining the intersection exposes private table symbols.
+export type SelectedOption<T extends SchemaTableDefinition, Spec extends TableOptionSpec> =
+  (Spec extends IndexSpec ? IndexOption<Spec, T> : TableOption<Spec, T>) &
+  ((table: T) => ApplyOption<T, Spec>)
+
 // A captured column still belongs to its original table. Only a selector
 // whose table is unknown until application can be reused across tables.
-type SelectionOwner<Selection extends AnyColumnSelection> =
-  Selection extends readonly AnyBoundColumn[] ? Selection[number][typeof BoundColumnTypeId]["tableName"]
-    : Selection extends AnyBoundColumn ? Selection[typeof BoundColumnTypeId]["tableName"] : never
-
-type SelectionTable<Selection extends AnyColumnSelection> =
-  string extends SelectionOwner<Selection> ? SchemaTableDefinition
-    : TableDefinition<SingleTableName<SelectionOwner<Selection>>, any, any, "schema", any, any>
+type SelectionTable<
+  Selection extends AnyColumnSelection,
+  Column extends AnyBoundColumn = Selection extends readonly AnyBoundColumn[] ? Selection[number] : Extract<Selection, AnyBoundColumn>,
+  Owner extends string = Column[typeof BoundColumnTypeId]["tableName"]
+> = string extends Owner ? SchemaTableDefinition
+  : TableDefinition<
+      SingleTableName<Owner | Column[typeof BoundColumnTypeId]["baseTableName"]>, any, any, "schema",
+      SingleTableName<NonNullable<Column[typeof ExpressionAst.TypeId]["schemaName"]>>, any
+    > & { readonly columns: Readonly<Record<ColumnNameOfBound<Column>, unknown>> }
 
 type SelectionInput = AnyColumnSelection | ((table: SchemaTableDefinition) => AnyColumnSelection)
 
-const resolveSelection = (table: SchemaTableDefinition, selection: SelectionInput): AnyColumnSelection => {
+export const resolveSelection = (table: SchemaTableDefinition, selection: SelectionInput): AnyColumnSelection => {
   const selected = typeof selection === "function" ? selection(table) : selection
   const owner = table[TypeId]
   for (const column of selectionArray(selected)) {
     const bound = column[BoundColumnTypeId]
-    if (bound.tableName !== owner.name || bound.baseTableName !== owner.baseName || bound.schemaName !== owner.schemaName) {
+    if (bound.tableName !== owner.name || bound.baseTableName !== owner.baseName ||
+      bound.schemaName !== owner.schemaName || !Object.hasOwn(owner.fields, bound.columnName) ||
+      !Casing.sameColumnNames(bound, owner)) {
       throw new Error(`Column '${bound.tableName}.${bound.columnName}' does not belong to table '${owner.name}'`)
     }
   }
@@ -1480,8 +1521,7 @@ export function primaryKey<
   const Selection extends KeySelection<Table> = KeySelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<SelectionSpec<"primaryKey", Selection>, Table> &
-  ((table: Table) => ApplyOption<Table, SelectionSpec<"primaryKey", Selection>>)
+): SelectedOption<Table, SelectionSpec<"primaryKey", Selection>>
 export function primaryKey<
   const Selection extends AnyColumnSelection
 >(
@@ -1510,8 +1550,7 @@ export function unique<
   const Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<SelectionSpec<"unique", Selection>, Table> &
-  ((table: Table) => ApplyOption<Table, SelectionSpec<"unique", Selection>>)
+): SelectedOption<Table, SelectionSpec<"unique", Selection>>
 export function unique<
   const Selection extends AnyColumnSelection
 >(
@@ -1535,19 +1574,56 @@ export function unique(
     : selectionOption("unique", columns!)(tableOrColumns)
 }
 
+// Propagate the outer table through the option pipe so a replacement key
+// selector sees that table's columns even after another index modifier.
+type IndexSpec = Extract<TableOptionSpec, { readonly kind: "index" }>
+// Detached selectors contribute their declared input to every modifier.
+// Inline selectors get the concrete input from the enclosing table pipe.
+type IndexTransform<
+  Context extends SchemaTableDefinition, Table extends Context, From extends IndexSpec, To extends IndexSpec,
+  Input extends SchemaTableDefinition = SchemaTableDefinition extends Context ? Table : Context
+> = (option: TableOption<From, Input>) => TableOption<To, Input>
+
+export type AppliedIndex<Table extends SchemaTableDefinition, Spec extends IndexSpec> =
+  TableOption<Spec, Table> & ((table: OptionInputTable<Table, Spec>) => ApplyOption<Table, Spec>)
+
+export type IndexOption<Spec extends IndexSpec, Context extends SchemaTableDefinition> = {
+  pipe<Table extends Context, A extends IndexSpec>(
+    first: IndexTransform<Context, Table, Spec, A>
+  ): AppliedIndex<Table, A>
+  pipe<Table extends Context, A extends IndexSpec, B extends IndexSpec>(
+    first: IndexTransform<Context, Table, Spec, A>, second: IndexTransform<Context, Table, A, B>
+  ): AppliedIndex<Table, B>
+  pipe<Table extends Context, A extends IndexSpec, B extends IndexSpec, C extends IndexSpec>(
+    first: IndexTransform<Context, Table, Spec, A>, second: IndexTransform<Context, Table, A, B>, third: IndexTransform<Context, Table, B, C>
+  ): AppliedIndex<Table, C>
+  pipe<Table extends Context, A extends IndexSpec, B extends IndexSpec, C extends IndexSpec, D extends IndexSpec>(
+    first: IndexTransform<Context, Table, Spec, A>, second: IndexTransform<Context, Table, A, B>,
+    third: IndexTransform<Context, Table, B, C>, fourth: IndexTransform<Context, Table, C, D>
+  ): AppliedIndex<Table, D>
+  pipe<Table extends Context, A extends IndexSpec, B extends IndexSpec, C extends IndexSpec, D extends IndexSpec, E extends IndexSpec>(
+    first: IndexTransform<Context, Table, Spec, A>, second: IndexTransform<Context, Table, A, B>,
+    third: IndexTransform<Context, Table, B, C>, fourth: IndexTransform<Context, Table, C, D>, fifth: IndexTransform<Context, Table, D, E>
+  ): AppliedIndex<Table, E>
+  pipe<Table extends Context, A extends IndexSpec, B extends IndexSpec, C extends IndexSpec, D extends IndexSpec, E extends IndexSpec, F extends IndexSpec>(
+    first: IndexTransform<Context, Table, Spec, A>, second: IndexTransform<Context, Table, A, B>,
+    third: IndexTransform<Context, Table, B, C>, fourth: IndexTransform<Context, Table, C, D>,
+    fifth: IndexTransform<Context, Table, D, E>, sixth: IndexTransform<Context, Table, E, F>
+  ): AppliedIndex<Table, F>
+} & TableOption<Spec, Context>
+
 /** Declares a table-level index. */
 export function index<
   Table extends SchemaTableDefinition,
   const Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<SelectionSpec<"index", Selection>, Table> &
-  ((table: Table) => ApplyOption<Table, SelectionSpec<"index", Selection>>)
+): SelectedOption<Table, SelectionSpec<"index", Selection>>
 export function index<
   const Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
-): TableOption<SelectionSpec<"index", Selection>, SelectionTable<Selection>>
+): IndexOption<SelectionSpec<"index", Selection>, SelectionTable<Selection>>
 export function index<
   Table extends SchemaTableDefinition,
   const Selection extends TableColumnSelection<NoInfer<Table>>

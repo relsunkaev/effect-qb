@@ -20,13 +20,15 @@ export interface Source<
   Name extends string = string,
   Mode extends SourceMode = SourceMode,
   PresentFormula extends PredicateFormula = PredicateFormula,
-  PresenceWitness extends string = never
+  PresenceWitness extends string = never,
+  Binding = unknown
 > {
   readonly name: Name
   readonly mode: Mode
   readonly baseName?: string
   readonly _presentFormula?: PresentFormula
   readonly _presenceWitnesses?: readonly PresenceWitness[]
+  readonly _boundTable?: Binding
 }
 
 export type AnySource = Source<string, SourceMode, PredicateFormula, string>

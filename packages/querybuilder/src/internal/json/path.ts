@@ -1,5 +1,5 @@
 import type * as Expression from "../scalar.js"
-import type { JsonPathUsageError } from "./errors.js"
+import type { CheckJsonPath } from "./errors.js"
 import type {
   JsonBuildArray as JsonBuildArrayResult,
   JsonBuildObject as JsonBuildObjectResult,
@@ -178,9 +178,7 @@ export type JsonPathCompatible<
   Root,
   PathValue extends Path<any>,
   Operation extends string = "json.get"
-> = JsonValueAtPath<Root, PathValue, Operation> extends JsonPathUsageError<any, any, any, any>
-  ? JsonValueAtPath<Root, PathValue, Operation>
-  : PathValue
+> = CheckJsonPath<JsonValueAtPath<Root, PathValue, Operation>, PathValue>
 
 export type JsonPathUpdate<
   Root,

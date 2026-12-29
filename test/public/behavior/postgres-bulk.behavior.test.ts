@@ -9,7 +9,7 @@ import * as SqlError from "effect/sql/SqlError"
 import { Column, Query, Table } from "effect-qb"
 import * as Bulk from "effect-qb/postgres/bulk"
 import * as Pg from "effect-qb/postgres"
-import { unsafeAny } from "../../helpers/unsafe.ts"
+import { unsafeAny, unsafeNever } from "../../helpers/unsafe.ts"
 
 const entries = Table.make("bulk_entries", {
   id: Column.int().pipe(Column.primaryKey),
@@ -157,4 +157,31 @@ test("extra options cannot silently turn a plain insert into a destructive upser
   })))
   expect(statements).toHaveLength(1)
   expect(statements[0]).not.toContain("on conflict")
+})
+
+test("bulk projections and updates verify the referenced table before dispatch", async () => {
+  const audit = Pg.Schema.make("audit").table("bulk_entries", { id: Column.int(), label: Column.text() })
+  const log: string[] = []
+  const writes: Effect.Effect<unknown, unknown, SqlClient.SqlClient>[] = [
+    Bulk.insert(entries, [item(1)], { returning: { id: unsafeNever(audit.id) } }),
+    Bulk.insert(entries, [item(1)], { returning: { id: unsafeNever(Query.scalar(Query.select({ id: audit.id }))) } }),
+    Bulk.upsert(entries, [item(1)], { target: "id", update: { label: unsafeNever(Query.excluded(audit.label)) } }),
+    Bulk.upsert(entries, [item(1)], { target: "id", update: { label: unsafeNever(audit.label) } })
+  ]
+  for (const write of writes) {
+    const error = await Effect.runPromise(Effect.flip(write).pipe(client(log)))
+    expect(error).toMatchObject({ _tag: "BulkInsertError", reason: "invalid-row" })
+  }
+  expect(log).not.toContain("write")
+})
+
+test("local bindings in a nested SELECT must match the referenced schema", () => {
+  const audit = Pg.Schema.make("audit").table("bulk_entries", { id: Column.int() })
+  const inner = Query.select({ id: audit.id as unknown as typeof entries.id }).pipe(Query.from(entries))
+  expect(() => Pg.Renderer.make().render(Query.select({ id: Query.scalar(inner) }))).toThrow(/does not belong/)
+  const foreign = audit.id as unknown as typeof entries.id
+  const wrapped = Query.select({ id: Query.coalesce(foreign, 0) }).pipe(Query.from(entries))
+  const filtered = Query.select({ id: entries.id }).pipe(Query.from(entries), Query.where(Query.gt(foreign, 0)))
+  expect(() => Pg.Renderer.make().render(wrapped)).toThrow(/does not belong/)
+  expect(() => Pg.Renderer.make().render(filtered)).toThrow(/does not belong/)
 })

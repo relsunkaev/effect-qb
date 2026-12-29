@@ -96,8 +96,8 @@ describe("postgres driver value mappings", () => {
       Q.from(events)
     ))
 
-    expect(rendered.sql).toContain('("driver_value_events"."amount")::text')
-    expect(rendered.sql).toContain('("driver_value_events"."happenedOn")::text')
+    expect(rendered.sql).toContain('(trim_scale("driver_value_events"."amount"))::text')
+    expect(rendered.sql).toContain('to_json("driver_value_events"."happenedOn")')
   })
 
   test("allows db type driver value mapping overrides", () => {

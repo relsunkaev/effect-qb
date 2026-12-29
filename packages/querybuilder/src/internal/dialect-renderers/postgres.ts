@@ -1,6 +1,6 @@
 import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
-import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
-import { renderNestedQuery, scopedQuery } from "./query-scope.js"
+import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource, validateGrouping } from "./common-query.js"
+import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
 import { isJsonb, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isDomain, isArray, hasSubtype } from "../datatypes/guards.js"
@@ -18,15 +18,18 @@ import * as ExpressionAst from "../expression-ast.js"
 import { renderWindowFrame } from "../window-renderer.js"
 import * as JsonPath from "../json/path.js"
 import { renderSelectLockMode } from "../query/modifiers.js"
-import { expectConflictClause } from "../query/mutations.js"
+import { conflictConstraintName, expectConflictClause } from "../query/mutations.js"
 import { expectDdlClauseKind, expectTruncateClause, normalizeStatementFlag, normalizeStatementIdentifier, renderTransactionIsolationLevel } from "../query/statements.js"
 import {
   isJsonDbType,
+  type PostgresArrayMapping,
+  postgresArrayMapper,
   renderJsonSelectSql,
   toDriverValue
 } from "../runtime/driver-value-mapping.js"
 import type { Projection } from "../projections.js"
 import { groupingKeyOfExpression } from "../grouping-key.js"
+import { expressionChildren, expressionNode } from "../query/visitor.js"
 import * as SchemaExpression from "../schema-expression-value.js"
 import { renderReferentialAction, validateOptions, type DdlExpressionLike, type TableOptionSpec } from "../table-options.js"
 import * as Casing from "../casing.js"
@@ -263,10 +266,11 @@ const renderNumericExpression = (
   state: RenderState,
   dialect: SqlDialect
 ): string => {
+  const ast = expressionNode(expression)
+  if (ast.kind === "literal" && typeof ast.value === "number" && expression[Expression.TypeId].dbType.kind === "real") {
+    return renderProjectedExpression(expression, state, dialect)
+  }
   const rendered = renderExpression(expression, state, dialect)
-  const ast = (expression as Expression.Any & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.Any
-  })[ExpressionAst.TypeId]
   return dialect.name === "postgres" && ast.kind === "literal"
     ? `cast(${rendered} as ${renderCastType(dialect, expression[Expression.TypeId].dbType)})`
     : rendered
@@ -389,6 +393,11 @@ const renderPostgresJsonValue = (
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
   })[ExpressionAst.TypeId]
   if (ast.kind === "literal" || ast.kind === "parameter") {
+    // Date literals represent SQL timestamps. JSON.stringify would append
+    // a UTC designator even when the expression has no time zone.
+    if (ast.kind === "literal" && ast.value instanceof Date) {
+      return `to_jsonb(${renderProjectedExpression(value, state, dialect)})`
+    }
     // PostgreSQL expects JSON text, including quotes around string scalars.
     const json = ast.kind === "parameter" ? { ...ast.value, jsonValue: true } : JSON.stringify(ast.value)
     return `cast(${dialect.renderLiteral(json, state)} as jsonb)`
@@ -411,7 +420,7 @@ const renderJsonInputExpression = (
     return renderPostgresJsonValue(expression, state, dialect)
   }
   return renderJsonSelectSql(
-    renderExpression(expression, state, dialect),
+    renderExpression(expression, state, dialect, "json"),
     expressionDriverContext(expression, state, dialect)
   )
 }
@@ -936,23 +945,27 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
     case "insert": {
       const insertAst = ast as QueryAst.Ast<Record<string, unknown>, any, "insert">
       const targetSource = insertAst.into!
-      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
       const conflict = expectConflictClause(insertAst.conflict)
+      if (conflict) state = withConflictAlias(state, targetSource.tableName, dialect)
+      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
       sql = `insert into ${target} ${renderInsertSource(insertAst, state, dialect)}`
       if (conflict) {
         if (dialect.name === "standard") {
           throw new Error("Unsupported standard insert conflict")
         }
         const targetCasingState = stateWithTableCasing(state, targetSource.source)
-        const conflictValueState = { ...targetCasingState, allowExcluded: true }
+        const conflictValueState = { ...state, excludedTarget: targetSource.source as Table.AnyTable }
         const updateValues = (conflict.values ?? []).map((entry) =>
           `${quoteColumn(entry.columnName, state, dialect, targetSource.tableName)} = ${renderExpression(entry.value, conflictValueState, dialect)}`
         ).join(", ")
         if (dialect.name === "postgres") {
           const targetSql = conflict.target?.kind === "constraint"
-            ? ` on conflict on constraint ${dialect.quoteIdentifier(Casing.applyCategory(targetCasingState.casing, "constraints", conflict.target.name))}`
+            ? ` on conflict on constraint ${dialect.quoteIdentifier(conflictConstraintName(
+                conflictValueState.excludedTarget, conflict.target.name,
+                name => Casing.applyCategory(targetCasingState.casing, "constraints", name)
+              ))}`
             : conflict.target?.kind === "columns"
-              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${conflict.target.where ? ` where ${renderExpression(conflict.target.where, targetCasingState, dialect)}` : ""}`
+              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${conflict.target.where ? ` where ${renderExpression(conflict.target.where, state, dialect)}` : ""}`
               : " on conflict"
           sql += targetSql
           sql += conflict.action === "doNothing"
@@ -1102,6 +1115,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
         throw new Error(`Unsupported merge statement for ${dialect.name}`)
       }
       const mergeAst = ast as QueryAst.Ast<Record<string, unknown>, any, "merge">
+      validateGrouping(mergeAst, [])
       const targetSource = mergeAst.target!
       const usingSource = mergeAst.using!
       const merge = mergeAst.merge!
@@ -1283,11 +1297,18 @@ export const renderSourceReference = (
 export const renderExpression = (
   expression: Expression.Any,
   state: RenderState,
-  dialect: SqlDialect
+  dialect: SqlDialect,
+  target?: "client" | "json"
 ): string => {
+  const db = target && expression[Expression.TypeId]?.dbType
+  const map = db && arrayElement(db)
+    ? postgresArrayMapper(expressionDriverContext(expression, state, dialect), target === "json")
+    : undefined
+  const sql = typeof map === "string"
+    ? `(${renderExpressionSql(expression, state, dialect)})::${map}`
+    : renderExpressionSql(expression, state, dialect, map)
   // PostgreSQL compares the parameter positions as part of the grouped
   // expression. Reusing the expression must reuse its slots in this scope.
-  const sql = renderExpressionSql(expression, state, dialect)
   const groups = state.groupedSql
   if (!groups?.size || !sql.includes("\0")) return sql
   const key = groupingKeyOfExpression(expression)
@@ -1298,10 +1319,78 @@ export const renderExpression = (
   return sql
 }
 
+// DISTINCT must see native values even if two values map to identical text.
+// A correlated subquery can map its ordered result without changing NULL to [].
+// A constant has no outer reference, so keep its aggregate in the original scope.
+const mapArrayAfterAggregation = (ast: ExpressionAst.Any): boolean => {
+  if (ast.kind === "window") return false
+  if (ast.kind !== "function" || ast.name !== "array_agg") return true
+  if (!ast.modifiers?.distinct) return false
+  let arg = expressionNode(ast.args[0]!)
+  while (arg.kind === "cast" || arg.kind === "collate") arg = expressionNode(arg.value)
+  return arg.kind !== "literal" && arg.kind !== "parameter"
+}
+
+// PostgreSQL assigns each aggregate to its own query level. A reference in a
+// sibling expression cannot keep count(1) or array_agg(constant) correlated.
+const changesScope = (value: Expression.Any): boolean => {
+  const node = expressionNode(value)
+  if (node.kind === "window") return true
+  if (ExpressionAst.isAggregateCall(node)) return !Object.keys(value[Expression.TypeId].dependencies).length
+  let unsafe = false
+  expressionChildren(node, child => {
+    if (child && !unsafe) unsafe = changesScope(child)
+  }, () => {})
+  return unsafe
+}
+
+// generate_subscripts tracks each dimension separately. unnest would silently
+// flatten matrices. Keep unexpected ranks intact for the JSON decoder to reject.
+const mapArray = (sql: string, map: PostgresArrayMapping): string => {
+  const indexes = Array.from({ length: map.rank }, (_, i) => `[i${i + 1}]`).join("")
+  let array = map.item(`q.items${indexes}`)
+  for (let i = map.rank; i > 0; i--) {
+    array = `array(select ${array} from generate_subscripts(q.items, ${i}) i${i} order by i${i})`
+  }
+  const mapped = map.text
+    ? `case when array_ndims(q.items) = ${map.rank} then ${array} else q.items::text[] end`
+    : `case when q.items is not null then ${array} end`
+  return `(select ${mapped} from (select ${sql} as items) q)`
+}
+
+const arrayElement = (db: Expression.DbType.Any): Expression.DbType.Any | undefined =>
+  isDomain(db) ? arrayElement(db.base) : isArray(db) ? db.element : undefined
+
+// PostgreSQL cannot infer an empty array's type inside a transport subquery.
+// Bind the encoded items separately so that JSON objects reach the JSON driver
+// mapping and SQL nulls remain distinct from JSON strings.
+const bindArray = (value: unknown, db: Expression.DbType.Any, state: RenderState, dialect: SqlDialect): string => {
+  const element = arrayElement(db)
+  const sql = element && Array.isArray(value)
+    ? `array[${value.map(item => bindArray(item, element, state, dialect)).join(", ")}]`
+    : dialect.renderLiteral(value, state, element ? {} : { dbType: db })
+  return `cast(${sql} as ${postgresParameterType(db)})`
+}
+
+// Portable numeric literals have a real witness but render as float8, even
+// through derived columns. An untyped array parameter lets lag/lead infer
+// the actual SQL type from their first argument, including an explicit real[].
+const bindWindowArray = (value: unknown, db: Expression.DbType.Any, state: RenderState, dialect: SqlDialect): string => {
+  if (!isArray(db) || db.element.kind !== "real" || !Array.isArray(value)) return bindArray(value, db, state, dialect)
+  const items = value.map(item => {
+    const encoded = toDriverValue(item, { dialect: dialect.name, dbType: db.element, valueMappings: state.valueMappings })
+    if (encoded === null) return "NULL"
+    if (typeof encoded === "number") return Object.is(encoded, -0) ? "-0" : String(encoded)
+    return `"${String(encoded).replace(/["\\]/g, "\\$&")}"`
+  })
+  return dialect.renderLiteral(`{${items.join(",")}}`, state)
+}
+
 const renderExpressionSql = (
   expression: Expression.Any,
   state: RenderState,
-  dialect: SqlDialect
+  dialect: SqlDialect,
+  mapArrayItem?: PostgresArrayMapping
 ): string => {
   const rawAst = (expression as Expression.Any & {
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
@@ -1311,6 +1400,37 @@ const renderExpressionSql = (
     return jsonSql
   }
   const ast = rawAst as ExpressionAst.Any
+  // Apply transport at the result boundary, never in a CTE, predicate, or
+  // ORDER BY. Keep windows and aggregates in their original query scope.
+  if (mapArrayItem && (ast.kind === "coalesce" || ast.kind === "case")) {
+    // Preserve the branch predicates in the caller's SELECT. Only the
+    // array-valued alternatives need element transport.
+    return renderCommonExpression(expression, state, {
+      ...dialect,
+      renderExpression(value) {
+        return arrayElement(value[Expression.TypeId].dbType)
+          ? renderExpressionSql(value, state, dialect, mapArrayItem)
+          : renderExpression(value, state, dialect)
+      }
+    })
+  }
+  if (mapArrayItem && ast.kind === "cast" && isArray(ast.target) &&
+      ast.value[Expression.TypeId].kind !== "scalar" && isArray(ast.value[Expression.TypeId].dbType)) {
+    // PostgreSQL casts arrays element by element. Carry that cast to the
+    // transport boundary, after any native DISTINCT and ordering.
+    let element = ast.target.element
+    while (isArray(element)) element = element.element
+    const type = renderCastType(dialect, element)
+    return renderExpressionSql(ast.value, state, dialect, {
+      ...mapArrayItem, item: sql => mapArrayItem.item(`cast(${sql} as ${type})`)
+    })
+  }
+  if (mapArrayItem && mapArrayAfterAggregation(ast)) {
+    if (changesScope(expression)) {
+      throw new TypeError("Project the native array in a subquery before mapping its elements")
+    }
+    return mapArray(renderExpressionSql(expression, state, dialect), mapArrayItem)
+  }
   const renderComparisonOperator = (operator: unknown): "=" | "<>" | "<" | "<=" | ">" | ">=" =>
     ({
       eq: "=",
@@ -1330,13 +1450,6 @@ const renderExpressionSql = (
       const type = postgresParameterType(dbType)
       return `cast(${dialect.renderLiteral(ast.value, state)} as ${type})`
     }
-    case "excluded":
-      if (state.allowExcluded !== true) {
-        throw new Error("excluded(...) is only supported inside insert conflict handlers")
-      }
-      return dialect.name === "mysql"
-        ? `values(${quoteColumn(ast.columnName, state, dialect)})`
-        : `excluded.${quoteColumn(ast.columnName, state, dialect)}`
     case "cast":
       return `cast(${renderExpression(expectValueExpression("cast", ast.value), state, dialect)} as ${renderCastType(dialect, ast.target)})`
     case "collate":
@@ -1352,6 +1465,7 @@ const renderExpressionSql = (
         // JSON constructors and aggregates use the same stored representation.
         // PostgreSQL's polymorphic array_agg and object keys need typed literals.
         const args = ast.args.map((arg, index) => {
+          if (mapArrayItem && name === "array_agg") return mapArrayItem.item(renderNumericExpression(arg, state, dialect))
           if (!name.startsWith("json") || index !== ast.args.length - 1) return renderNumericExpression(arg, state, dialect)
           const json = renderJsonInputExpression(arg, state, dialect)
           // DISTINCT requires an exact argument match. A JSON cast or a custom
@@ -1506,6 +1620,9 @@ const renderExpressionSql = (
       return `(${renderExpression(left, state, dialect)} ${operator} all (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
     }
     case "window": {
+      const argument = (value: Expression.Any) => mapArrayItem
+        ? renderExpressionSql(value, state, dialect, mapArrayItem)
+        : renderExpression(value, state, dialect)
       const partitionBy = ast.partitionBy as readonly Expression.Any[]
       const orderBy = ast.orderBy as readonly {
         readonly value: Expression.Any
@@ -1534,22 +1651,29 @@ const renderExpressionSql = (
         case "denseRank":
           return `dense_rank() over (${renderSpecification()})`
         case "over":
-          return `${renderExpression(ast.value as Expression.Any, state, dialect)} over (${renderSpecification()})`
+          return `${argument(ast.value as Expression.Any)} over (${renderSpecification()})`
         case "lag":
         case "lead": {
-          const args = [renderExpression(ast.value as Expression.Any, state, dialect)]
+          const args = [argument(ast.value as Expression.Any)]
           if (ast.offset !== undefined) {
             args.push(renderExpression(ast.offset, state, dialect))
           }
           if (ast.defaultValue !== undefined) {
-            args.push(renderExpression(ast.defaultValue, state, dialect))
+            const node = expressionNode(ast.defaultValue)
+            const db = ast.defaultValue[Expression.TypeId].dbType
+            if (arrayElement(db) && node.kind === "literal" && !node.encodingFailure) {
+              const context = expressionDriverContext(ast.defaultValue, state, dialect)
+              const bind = mapArrayItem ? bindArray : bindWindowArray
+              const sql = bind(toDriverValue(node.value, context), db, state, dialect)
+              args.push(mapArrayItem ? mapArray(sql, mapArrayItem) : sql)
+            } else args.push(argument(ast.defaultValue))
           }
           return `${ast.function}(${args.join(", ")}) over (${renderSpecification()})`
         }
         case "firstValue":
-          return `first_value(${renderExpression(ast.value as Expression.Any, state, dialect)}) over (${renderSpecification()})`
+          return `first_value(${argument(ast.value as Expression.Any)}) over (${renderSpecification()})`
         case "lastValue":
-          return `last_value(${renderExpression(ast.value as Expression.Any, state, dialect)}) over (${renderSpecification()})`
+          return `last_value(${argument(ast.value as Expression.Any)}) over (${renderSpecification()})`
       }
       break
     }

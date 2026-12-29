@@ -78,7 +78,8 @@ export type RoutineExpression<
   Aggregate extends boolean,
   ReadOnly extends boolean = boolean,
   Name extends string = string,
-  SqlSchema extends string = string
+  SqlSchema extends string = string,
+  Parameters extends readonly PgType[] = readonly PgType[]
 > = AstBackedExpression<
   Scalar.RuntimeOfDbType<Result>,
   Result,
@@ -94,6 +95,7 @@ export type RoutineExpression<
     readonly resultNullability: Mode
     readonly aggregateCall: Aggregate
     readonly arguments: Expressions<Values>
+    readonly parameterTypes: Parameters
     readonly extension?: string
   }
 >
@@ -109,7 +111,7 @@ export interface Routine<
 > {
   <const Values extends readonly unknown[]>(
     ...values: Values & Inputs<Parameters, Aggregate>
-  ): RoutineExpression<Parameters extends readonly [] ? readonly [] : Values, Result, Mode, Aggregate, ReadOnly, Name, SqlSchema>
+  ): RoutineExpression<Parameters extends readonly [] ? readonly [] : Values, Result, Mode, Aggregate, ReadOnly, Name, SqlSchema, Parameters>
 }
 
 const argument = (value: unknown, dbType: PgType, aggregate: boolean): Scalar.Any => {
@@ -198,6 +200,7 @@ export const routine = <
       dialect: "postgres",
       routineName,
       aggregateCall: aggregate,
+      parameterTypes: parameters,
       routineSchema: schema ?? "",
       ...format(signature.map(({ db, target }, i) => typedArgument(args[i]!, db, target)), schema),
       ...(extension === undefined ? {} : { extension }),

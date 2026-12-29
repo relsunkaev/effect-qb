@@ -93,7 +93,9 @@ export const expression = <
   Kind extends "scalar" ? KindOfValues<Values> : Kind,
   DependenciesOfValues<Values>
 > & {
-  readonly [ExpressionAst.TypeId]: ExpressionAst.CustomSqlNode<Values>
+  readonly [ExpressionAst.TypeId]: ExpressionAst.CustomSqlNode<Values> & {
+    readonly aggregateCall: Kind extends "aggregate" ? true : false
+  }
 } => {
   const expressions = values.filter((value): value is Expression.Any =>
     Expression.TypeId in value)
@@ -108,12 +110,13 @@ export const expression = <
       expressions[0]?.[Expression.TypeId].dialect ??
       options.dbType.dialect
     ) as NormalizeDialect<DialectOfValues<Values, Db>>,
-    kind: (options.kind ?? mergeAggregationManyRuntime(expressions)) as Kind extends "scalar"
+    kind: (options.kind === "aggregate" || options.kind === "window" ? options.kind : mergeAggregationManyRuntime(expressions)) as Kind extends "scalar"
       ? KindOfValues<Values>
       : Kind,
     dependencies: mergeManyDependencies(expressions)
   }, {
     kind: "customSql",
+    aggregateCall: options.kind === "aggregate",
     strings: [...strings],
     values
   }) as never

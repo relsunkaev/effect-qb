@@ -81,25 +81,33 @@ export type SelectRow<
   [K in keyof Fields]: BrandedSelectType<Fields[K], TableName, Extract<K, string>>
 }>
 
+// An omitted field like toString exposes the inherited Object function.
+// A string index checks only supplied fields, so it accepts that omission
+// without admitting a supplied function in place of a SQL value.
+type WriteRow<R, Optional> = [Optional & keyof Object] extends [never] ? R : R | (
+  { [K in keyof R]: R[K] | (K extends Optional & keyof Object ? Object[K] : never) } &
+  Readonly<Record<string, R[keyof R]>>
+)
+
 /** Insert payload derived from a table field map. */
 export type InsertRow<
   TableName extends string,
   Fields extends TableFieldMap
-> = Simplify<
+> = WriteRow<Simplify<
   { [K in RequiredInsertKeys<Fields>]: BrandedInsertType<Fields[K], TableName, Extract<K, string>> } &
     { [K in OptionalInsertKeys<Fields>]?: BrandedInsertType<Fields[K], TableName, Extract<K, string>> }
->
+>, OptionalInsertKeys<Fields>>
 
 /** Update payload derived from a table field map and primary key. */
 export type UpdateRow<
   TableName extends string,
   Fields extends TableFieldMap,
   PrimaryKey extends keyof Fields
-> = Simplify<
+> = WriteRow<Simplify<
   Partial<{
     [K in UpdateKeys<Fields, PrimaryKey>]: BrandedUpdateType<Fields[K], TableName, Extract<K, string>>
   }>
->
+>, UpdateKeys<Fields, PrimaryKey>>
 
 const selectSchema = (
   column: AnyColumnDefinition

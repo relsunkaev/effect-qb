@@ -4,9 +4,21 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
-- Stream inserts into PostgreSQL with `Pg.Bulk.insertSink`. Batch inserts and upserts can return a typed selection of the rows written.
-- Filter, deduplicate and order aggregate inputs. PostgreSQL also supports collecting arrays, JSON, objects and text, and computing continuous percentiles.
-- Preserve unique conflict keys in table pipes and reject deferrable constraints and ambiguous composite targets for upserts.
+## 0.29.0 - 2026-12-29
+
+### PostgreSQL bulk writes
+
+- Stream inserts with `Pg.Bulk.insertStream` or compose a sink with `Pg.Bulk.insertSink`. Choose one transaction per import or per batch. Concurrent producers can use the PostgreSQL executor on the same transaction.
+- Insert or upsert arrays with a typed `returning` selection. Statements account for the bind parameters in updates and returned expressions as well as the input rows.
+- Keep unique keys through table pipes and reject deferrable constraints and ambiguous composite targets for upserts.
+
+### Aggregates and result types
+
+- Filter, deduplicate and order aggregate inputs. PostgreSQL can collect arrays, JSON, objects and text, and compute continuous percentiles.
+- Preserve stored JSON values, including large integers encoded as strings, and track nullable and missing fields through nested projections.
+- Reduce repeated TypeScript inference in predicates and common table expressions.
+
+See [bulk writes and aggregates](https://github.com/relsunkaev/effect-qb/blob/main/docs/bulk-and-aggregates.md) for a complete example. `effect-db` ships with the matching `effect-qb` dependency and CLI version.
 
 ## 0.28.1 - 2026-12-29
 

@@ -2,7 +2,8 @@ import { pipeArguments,type Pipeable } from "effect/Pipeable"
 import * as Schema from "effect/Schema"
 import * as ExpressionAst from "../expression-ast.js"
 import * as JsonPath from "../json/path.js"
-import { withJsonPathAccess } from "../json/path-access.js"
+import { isJsonExpression, withJsonPathAccess } from "../json/path-access.js"
+import { commonBranchType } from "../runtime/branch-type.js"
 import { normalizeDbValue } from "../runtime/normalize.js"
 import { isJsonDbType } from "../runtime/driver-value-mapping.js"
 import * as Expression from "../scalar.js"
@@ -32,9 +33,16 @@ export const excludedColumn = <Dialect extends string>(dialect: Dialect) =>
     readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode
   }>(value: Value): AstBackedExpression<
     Expression.RuntimeOf<Value>, Expression.DbTypeOf<Value>, Expression.NullabilityOf<Value>, Dialect, "scalar", never,
-    ExpressionAst.ExcludedNode<Value[typeof ExpressionAst.TypeId]["columnName"], Value[typeof ExpressionAst.TypeId]["tableName"]>
+    ExpressionAst.ExcludedNode<
+      Value[typeof ExpressionAst.TypeId]["columnName"],
+      Value[typeof ExpressionAst.TypeId]["tableName"],
+      Value[typeof ExpressionAst.TypeId]["schemaName"],
+      Value[typeof ExpressionAst.TypeId]["baseTableName"]
+    >
   > => {
-    const { columnName, tableName } = value[ExpressionAst.TypeId]
+    const column = value?.[ExpressionAst.TypeId]
+    if (column?.kind !== "column") throw new TypeError("excluded(...) expects a bound column")
+    const { columnName, tableName, schemaName, baseTableName, casing } = column
     const state = value[Expression.TypeId]
     return CoreQuery.makeExpression({
       runtime: undefined as Expression.RuntimeOf<Value>,
@@ -43,7 +51,7 @@ export const excludedColumn = <Dialect extends string>(dialect: Dialect) =>
       driverValueMapping: state.driverValueMapping,
       nullability: state.nullability as Expression.NullabilityOf<Value>,
       dialect, kind: "scalar", dependencies: {}
-    }, { kind: "excluded", columnName, tableName })
+    }, { kind: "excluded", columnName, tableName, schemaName, baseTableName, casing })
   }
 
 export const retargetLiteralExpression = (
@@ -101,6 +109,11 @@ export const flattenVariadicBooleanExpressions = <
   return flattened
 }
 
+export const windowInputs = (values: readonly Expression.Any[]): readonly Expression.Any[] => {
+  if (values.some(value => value[Expression.TypeId].kind === "window")) throw new TypeError("Window functions cannot be nested")
+  return values
+}
+
 export const mergeWindowExpressions = (
   value: Expression.Any | undefined,
   partitionBy: readonly Expression.Any[],
@@ -108,12 +121,12 @@ export const mergeWindowExpressions = (
 ): readonly Expression.Any[] => {
   if (value) {
     const node = (value as { readonly [ExpressionAst.TypeId]?: ExpressionAst.Any })[ExpressionAst.TypeId]
-    if (node && ("withinGroup" in node && node.withinGroup ||
-      "modifiers" in node && (node.modifiers?.distinct || node.modifiers?.orderBy))) {
+    if (!node || !ExpressionAst.isAggregateCall(node)) throw new TypeError("OVER requires an aggregate call")
+    if ("withinGroup" in node && node.withinGroup || node.modifiers?.distinct || node.modifiers?.orderBy) {
       throw new TypeError("OVER does not support DISTINCT, local ordering or WITHIN GROUP")
     }
   }
-  return [...(value ? [value] : []), ...partitionBy, ...orderBy.map((term) => term.value)]
+  return windowInputs([...(value ? [value] : []), ...partitionBy, ...orderBy.map((term) => term.value)])
 }
 
 export const driverValueMapping = <Db extends Expression.DbType.Any>(
@@ -126,12 +139,6 @@ export const driverValueMapping = <Db extends Expression.DbType.Any>(
 
 export const isExpressionValue = (value: unknown): value is Expression.Any =>
   value !== null && typeof value === "object" && Expression.TypeId in value
-
-export const isJsonExpressionValue = (value: unknown): value is JsonExpressionLike<any> =>
-  isExpressionValue(value) && (() => {
-    const dbType = value[Expression.TypeId].dbType as { readonly variant?: string; readonly kind?: string }
-    return dbType.variant === "json" || dbType.variant === "jsonb" || dbType.kind === "json" || dbType.kind === "jsonb"
-  })()
 
 /** Constructors preserve JSON operands. Explicit conversions change the stored variant. */
 export function jsonInput<D extends string, Value extends JsonValueInput>(
@@ -147,7 +154,7 @@ export function jsonInput(
   dbType: Expression.DbType.Json<any, any>,
   conversion?: "jsonToJson" | "jsonToJsonb"
 ): Expression.Any {
-  if (isJsonExpressionValue(value) && (!conversion || jsonDbTypeOf(value).variant === dbType.variant)) {
+  if (isJsonExpression(value) && (!conversion || jsonDbTypeOf(value).variant === dbType.variant)) {
     return value
   }
   if (!isExpressionValue(value)) {
@@ -206,6 +213,9 @@ export const isExactJsonPathValue = (segments: readonly JsonPath.CanonicalSegmen
 export const jsonDbTypeOf = <Base extends JsonExpressionLike<any>>(
   base: Base
 ): JsonDbOfExpression<Base> => base[Expression.TypeId].dbType as JsonDbOfExpression<Base>
+
+export const branchType = (values: readonly Expression.Any[], fallback = values[0]!) =>
+  commonBranchType(values.map(value => value[Expression.TypeId]), fallback[Expression.TypeId])
 
 export const resolveCoalesceNullabilityRuntime = (
   values: readonly Expression.Any[]
@@ -367,12 +377,13 @@ export const bindDialectInputs = <
     makeDialectColumn(profile.dialect, name, dbType, nullable)
 
   const toDialectExpression = <Value extends CoreQuery.ExpressionInput>(
-    value: Value
+    value: Value,
+    context?: "source"
   ): DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> => {
     if (value !== null && typeof value === "object" && Expression.TypeId in value) {
       return value as DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
     }
-    return literal(value as Extract<Value, CoreQuery.LiteralValue>) as unknown as DialectAsExpression<
+    return makeDialectLiteral(profile, value as Extract<Value, CoreQuery.LiteralValue>, context) as unknown as DialectAsExpression<
       Value,
       Dialect,
       TextDb,

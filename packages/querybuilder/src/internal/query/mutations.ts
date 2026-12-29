@@ -1,10 +1,13 @@
+import * as Casing from "../casing.js"
 import { isArray } from "../datatypes/guards.js"
-import type { AssignmentClause, InsertSourceClause } from "./ast.js"
+import type { ColumnNode, ExcludedNode } from "../expression-ast.js"
+import type { AssignmentClause, ConflictTargetClause, InsertSourceClause } from "./ast.js"
 import { isExpressionValue, toMutationValueExpression } from "./dsl-runtime.js"
-import { makeRuntimePlan, getAst, getQueryState, currentRequiredList } from "./plan.js"
+import { makeRuntimePlan, getAst, getQueryState, currentRequiredList, sourceInputs } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
+import { normalizeColumnList } from "../table-options.js"
 import * as Table from "../table.js"
 import { normalizeStatementFlag } from "./statements.js"
 
@@ -13,10 +16,8 @@ type DslMutationRuntimeContext = {
     readonly dialect: string
   }
   readonly toDialectExpression: (value: any) => Expression.Any
-  readonly buildConflictTarget: (target: any, input: any) => any
   readonly mutationTargetClauses: (target: any) => readonly any[]
   readonly mutationAvailableSources: (target: any) => Record<string, any>
-  readonly normalizeConflictColumns: (target: any, columns: string | readonly string[]) => readonly string[]
   readonly targetSourceDetails: (target: any) => { readonly sourceName: string; readonly sourceBaseName: string }
   readonly sourceDetails: (source: any) => { readonly sourceName: string; readonly sourceBaseName: string }
 }
@@ -31,27 +32,99 @@ export const expectConflictClause = <
   conflict: Conflict
 ): Conflict => conflict
 
-type TargetColumns = Table.AnyTable & Record<string, Expression.Any>
+// Constructor properties such as name and length can shadow a class table's
+// bound columns. The row set always contains the complete SQL selection.
+const targetColumns = (table: Table.AnyTable): Record<string, Expression.Any> => table[Plan.TypeId].selection
 type MutationRow = Record<string, unknown>
 
-const writableColumns = (target: Table.AnyTable, record: MutationRow, action: "insert" | "update") => {
+export const assertInsertColumn = (table: Table.AnyTable, node: ColumnNode | ExcludedNode, defaults?: Casing.Options) => {
+  const target = table[Table.TypeId]
+  if (node.tableName !== target.name || node.baseTableName !== target.baseName ||
+    (node.schemaName ?? "public") !== (target.schemaName ?? "public") ||
+    !Object.hasOwn(target.fields, node.columnName) || !Casing.sameColumnNames(node, target, defaults)) {
+    throw new TypeError(`Column '${node.tableName}.${node.columnName}' does not belong to the insert target`)
+  }
+}
+
+type ConflictColumns = string | readonly string[]
+type ConflictInput = ConflictColumns | { readonly columns: ConflictColumns; readonly where?: Query.PredicateInput } |
+  { readonly constraint: string }
+
+// Check logical names when building the plan and physical names once the
+// renderer's casing is known. Other constraints can be managed externally.
+export const conflictConstraintName = (table: Table.AnyTable, name: string, physical = (key: string) => key) => {
+  const result = physical(name)
+  if (table[Table.TypeId].conflictArbiters.some(key =>
+    key.scope === "deferrable" && key.name !== undefined && physical(key.name) === result)) {
+    throw new TypeError("A deferrable constraint cannot be a conflict target")
+  }
+  return result
+}
+
+const conflictClause = (
+  table: Table.AnyTable, input: ConflictInput, asExpression: DslMutationRuntimeContext["toDialectExpression"]
+): ConflictTargetClause => {
+  const target = typeof input === "string" || !("columns" in input || "constraint" in input)
+    ? { columns: input }
+    : input
+  const keys = table[Table.TypeId].conflictArbiters
+  if ("constraint" in target) {
+    return { kind: "constraint", name: conflictConstraintName(table, target.constraint) }
+  }
+  const columns = normalizeColumnList(target.columns)
+  const names = new Set(columns)
+  const matches = keys.filter(key => key.columns.length === names.size && key.columns.every(column => names.has(column)))
+  // PostgreSQL infers all matching indexes, even when just one is deferrable.
+  if (names.size !== columns.length || matches.some(key => key.scope === "deferrable") ||
+    !matches.some(key => key.scope === "unconditional" || target.where !== undefined)) {
+    throw new TypeError("Conflict target must match a primary key, non-deferrable unique constraint or unique index")
+  }
+  return target.where === undefined
+    ? { kind: "columns", columns }
+    : { kind: "columns", columns, where: asExpression(target.where) }
+}
+
+// A destination column can share a name with an inherited JavaScript
+// property. Only the original object member is evidence of omission.
+const inheritedMember = (record: MutationRow, name: string, value: unknown) =>
+  Object.hasOwn(Object.prototype, name) && !Object.hasOwn(record, name) &&
+  (value === Reflect.get(Object.prototype, name, record) ||
+    (name === "constructor" && typeof value === "function" && value.prototype &&
+      Object.prototype.isPrototypeOf.call(value.prototype, record)))
+
+// Read each field once. Getters and proxies can supply declared values even
+// when neither Object.keys nor the "in" operator reports the property.
+export const readMutationRow = (record: MutationRow, fields: readonly string[], omitUndefined = false) => {
+  const result: MutationRow = Object.create(null)
+  for (const name of new Set([...Object.keys(record), ...fields])) {
+    const value = record[name]
+    if (value === undefined && (omitUndefined || !(name in record))) continue
+    if (inheritedMember(record, name, value)) continue
+    result[name] = value
+  }
+  return result
+}
+
+const writableValues = (target: Table.AnyTable, record: MutationRow, action: "insert" | "update") => {
   Table.assertWritable(target)
   if (record === null || typeof record !== "object" || Array.isArray(record)) {
     throw new Error(`${action} values must be a record`)
   }
   const { fields } = target[Table.TypeId]
-  const columns = Object.keys(record)
-  for (const name of columns) {
+  const values = readMutationRow(record, Object.keys(fields))
+  for (const name of Object.keys(values)) {
     if (!Object.hasOwn(fields, name)) throw new Error(`unknown ${action} column '${name}'`)
     if (fields[name]!.metadata.generated) throw new Error(`cannot write to generated column '${name}'`)
   }
-  return columns
+  return values
 }
 
 const assignmentsFor = (
-  target: TargetColumns, values: MutationRow, action: "insert" | "update", tableName?: string
+  target: Table.AnyTable, record: MutationRow, action: "insert" | "update", tableName?: string
 ): readonly AssignmentClause[] => {
-  const columns = writableColumns(target, values, action)
+  const values = writableValues(target, record, action)
+  const bound = targetColumns(target)
+  const columns = Object.keys(values)
   // Multi-table UPDATE needs at least one assignment across all targets.
   if (action === "update" && tableName === undefined && columns.length === 0) {
     throw new Error("UPDATE requires at least one assignment")
@@ -59,12 +132,12 @@ const assignmentsFor = (
   return columns.map(columnName => ({
     ...(tableName === undefined ? {} : { tableName }),
     columnName,
-    value: toMutationValueExpression(values[columnName], target[columnName]!)
+    value: toMutationValueExpression(values[columnName], bound[columnName]!)
   }))
 }
 
-const insertColumns = (target: Table.AnyTable, record: MutationRow): [string, ...string[]] => {
-  const [head, ...tail] = writableColumns(target, record, "insert")
+const insertColumns = (values: MutationRow): [string, ...string[]] => {
+  const [head, ...tail] = Object.keys(values)
   if (head === undefined) throw new Error("insert source requires at least one column")
   return [head, ...tail]
 }
@@ -72,30 +145,34 @@ const insertColumns = (target: Table.AnyTable, record: MutationRow): [string, ..
 const insertQuery = (target: Table.AnyTable, source: Query.Plan.Any): InsertSourceClause => {
   const kind = getQueryState(source)?.statement
   if (kind !== "select" && kind !== "set") throw new Error("expected a SELECT, VALUES or UNNEST as the INSERT source")
-  const selection: MutationRow = source[Plan.TypeId].selection
-  const columns = insertColumns(target, selection)
+  const selection = writableValues(target, source[Plan.TypeId].selection, "insert")
+  const columns = insertColumns(selection)
   if (!columns.every(key => isExpressionValue(selection[key]))) throw new Error("INSERT source requires a flat projection")
   return { kind: "query", columns, query: source }
 }
 
-const insertRows = (target: TargetColumns, first: MutationRow, rest: readonly MutationRow[]): InsertSourceClause => {
-  const columns = insertColumns(target, first)
+const insertRows = (target: Table.AnyTable, first: MutationRow, rest: readonly MutationRow[]): InsertSourceClause => {
+  const firstRow = writableValues(target, first, "insert")
+  const bound = targetColumns(target)
+  const columns = insertColumns(firstRow)
   // Align by key even when rows were constructed in different property orders.
   const normalize = (row: MutationRow) => ({
     values: columns.map(columnName => ({
       columnName,
-      value: toMutationValueExpression(row[columnName], target[columnName]!)
+      value: toMutationValueExpression(row[columnName], bound[columnName]!)
     }))
   })
-  return { kind: "values", columns, rows: [normalize(first), ...rest.map(normalize)] }
+  return { kind: "values", columns, rows: [normalize(firstRow), ...rest.map(normalize)] }
 }
 
-const insertArrays = (target: TargetColumns, input: Record<string, readonly unknown[]>): InsertSourceClause => {
-  const columns = insertColumns(target, input)
-  const values = columns.map(columnName => ({ columnName, values: input[columnName]! }))
+const insertArrays = (target: Table.AnyTable, input: Record<string, readonly unknown[]>): InsertSourceClause => {
+  const arrays = writableValues(target, input, "insert") as typeof input
+  const bound = targetColumns(target)
+  const columns = insertColumns(arrays)
+  const values = columns.map(columnName => ({ columnName, values: arrays[columnName]! }))
   // PostgreSQL UNNEST flattens multidimensional arrays and cannot transport SQL
   // expressions. Preserve row boundaries and target codecs via ordinary VALUES.
-  if (values.some(entry => isArray(target[entry.columnName]![Expression.TypeId].dbType)
+  if (values.some(entry => isArray(bound[entry.columnName]![Expression.TypeId].dbType)
     || entry.values.some(isExpressionValue))) {
     const row = (i: number) => Object.fromEntries(values.map(entry => [entry.columnName, entry.values[i]]))
     return insertRows(target, row(0), values[0]!.values.slice(1).map((_, i) => row(i + 1)))
@@ -146,6 +223,29 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     const currentAst = getAst(plan)
     const currentQuery = getQueryState(plan)
     const target = currentQuery.target
+    // Never replace a field concealed by a proxy with a database default.
+    // Fields added normally after the source was captured stay out of it.
+    const values = source?.kind === "values" ? source.rows : source?.values
+    const inputs = sourceInputs.get(values)
+    if (inputs) {
+      const snapshot = source.kind === "values" ? values[0] : values
+      for (const key of Object.keys(target[Table.TypeId].fields)) {
+        if (Object.hasOwn(snapshot, key)) continue
+        for (const row of inputs) {
+          // The target is known only now. A revoked proxy cannot establish
+          // whether this column is omitted or would silently lose a value.
+          let hidden: boolean
+          try {
+            const value = row[key]
+            hidden = (value !== undefined || key in row || Object.hasOwn(row, key)) &&
+              !inheritedMember(row, key, value) && !Object.getOwnPropertyNames(row).includes(key)
+          } catch (cause) {
+            throw new TypeError(`Insert source must remain readable until column '${key}' is checked`, { cause })
+          }
+          if (hidden) throw new TypeError(`Insert source must expose column '${key}'`)
+        }
+      }
+    }
     const insertSource: InsertSourceClause = source?.kind === "values"
       ? insertRows(target, source.rows[0], source.rows.slice(1))
       : source?.kind === "unnest"
@@ -175,12 +275,8 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       const current = plan[Plan.TypeId]
       const currentAst = getAst(plan)
       const currentQuery = getQueryState(plan)
-      const insertTarget = currentAst.into!.source as TargetColumns
-      const conflictTarget = expectConflictClause({
-        kind: "conflict",
-        action: "doNothing",
-        target: ctx.buildConflictTarget(insertTarget, target)
-      }).target
+      const insertTarget = currentAst.into!.source as Table.AnyTable
+      const conflictTarget = conflictClause(insertTarget, target, ctx.toDialectExpression)
       const updateAssignments = options.update !== undefined
         ? assignmentsFor(insertTarget, options.update, "update")
         : []
@@ -222,14 +318,15 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     const targets = ctx.mutationTargetClauses(target)
     const primaryTarget = targets[0]!
     const targetNames = new Set(targets.map((entry: any) => entry.tableName))
-    if (Array.isArray(target)) {
-      for (const name of Object.keys(values)) {
+    const rows = Array.isArray(target) ? readMutationRow(values, [...targetNames]) : undefined
+    if (rows) {
+      for (const name of Object.keys(rows)) {
         if (!targetNames.has(name)) throw new Error(`unknown update target '${name}'`)
       }
     }
-    const assignments = Array.isArray(target)
+    const assignments = rows
       ? targets.flatMap(({ source, tableName }) =>
-          assignmentsFor(source, Object.hasOwn(values, tableName) ? (values as Record<string, MutationRow>)[tableName]! : {}, "update", tableName))
+          assignmentsFor(source, Object.hasOwn(rows, tableName) ? rows[tableName] as MutationRow : {}, "update", tableName))
       : assignmentsFor(target, values, "update")
     if (assignments.length === 0) throw new Error("UPDATE requires at least one assignment")
     const required = assignments
@@ -252,51 +349,8 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     })
   }
 
-  const upsert = (target: any, values: Record<string, unknown>, conflictColumns: string | readonly string[], updateValues?: Record<string, unknown>) => {
-    const { sourceName, sourceBaseName } = ctx.targetSourceDetails(target)
-    const assignments = assignmentsFor(target, values, "insert")
-    const updateAssignments = updateValues !== undefined ? assignmentsFor(target, updateValues, "update") : []
-    const required = [
-      ...assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies)),
-      ...updateAssignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
-    ]
-    return makeRuntimePlan({
-      selection: {},
-      required: required.filter((name, index, list) => name !== sourceName && list.indexOf(name) === index),
-      available: {
-        [sourceName]: {
-          name: sourceName,
-          mode: "required",
-          baseName: sourceBaseName
-        }
-      },
-      dialect: target[Plan.TypeId].dialect
-    }, {
-      kind: "insert",
-      select: {},
-      into: {
-        kind: "from",
-        tableName: sourceName,
-        baseTableName: sourceBaseName,
-        source: target
-      },
-      values: assignments,
-      conflict: {
-        kind: "conflict",
-        target: {
-          kind: "columns",
-          columns: ctx.normalizeConflictColumns(target, conflictColumns) as readonly [string, ...string[]]
-        },
-        action: updateAssignments.length > 0 ? "doUpdate" : "doNothing",
-        values: updateAssignments.length > 0 ? updateAssignments : undefined
-      }
-    }, {
-      capabilities: "write",
-      statement: "insert",
-      target,
-      insertSource: "ready"
-    })
-  }
+  const upsert = (target: any, values: MutationRow, columns: string | readonly string[], update?: MutationRow) =>
+    onConflict(columns, { update })(insert(target, values))
 
   const delete_ = (target: any) => {
     const targets = ctx.mutationTargetClauses(target)

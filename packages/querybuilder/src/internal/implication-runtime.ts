@@ -13,6 +13,7 @@ import {
   trueFormula
 } from "./predicate/runtime.js"
 import type { SourceLike } from "./query/plan.js"
+import type { projectionScope, ProjectionScope } from "./projection-model.js"
 
 export interface ImplicationScope {
   readonly assumptions: PredicateFormula
@@ -33,9 +34,14 @@ export const presentFormulaOfSource = (source: Plan.Source): PredicateFormula =>
 export const presenceWitnessesOfSource = (source: Plan.Source): ReadonlySet<string> =>
   new Set(source._presenceWitnesses ?? [])
 
+// Only the lateral source needs to bring in projection decoding. Its
+// dependencies become known when it is joined, not when it is declared.
+export const LateralScopeId = Symbol()
+
 const collectPresenceWitnesses = (
   selection: unknown,
-  output: Set<string>
+  output: Set<string>,
+  resolve?: ProjectionScope["source"]
 ): void => {
   if (typeof selection !== "object" || selection === null) {
     return
@@ -43,17 +49,21 @@ const collectPresenceWitnesses = (
   if (Expression.TypeId in selection && ExpressionAst.TypeId in selection) {
     const expression = selection as AstBackedExpression
     const ast = expression[ExpressionAst.TypeId]
-    if (ast.kind === "column" && expression[Expression.TypeId].nullability === "never") {
+    if (ast.kind === "column" && (resolve?.(expression)?.nullability ?? expression[Expression.TypeId].nullability) === "never") {
       output.add(columnPredicateKey(ast.tableName, ast.columnName))
     }
     return
   }
   for (const value of Object.values(selection as Record<string, unknown>)) {
-    collectPresenceWitnesses(value, output)
+    collectPresenceWitnesses(value, output, resolve)
   }
 }
 
-export const presenceWitnessesOfSourceLike = (source: SourceLike): readonly string[] => {
+export const presenceWitnessesOfSourceLike = (
+  source: SourceLike & { readonly [LateralScopeId]?: typeof projectionScope },
+  available: Readonly<Record<string, Plan.Source>>,
+  assumptions: PredicateFormula
+): readonly string[] => {
   const output = new Set<string>()
   if (typeof source !== "object" || source === null) {
     return []
@@ -63,7 +73,7 @@ export const presenceWitnessesOfSourceLike = (source: SourceLike): readonly stri
     return [...output]
   }
   if ("columns" in source) {
-    collectPresenceWitnesses((source as { readonly columns: unknown }).columns, output)
+    collectPresenceWitnesses(source.columns, output, source[LateralScopeId]?.(available, assumptions).source)
   }
   return [...output]
 }

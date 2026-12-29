@@ -1,26 +1,30 @@
 import * as Schema from "effect/Schema"
 import * as Expression from "../scalar.js"
 import * as Table from "../table.js"
-import type * as Query from "../query/plan.js"
+import * as Query from "../query/plan.js"
+import { isAggregateCall, type Any as ExpressionNode, type Subquery } from "../expression-ast.js"
 import { groupingKeyOfExpression } from "../grouping-key.js"
-import { expressionChildren, expressionNode, type QueryScope } from "../query/visitor.js"
+import { expressionChildren, expressionNode, expressionWalker, structuredSource, visitQuery, type QueryScope } from "../query/visitor.js"
 import type * as QueryAst from "../query/ast.js"
 import type { RenderState, SqlDialect, RenderedAst } from "../dialect.js"
 import { flattenSelection, type FlattenedProjection, type Projection } from "../projections.js"
 import { compileDriverEncoder, renderSelectSql } from "../runtime/driver-value-mapping.js"
+import { resultTypes } from "../runtime/branch-type.js"
 import { normalizeDbValue } from "../runtime/normalize.js"
 import { expressionDriverContext } from "./common-expression.js"
 import { renderNestedQuery, renderSqliteOperand } from "./query-scope.js"
-import { quoteColumn, stateWithTableCasing } from "./source-context.js"
+import { quoteColumn } from "./source-context.js"
 import { postgresParameterType } from "../datatypes/postgres-type.js"
 
 const selectionProjections = (fields: readonly FlattenedProjection[]): readonly Projection[] =>
   fields.map(({ expression: _, ...projection }) => projection)
 
 export const renderSetQuery: SqlDialect["renderQueryAst"] = (ast, state, dialect) => {
+  // Set comparison and deduplication must see database-native values. An
+  // operand-specific encoding would also be impossible to undo on a mixed row.
   const operand = (plan: Query.Plan.Any) => dialect.name === "sqlite"
-    ? renderSqliteOperand(plan, state, dialect).sql
-    : `(${renderNestedQuery(plan, state, dialect, state.projection).sql})`
+    ? renderSqliteOperand(plan, { ...state, projection: "server" }, dialect).sql
+    : `(${renderNestedQuery(plan, state, dialect).sql})`
   const parts = [operand(ast.setBase as Query.Plan.Any)]
   for (const entry of ast.setOperations ?? []) {
     if ((dialect.name === "standard" || dialect.name === "sqlite") && entry.all && entry.kind !== "union") {
@@ -28,7 +32,26 @@ export const renderSetQuery: SqlDialect["renderQueryAst"] = (ast, state, dialect
     }
     parts.push(entry.kind + (entry.all ? " all" : ""), operand(entry.query as Query.Plan.Any))
   }
-  return { sql: parts.join(" "), projections: selectionProjections(flattenSelection(ast.select)) }
+  const sql = parts.join(" ")
+  const projections = selectionProjections(flattenSelection(ast.select))
+  if (state.projection === "server") return { sql, projections }
+
+  // The result aliases are already resolved and must bypass physical casing.
+  const outer = { ...state, casing: undefined, sourceNames: undefined }
+  const types = resultTypes(ast)
+  let mapped = false
+  const fields = projections.map(({ alias }, index) => {
+    const column = Query.makeExpression({
+      ...types[index]!, runtime: undefined, dialect: dialect.name, kind: "scalar"
+    }, { kind: "column", tableName: "", columnName: alias })
+    const name = dialect.quoteIdentifier(alias)
+    const value = dialect.renderExpression(column, outer, dialect, "client")
+    const selected = renderSelectSql(value, expressionDriverContext(column, outer, dialect))
+    if (selected === name) return name
+    mapped = true
+    return `${selected} as ${name}`
+  })
+  return { sql: mapped ? `select ${fields.join(", ")} from (${sql}) as qb_set` : sql, projections }
 }
 
 // The PostgreSQL driver infers parameter types from JS numbers before it
@@ -111,9 +134,10 @@ export const renderInsertSource = (
   if (source?.kind === "unnest") {
     return `(${names}) ${renderUnnest(target.source as Table.AnyTable, source, state, dialect)}`
   }
-  const context = stateWithTableCasing(state, target.source)
+  // The target determines the column names above. Subqueries in the
+  // supplied values resolve their own tables against the renderer defaults.
   const row = (values: readonly QueryAst.AssignmentClause[]) =>
-    `(${values.map(entry => dialect.renderExpression(entry.value, context, dialect)).join(", ")})`
+    `(${values.map(entry => dialect.renderExpression(entry.value, state, dialect)).join(", ")})`
   const rows = source ? source.rows.map(entry => row(entry.values)).join(", ") : row(ast.values!)
   return `(${names}) values ${rows}`
 }
@@ -125,9 +149,10 @@ export const renderInsertSource = (
 export const renderProjectedExpression = (
   expression: Expression.Any,
   state: RenderState,
-  dialect: SqlDialect
+  dialect: SqlDialect,
+  target?: "client"
 ): string => {
-  const sql = dialect.renderExpression(expression, state, dialect)
+  const sql = dialect.renderExpression(expression, state, dialect, target)
   if (dialect.name !== "postgres") return sql
   const ast = expressionNode(expression)
   if (ast.kind !== "literal") return sql
@@ -139,49 +164,135 @@ export const renderProjectedExpression = (
 
 type StatementAst = QueryAst.Ast<Record<string, unknown>, string, QueryAst.QueryStatement>
 
+// An explicit aggregate fragment groups rows even though it cannot take OVER.
+const groupsRows = (node: ExpressionNode) => "aggregateCall" in node ? node.aggregateCall : isAggregateCall(node)
+
+// EXCLUDED is a pseudo-row and does not appear in table dependencies.
+const referencesExcluded = (value: Expression.Any): boolean => {
+  let found = false
+  const inspect = (_: Expression.Any, node: ExpressionNode) => { found ||= node.kind === "excluded" }
+  expressionWalker(inspect, query => query.visitQuery(query.plan, {
+    expression: (_, child, node) => inspect(child, node)
+  }))(value)
+  return found
+}
+
 // HAVING and aggregate ORDER BY expressions can turn a plain SELECT into
-// a grouped query. Each nested SELECT validates its own expressions.
-const validateGrouping = (ast: StatementAst, fields: readonly FlattenedProjection[]): void => {
+// a grouped query, as can subqueries aggregating only this SELECT's columns.
+export const validateGrouping = (ast: StatementAst, fields: readonly FlattenedProjection[]): void => {
+  const local = (name: string) => ast.kind !== "select" || name === ast.from?.tableName || ast.joins.some(join => join.tableName === name)
+  const correlated = (subquery: Subquery, check?: (value: Expression.Any) => void): boolean => {
+    let grouped = false
+    subquery.visitQuery(subquery.plan, {
+      expression(scope, value, node, windowCall) {
+        const shadowed = (name: string) => {
+          for (let owner: QueryScope | undefined = scope; owner; owner = owner.parent) {
+            if (owner.aliases.has(name)) return true
+          }
+          return false
+        }
+        if (node.kind === "column") {
+          if (check && !shadowed(node.tableName)) check(value)
+        } else if (!windowCall && groupsRows(node)) {
+          // The nearest referenced scope owns the aggregate, including
+          // references in its FILTER and ORDER BY. Its operands are grouped.
+          const names = Object.keys(value[Expression.TypeId].dependencies)
+          if (names.some(local) && !names.some(shadowed) || !names.length && ast.conflict && referencesExcluded(value)) {
+            grouped = true
+            check?.(value)
+            return false
+          }
+        }
+      }
+    })
+    return grouped
+  }
+  const groupedInput = (node: ExpressionNode): boolean => {
+    let found = false
+    expressionChildren(node, child => {
+      if (child) found ||= containsAggregate(child)
+    }, subquery => { found ||= correlated(subquery) })
+    return found
+  }
+  const containsAggregate = (value: Expression.Any): boolean => {
+    const node = expressionNode(value)
+    if (node.kind === "column" || node.kind === "literal") return false
+    if (groupsRows(node)) {
+      const names = Object.keys(value[Expression.TypeId].dependencies)
+      return !names.length || names.some(local)
+    }
+    if (node.kind === "window" && node.function === "over" && node.value) {
+      return groupedInput(expressionNode(node.value)) || node.partitionBy.some(containsAggregate) ||
+        node.orderBy.some(term => containsAggregate(term.value))
+    }
+    return groupedInput(node)
+  }
+  const sourceAggregate = ({ source }: QueryAst.FromClause | QueryAst.JoinClause): boolean => {
+    const entry = structuredSource(source)
+    if (entry?.kind === "tableFunction") return entry.args.some(containsAggregate)
+    return entry?.kind === "lateral" && correlated({ plan: entry.plan, visitQuery })
+  }
+  if (ast.from && sourceAggregate(ast.from) || ast.joins.some(sourceAggregate)) {
+    throw new TypeError("A LATERAL source or table function cannot aggregate its containing SELECT in FROM")
+  }
+  if (ast.where.some(({ predicate }) => containsAggregate(predicate)) ||
+    ast.joins.some(({ on }) => on && containsAggregate(on)) || ast.groupBy.some(containsAggregate) ||
+    ast.limit && containsAggregate(ast.limit) || ast.offset && containsAggregate(ast.offset)) {
+    throw new TypeError("Aggregates are not allowed in WHERE, JOIN ON, GROUP BY, LIMIT or OFFSET")
+  }
+  if (ast.kind !== "select") {
+    // A write has no grouping level. A nested SELECT can still own its own aggregate.
+    const conflict = ast.conflict
+    const target = conflict?.target
+    const assignment = ({ value }: QueryAst.AssignmentClause) => containsAggregate(value)
+    if (ast.merge) {
+      const { on, whenMatched, whenNotMatched } = ast.merge
+      if (containsAggregate(on) || whenMatched?.predicate && containsAggregate(whenMatched.predicate) ||
+          whenNotMatched?.predicate && containsAggregate(whenNotMatched.predicate) ||
+          whenMatched?.kind === "update" && whenMatched.values.some(assignment) || whenNotMatched?.values.some(assignment)) {
+        throw new TypeError("Aggregates are not allowed in MERGE predicates or assignments")
+      }
+    }
+    if (fields.some(({ expression }) => expression[Expression.TypeId].kind !== "scalar" || containsAggregate(expression)) ||
+        ast.set?.some(assignment) || ast.values?.some(assignment) || conflict?.values?.some(assignment) ||
+        conflict?.where && containsAggregate(conflict.where) ||
+        target?.kind === "columns" && target.where && containsAggregate(target.where)) {
+      throw new TypeError("Aggregates are not allowed in write assignments or RETURNING")
+    }
+    return
+  }
   if (!ast.groupBy.length && !ast.having.length &&
-    !fields.some(({ expression }) => expression[Expression.TypeId].kind === "aggregate") &&
-    !ast.distinctOn?.some(value => value[Expression.TypeId].kind === "aggregate") &&
-    !ast.orderBy.some(({ value }) => value[Expression.TypeId].kind === "aggregate")) return
+    !fields.some(({ expression }) => containsAggregate(expression)) &&
+    !ast.distinctOn?.some(containsAggregate) &&
+    !ast.orderBy.some(({ value }) => containsAggregate(value))) return
   const keys = new Set(ast.groupBy.map(groupingKeyOfExpression))
   const check = (value: Expression.Any | undefined): void => {
     if (!value) return
     const node = expressionNode(value)
-    if (node.kind === "count" || node.kind === "sum" || node.kind === "avg" ||
-        node.kind === "min" || node.kind === "max") {
-      if (node.value[Expression.TypeId].kind !== "scalar") throw new TypeError("Nested aggregates require a window or subquery")
+    if (groupsRows(node)) {
+      // An aggregate in an argument can belong to a different SELECT.
+      if (groupedInput(node) || (isAggregateCall(node) && "value" in node && node.value[Expression.TypeId].kind === "window")) {
+        throw new TypeError("Nested aggregates require a window or subquery")
+      }
       return
     }
     if (node.kind === "window" && node.function === "over" && node.value) {
       // The outer call is a window function, allowing an aggregate argument.
-      expressionChildren(expressionNode(node.value), check, () => {})
+      const call = expressionNode(node.value)
+      if ("modifiers" in call && call.modifiers?.filter && containsAggregate(call.modifiers.filter)) {
+        throw new TypeError("Aggregates are not allowed in FILTER")
+      }
+      expressionChildren(call, check, () => {})
       node.partitionBy.forEach(check)
       for (const term of node.orderBy) check(term.value)
       return
     }
-    if (node.kind === "function" && node.aggregateCall) return
-    if (node.kind === "customSql" && value[Expression.TypeId].kind === "aggregate") return
     if (keys.size && keys.has(groupingKeyOfExpression(value))) return
     if (node.kind === "column") {
-      if (node.tableName !== ast.from?.tableName && !ast.joins.some(join => node.tableName === join.tableName)) return
+      if (!local(node.tableName)) return
       throw new Error(`Column '${node.tableName}.${node.columnName}' must appear in GROUP BY or an aggregate`)
     }
-    expressionChildren(node, check, subquery => {
-      // Only correlated references belong to this GROUP BY. Stop at any
-      // intervening source that shadows an outer alias.
-      subquery.visitQuery(subquery.plan, {
-        expression(scope, expression, column) {
-          if (column.kind !== "column") return
-          for (let owner: QueryScope | undefined = scope; owner; owner = owner.parent) {
-            if (owner.aliases.has(column.tableName)) return
-          }
-          check(expression)
-        }
-      })
-    })
+    expressionChildren(node, check, subquery => correlated(subquery, check))
   }
   for (const { expression } of fields) check(expression)
   for (const item of ast.distinctOn ?? []) check(item)
@@ -195,10 +306,10 @@ export const renderSelectionList = (
   dialect: SqlDialect
 ): RenderedAst => {
   const flattened = flattenSelection(ast.select)
-  if (ast.kind === "select") validateGrouping(ast, flattened)
+  validateGrouping(ast, flattened)
   const projections = selectionProjections(flattened)
   const sql = flattened.map(({ expression, alias }) => {
-    const value = renderProjectedExpression(expression, state, dialect)
+    const value = renderProjectedExpression(expression, state, dialect, state.projection === "server" ? undefined : "client")
     // Driver transport belongs only at the result boundary. Derived columns,
     // views and insert-select rows must retain database-native values.
     const selected = state.projection === "server" ? value

@@ -74,7 +74,9 @@ const define = <Name extends string, Plan extends Query.Plan.Any>(
     validateIdentifier(column.alias)
     if (column.path[0] === "pipe") throw new Error("View column name 'pipe' is reserved")
   }
-  const selection = reboundedColumns(plan, name, "postgres")
+  // SELECT aliases already are the physical names of view columns.
+  const preserve = { tables: "preserve", columns: "preserve", schemas: "preserve" } as const
+  const selection = reboundedColumns(plan, name, "postgres", { baseTableName: physicalName, schemaName, casing: preserve })
   const fields = Object.fromEntries(columns.map(column => [column.alias, column]))
 
   const dependencies = new Map<string, ViewModel["dependencies"][number]>()
@@ -90,8 +92,7 @@ const define = <Name extends string, Plan extends Query.Plan.Any>(
     },
     [Table.TypeId]: {
       name, baseName: physicalName, schemaName, fields, kind: "view",
-      // SELECT aliases already are the physical names of view columns.
-      casing: { tables: "preserve", columns: "preserve", schemas: "preserve" }
+      casing: preserve
     },
     [RowSet.TypeId]: { selection, required: undefined, available: {}, dialect: "postgres" },
     [ViewTypeId]: {

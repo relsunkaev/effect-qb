@@ -1,10 +1,12 @@
+import * as Casing from "../casing.js"
 import * as Query from "../query/plan.js"
 import { renderNestedQuery } from "./query-scope.js"
 import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
 import type { RenderState, SqlDialect } from "../dialect.js"
 import { renderCustomSql } from "../custom-sql-renderer.js"
-import { quoteColumn, casedTableReferenceName } from "./source-context.js"
+import { assertInsertColumn } from "../query/mutations.js"
+import { quoteColumn, casedTableReferenceName, stateWithTableCasing } from "./source-context.js"
 import { isDomain } from "../datatypes/guards.js"
 import { isJsonDbType } from "../runtime/driver-value-mapping.js"
 
@@ -57,9 +59,12 @@ export const renderAggregate = (
 ) => {
   let sql = `${name}(${modifiers?.distinct ? "distinct " : ""}${args.join(", ")}`
   if (modifiers?.orderBy) {
-    sql += " order by " + modifiers.orderBy.map(({ value, direction, argument }) =>
-      `${argument === undefined ? dialect.renderExpression(value, state, dialect) : args[argument]} ${direction}`
-    ).join(", ")
+    sql += " order by " + modifiers.orderBy.map(({ value, direction, argument }) => {
+      // DISTINCT can reuse the SQL of an argument, but its order key must
+      // still bind to the same source. Only columns qualify for reuse.
+      const key = dialect.renderExpression(value, state, dialect)
+      return `${argument === undefined ? key : args[argument]} ${direction}`
+    }).join(", ")
   }
   return sql + ")" + renderFilter(modifiers, state, dialect)
 }
@@ -78,10 +83,31 @@ export const renderCommonExpression = (
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
   })[ExpressionAst.TypeId]
   switch (ast.kind) {
-    case "column":
+    case "excluded": {
+      if (!state.excludedTarget) throw new Error("excluded(...) is only supported inside insert conflict handlers")
+      assertInsertColumn(state.excludedTarget, ast, state.casing)
+      // Only this identifier inherits target casing. A correlated subquery
+      // must render its own tables with the original renderer settings.
+      const column = quoteColumn(ast.columnName, stateWithTableCasing(state, state.excludedTarget), dialect)
+      if (dialect.name !== "mysql") return `excluded.${column}`
+      // An unqualified VALUES(column) can bind to a local subquery column
+      // and silently yield NULL instead of the incoming value.
+      const target = state.root ? dialect.quoteIdentifier(casedTableReferenceName(ast.tableName, state)) + "." : ""
+      return `values(${target}${column})`
+    }
+    case "column": {
+      const source = state.sourceNames?.get(ast.tableName)
+      const table = source?.physical
+      if (source && (source.shadowed || ast.baseTableName !== table?.baseName ||
+        (table ? ast.schemaName !== table.schemaName || !Object.hasOwn(table.fields, ast.columnName) ||
+          (!state.rowLocalColumns && !Casing.sameColumnNames(ast, table, state.casing))
+          : !source.projected?.has(ast)))) {
+        throw new TypeError(`Column '${ast.tableName}.${ast.columnName}' does not belong to the bound table`)
+      }
       return state.rowLocalColumns || ast.tableName.length === 0
         ? quoteColumn(ast.columnName, state, dialect, ast.tableName)
         : `${dialect.quoteIdentifier(casedTableReferenceName(ast.tableName, state))}.${quoteColumn(ast.columnName, state, dialect, ast.tableName)}`
+    }
     case "parameter":
     case "literal":
       if (ast.kind === "literal" && ast.encodingFailure) throw ast.encodingFailure.cause

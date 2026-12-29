@@ -665,7 +665,14 @@ const renderJsonExpression = (
         return `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof(${baseSql})`
       }
       if (dialect.name === "mysql") {
-        return `json_type(${renderExpression(base, state, dialect)})`
+        const kind = `json_type(${renderExpression(base, state, dialect)})`
+        // Evaluate the operand once, including when it has bound parameters.
+        // The shared API returns JSON names, the dialect API returns native labels.
+        if (expression[Expression.TypeId].dbType.dialect !== "standard") return kind
+        return `(case ${kind}` +
+          " when 'INTEGER' then 'number' when 'DOUBLE' then 'number' when 'DECIMAL' then 'number'" +
+          " when 'STRING' then 'string' when 'BOOLEAN' then 'boolean' when 'ARRAY' then 'array'" +
+          " when 'OBJECT' then 'object' when 'NULL' then 'null' end)"
       }
       return undefined
     case "jsonLength":
@@ -907,7 +914,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       sql = `insert into ${target} ${renderInsertSource(insertAst, state, dialect)}`
       if (conflict) {
         const targetCasingState = stateWithTableCasing(state, targetSource.source)
-        const conflictValueState = { ...targetCasingState, allowExcluded: true }
+        const conflictValueState = { ...state, excludedTarget: targetSource.source as Table.AnyTable }
         const updateValues = (conflict.values ?? []).map((entry) =>
           `${quoteColumn(entry.columnName, state, dialect, targetSource.tableName)} = ${renderExpression(entry.value, conflictValueState, dialect)}`
         ).join(", ")
@@ -915,7 +922,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
           const targetSql = conflict.target?.kind === "constraint"
             ? ` on conflict on constraint ${dialect.quoteIdentifier(Casing.applyCategory(targetCasingState.casing, "constraints", conflict.target.name))}`
             : conflict.target?.kind === "columns"
-              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${conflict.target.where ? ` where ${renderExpression(conflict.target.where, targetCasingState, dialect)}` : ""}`
+              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${conflict.target.where ? ` where ${renderExpression(conflict.target.where, state, dialect)}` : ""}`
               : " on conflict"
           sql += targetSql
           sql += conflict.action === "doNothing"
@@ -927,10 +934,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
           sql += ` on duplicate key update ${updateValues}`
         }
       }
-      const hasReturning = Object.keys(insertAst.select as Record<string, unknown>).length > 0
-      const returning = hasReturning
-        ? renderSelectionList(insertAst, state, dialect)
-        : { sql: "", projections: [] }
+      const returning = renderSelectionList(insertAst, state, dialect)
       if (dialect.name === "mysql" && returning.sql.length > 0) {
         throw new Error("Unsupported mysql returning")
       }
@@ -998,10 +1002,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (dialect.name === "mysql" && updateAst.limit) {
         sql += ` limit ${renderMysqlMutationLimit(updateAst.limit, state, dialect)}`
       }
-      const hasReturning = Object.keys(updateAst.select as Record<string, unknown>).length > 0
-      const returning = hasReturning
-        ? renderSelectionList(updateAst, state, dialect)
-        : { sql: "", projections: [] }
+      const returning = renderSelectionList(updateAst, state, dialect)
       if (dialect.name === "mysql" && returning.sql.length > 0) {
         throw new Error("Unsupported mysql returning")
       }
@@ -1054,10 +1055,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (dialect.name === "mysql" && deleteAst.limit) {
         sql += ` limit ${renderMysqlMutationLimit(deleteAst.limit, state, dialect)}`
       }
-      const hasReturning = Object.keys(deleteAst.select as Record<string, unknown>).length > 0
-      const returning = hasReturning
-        ? renderSelectionList(deleteAst, state, dialect)
-        : { sql: "", projections: [] }
+      const returning = renderSelectionList(deleteAst, state, dialect)
       if (dialect.name === "mysql" && returning.sql.length > 0) {
         throw new Error("Unsupported mysql returning")
       }
@@ -1277,13 +1275,6 @@ export const renderExpression = (
       gte: ">="
     } as const)[operator as "eq" | "neq" | "lt" | "lte" | "gt" | "gte"]!
   switch (ast.kind) {
-    case "excluded":
-      if (state.allowExcluded !== true) {
-        throw new Error("excluded(...) is only supported inside insert conflict handlers")
-      }
-      return dialect.name === "mysql"
-        ? `values(${quoteColumn(ast.columnName, state, dialect)})`
-        : `excluded.${quoteColumn(ast.columnName, state, dialect)}`
     case "cast":
       return `cast(${renderExpression(expectValueExpression("cast", ast.value), state, dialect)} as ${renderCastType(dialect, ast.target)})`
     case "function":

@@ -110,13 +110,17 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   const conformanceTypes = [
     "types/conformance-types.ts", "types/ddl-conformance-types.ts", "types/write-conformance-types.ts",
     "types/recursive-cte-types.ts", "types/projection-metadata-types.ts", "types/compiled-execution-types.ts",
-    "types/window-defaults-types.ts", "types/json-mutation-schema-types.ts",
+    "types/window-defaults-types.ts", "types/json-mutation-schema-types.ts", "types/json-deep-projection-types.ts",
     "types/conditional-query-types.ts", "types/sql-features-types.ts", "types/executor-policy-types.ts",
     "types/primary-key-nullability-types.ts", "types/read-scope-types.ts", "types/row-lock-types.ts",
     "types/group-clauses-types.ts", "types/table-option-pipe-types.ts",
     "types/optional-selection-types.ts", "types/optional-selection-spread-types.ts", "types/json-schema-fidelity-types.ts",
     "types/semantic-errors-types.ts", "types/normalized-transactions-types.ts",
     "types/postgres-bulk-types.ts", "types/postgres-collections-types.ts", "types/aggregate-modifiers-types.ts",
+    "types/postgres-bulk-scope-types.ts", "types/postgres-bulk-target-types.ts",
+    "types/postgres-collections-path-types.ts", "types/aggregate-modifiers-validation-types.ts",
+    "types/postgres-collection-default-types.ts", "types/postgres-collections-transport-types.ts",
+    "types/correlated-write-aggregates-types.ts", "types/excluded-scope-types.ts", "types/structured-source-record-types.ts", "types/json-type-names-types.ts",
     "types/postgres-errors-types.ts", "types/mysql-error-catalog-types.ts", "types/driver-value-mapping-types.ts"
   ]
   for (const fixture of ["conformance/scenarios.ts", "conformance/ddl.ts", "conformance/writes.ts", ...conformanceTypes]) {
