@@ -566,7 +566,7 @@ if (!bodySucceeded || !Result.isFailure(result) || !(result.failure instanceof E
   }
 }
 
-const workspace = await Bun.file(join(cwd, "package.json")).json() as { devDependencies: Record<string, string> }
+const effectMatrix = ["4.0.x", "4.1.x", "4.2.x"] as const
 const packDir = await mkdtemp(join(tmpdir(), "effect-qb-artifacts-"))
 try {
   const packedTarball = join(packDir, "effect-qb.tgz")
@@ -574,8 +574,16 @@ try {
   // Mirror the release workflow, including prepack and workspace dependency resolution.
   await run(["bun", "pm", "pack", "--filename", packedTarball, "--quiet"], querybuilderPackageDir)
   await run(["bun", "pm", "pack", "--filename", packedDatabaseTarball, "--quiet"], databasePackageDir)
-  await verifyPnpmCli(workspace.devDependencies.effect!, packedTarball, packedDatabaseTarball)
-  for (const version of new Set([workspace.devDependencies.effect!, "4.0.0", "4.1.5", "4.2.0", "4.2.2"])) {
+  // bun pm view needs a manifest. Resolve outside the developer's workspace.
+  await Bun.write(join(packDir, "package.json"), "{}")
+  for (const range of effectMatrix) {
+    // Resolve once so every driver and both package managers use the same patch.
+    const version = (await Bun.$`${process.execPath} pm view effect@${range} version --registry=https://registry.npmjs.org`
+      .cwd(packDir).env(consumerInstallEnv(packDir)).text()).trim()
+    if (!/^\d+\.\d+\.\d+$/.test(version) || !Bun.semver.satisfies(version, range)) {
+      throw new Error(`Expected one stable Effect ${range} version, got ${version}`)
+    }
+    if (range === "4.1.x") await verifyPnpmCli(version, packedTarball, packedDatabaseTarball)
     await verifyConsumer(version, packedTarball, packedDatabaseTarball)
   }
 } finally {
