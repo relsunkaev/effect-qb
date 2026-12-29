@@ -49,16 +49,21 @@ export type ValidateDdlColumnInput<
   Columns extends DdlColumnInput
 > = ValidateDdlColumns<Target, NormalizeDdlColumns<Columns>> extends never ? never : Columns
 
+// A union in a tuple slot can choose the same column twice at runtime.
+// Compare only concrete tuples, independently of column order.
+type ConcreteColumns<Columns extends readonly string[]> =
+  Columns extends readonly [infer Head extends string, ...infer Tail extends string[]]
+    ? string extends Head ? false : true extends IsUnion<Head> ? false : ConcreteColumns<Tail>
+    : Columns extends readonly [] ? true : false
+
 export type SameColumnSet<
   Left extends readonly string[],
   Right extends readonly string[]
-> = string extends Left[number] | Right[number]
-  ? false
-  : Exclude<Left[number], Right[number]> extends never
-    ? Exclude<Right[number], Left[number]> extends never
-      ? true
-      : false
+> = Left["length"] extends Right["length"]
+  ? [Left[number], Right[number]] extends [Right[number], Left[number]]
+    ? false extends ConcreteColumns<Left> | ConcreteColumns<Right> ? false : true
     : false
+  : false
 
 export type ConflictTargetArbiterError<
   Columns,
@@ -922,16 +927,6 @@ export type MatchingConflictArbiter<
     : never
   : never
 
-export type HasInlineConflictArbiter<
-  MutationTable extends Table.AnyTable<string>,
-  Target extends MutationTable,
-  Columns extends readonly string[]
-> = Columns extends readonly [infer Column extends Extract<keyof Target[typeof Table.TypeId]["fields"], string>]
-  ? Target[typeof Table.TypeId]["fields"][Column] extends { readonly metadata: { readonly primaryKey: true } | { readonly unique: true } }
-    ? true
-    : false
-  : false
-
 export type HasConflictArbiter<
   MutationTable extends Table.AnyTable<string>,
   Target extends MutationTable,
@@ -939,9 +934,9 @@ export type HasConflictArbiter<
   AllowPartial extends boolean
 > = string extends Extract<keyof Target[typeof Table.TypeId]["fields"], string>
   ? true
-  : HasInlineConflictArbiter<MutationTable, Target, Columns> extends true
-    ? true
-  : true extends MatchingConflictArbiter<MutationTable, Target, Columns, AllowPartial> ? true : false
+  : Columns extends unknown
+    ? true extends MatchingConflictArbiter<MutationTable, Target, Columns, AllowPartial> ? true : false
+    : never
 
 export type ValidateConflictColumnInput<
   MutationTable extends Table.AnyTable<string>,
