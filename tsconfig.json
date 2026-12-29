@@ -23,6 +23,7 @@
       "effect-qb/inspection": ["./packages/querybuilder/src/inspection.ts"],
       "effect-qb/statement": ["./packages/querybuilder/src/statement.ts"],
       "effect-qb/postgres": ["./packages/querybuilder/src/postgres.ts"],
+      "effect-qb/postgres/bulk": ["./packages/querybuilder/src/postgres/bulk.ts"],
       "effect-qb/postgres/trigram": ["./packages/querybuilder/src/postgres/trigram.ts"],
       "effect-qb/postgres/json-schema": ["./packages/querybuilder/src/postgres/json-schema.ts"],
       "effect-qb/postgres/metadata": ["./packages/querybuilder/src/postgres/metadata.ts"],

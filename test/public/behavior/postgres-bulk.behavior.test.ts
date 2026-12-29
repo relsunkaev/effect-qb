@@ -1,0 +1,160 @@
+import { expect, test } from "bun:test"
+import * as Deferred from "effect/Deferred"
+import * as Effect from "effect/Effect"
+import * as Fiber from "effect/Fiber"
+import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
+import * as SqlClient from "effect/sql/SqlClient"
+import * as SqlError from "effect/sql/SqlError"
+import { Column, Query, Table } from "effect-qb"
+import * as Bulk from "effect-qb/postgres/bulk"
+import * as Pg from "effect-qb/postgres"
+import { unsafeAny } from "../../helpers/unsafe.ts"
+
+const entries = Table.make("bulk_entries", {
+  id: Column.int().pipe(Column.primaryKey),
+  label: Column.text().pipe(Column.nullable),
+  data: Pg.Column.jsonb(Schema.Struct({ n: Schema.NumberFromString }))
+})
+const item = (id: number) => ({ id, data: { n: id } })
+
+// Control the wire while exercising the same transaction and projection logic.
+const client = (log: string[], query: (
+  sql: string, params: readonly unknown[]
+) => Effect.Effect<readonly Record<string, unknown>[]> = () => Effect.succeed([])) => {
+  const step = (name: string) => () => Effect.sync(() => { log.push(name) })
+  const transactionService = SqlClient.TransactionConnection(0)
+  const withTransaction = SqlClient.makeWithTransaction({
+    transactionService, spanAttributes: [],
+    acquireConnection: () => Effect.succeed(unsafeAny({})),
+    begin: step("begin"), commit: step("commit"), rollback: step("rollback"),
+    savepoint: step("savepoint"), rollbackSavepoint: step("abort"), releaseSavepoint: step("release")
+  })
+  return Effect.provideService(SqlClient.SqlClient, unsafeAny({
+    transactionService, withTransaction,
+    unsafe: (sql: string, params: readonly unknown[]) => {
+      log.push("write")
+      return query(sql, params)
+    }
+  }))
+}
+
+test("bulk upsert budgets conflict and returning parameters, aligns keys, and decodes rows", async () => {
+  const log: string[] = []
+  const seen: unknown[] = []
+  const sync = Bulk.upsert(entries, [item(1), { data: { n: 2 }, id: 2 }], {
+    target: ["id"], update: { label: "new", data: Query.excluded(entries.data) },
+    returning: { data: entries.data, note: Query.literal("ok") }, maxParameters: 4
+  })
+  const result = await Effect.runPromise(sync.pipe(client(log, (sql, params) => {
+    expect(sql).toContain('on conflict ("id") do update set "label" = $3, "data" = excluded."data"')
+    expect(sql).toContain('returning "bulk_entries"."data" as "data", $4 as "note"')
+    seen.push(params)
+    return Effect.succeed([{ data: { n: String(seen.length) }, note: "ok" }])
+  })))
+  expect(seen).toEqual([[1, JSON.stringify({ n: "1" }), "new", "ok"], [JSON.stringify({ n: "2" }), 2, "new", "ok"]])
+  expect(result).toEqual([{ data: { n: 1 }, note: "ok" }, { data: { n: 2 }, note: "ok" }])
+  expect(log).toEqual(["begin", "write", "write", "commit"])
+})
+
+test("returning decode failures report the output offset and abort all chunks", async () => {
+  const log: string[] = []
+  let count = 0
+  const failure = await Effect.runPromise(Bulk.insert(entries, [item(1), item(2)], {
+    returning: { data: entries.data }, maxParameters: 2
+  }).pipe(client(log, () => Effect.succeed([{ data: { n: count++ ? false : "1" } }])), Effect.flip))
+  expect(failure).toMatchObject({ _tag: "RowDecodeError", rowIndex: 1 })
+  expect(log).toEqual(["begin", "write", "write", "rollback"])
+})
+
+test("empty arrays skip execution and a single oversized conflict statement never reaches the wire", async () => {
+  const log: string[] = []
+  await Effect.runPromise(Effect.gen(function*() {
+    expect(yield* Bulk.upsert(entries, [], { target: "id" })).toBeUndefined()
+    expect(yield* Bulk.insert(entries, [], { returning: { id: entries.id } })).toEqual([])
+    expect(log).toEqual([])
+    const failure = yield* Effect.flip(Bulk.upsert(entries, [item(1)], {
+      target: "id", update: { label: "parameter" }, maxParameters: 2
+    }))
+    expect(failure).toMatchObject({ reason: "parameter-limit-exceeded", maxParameters: 2, rowIndex: 0 })
+  }).pipe(client(log)))
+  expect(log).toEqual(["begin", "rollback"])
+})
+
+test("the sink waits for each write, flushes the tail and reuses no state across runs", async () => {
+  const log: string[] = []
+  const program = Stream.make(item(1), item(2), item(3)).pipe(
+    Stream.rechunk(1),
+    Stream.tap(row => Effect.sync(() => { log.push(String(row.id)) })),
+    Stream.run(Bulk.insertSink(entries, { batchSize: 2, transaction: "batch" })),
+    client(log)
+  )
+  await Effect.runPromise(program)
+  await Effect.runPromise(program)
+  const run = ["1", "2", "begin", "write", "commit", "3", "begin", "write", "commit"]
+  expect(log).toEqual([...run, ...run])
+})
+
+test("interrupting a blocked write rolls back and stops pulling", async () => {
+  const log: string[] = []
+  await Effect.runPromise(Effect.gen(function*() {
+    const writing = yield* Deferred.make<void>()
+    const fiber = yield* Stream.make(item(1), item(2)).pipe(
+      Stream.rechunk(1),
+      Stream.tap(row => Effect.sync(() => { log.push(String(row.id)) })),
+      Stream.run(Bulk.insertSink(entries, { batchSize: 1 })),
+      client(log, () => Effect.gen(function*() {
+        yield* Deferred.succeed(writing, undefined)
+        return yield* Effect.never
+      })),
+      Effect.forkChild
+    )
+    yield* Deferred.await(writing)
+    yield* Fiber.interrupt(fiber)
+  }))
+  expect(log).toEqual(["begin", "1", "write", "rollback"])
+})
+
+test("invalid configuration fails before pulling and invalid rows keep absolute input indices", async () => {
+  const log: string[] = []
+  await Effect.runPromise(Effect.gen(function*() {
+    for (const options of [{ batchSize: 0 }, { batchSize: 0.5 }, { maxParameters: 65_536 }, { transaction: unsafeAny("maybe") }]) {
+      const result = yield* Stream.make(item(1)).pipe(
+        Stream.tap(() => Effect.sync(() => { log.push("pull") })),
+        Stream.run(Bulk.insertSink(entries, options)), Effect.flip
+      )
+      expect(["BulkConfigurationError", "BulkInsertError"]).toContain(result._tag)
+    }
+    expect(log).toEqual([])
+    const failure = yield* Stream.make(item(1), item(2), item(3), item(4.5)).pipe(
+      Stream.run(Bulk.insertSink(entries, { batchSize: 2 })), Effect.flip
+    )
+    expect(failure).toMatchObject({
+      _tag: "BulkBatchError", batchIndex: 1, rowIndex: 2, rowCount: 2,
+      cause: { _tag: "BulkInsertError", reason: "invalid-row", rowIndex: 3 }
+    })
+  }).pipe(client(log)))
+  expect(log).toEqual(["begin", "write", "rollback"])
+})
+
+test("an upstream SQL failure retains its identity and never flushes a partial batch", async () => {
+  const log: string[] = []
+  const cause = new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause: { code: "23505" } }) })
+  const error = await Effect.runPromise(Stream.make(item(1), item(2), item(3)).pipe(
+    Stream.concat(Stream.fail(cause)), Stream.run(Bulk.insertSink(entries, { batchSize: 2 })),
+    client(log), Effect.flip
+  ))
+  expect(error).toBe(cause)
+  expect(log).toEqual(["begin", "write", "rollback"])
+})
+
+test("extra options cannot silently turn a plain insert into a destructive upsert", async () => {
+  const options = { maxParameters: 10, target: ["id"], update: { label: "overwritten" } }
+  const statements: string[] = []
+  await Effect.runPromise(Bulk.insert(entries, [item(1)], options).pipe(client([], (sql) => {
+    statements.push(sql)
+    return Effect.succeed([])
+  })))
+  expect(statements).toHaveLength(1)
+  expect(statements[0]).not.toContain("on conflict")
+})

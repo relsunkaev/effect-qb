@@ -49,6 +49,10 @@
       "types": "./dist/public/postgres.d.ts",
       "import": "./dist/postgres.js"
     },
+    "./postgres/bulk": {
+      "types": "./dist/public/postgres/bulk.d.ts",
+      "import": "./dist/postgres/bulk.js"
+    },
     "./postgres/metadata": {
       "types": "./dist/public/postgres/metadata.d.ts",
       "import": "./dist/postgres/metadata.js"

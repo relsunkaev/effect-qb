@@ -121,6 +121,7 @@ import {
   jsonDbTypeOf,
   makeAliasedValuesSource,
   makeColumnReferenceSelection,
+  excludedColumn,
   mergeWindowExpressions,
   resolveCaseNullabilityRuntime,
   resolveCoalesceNullabilityRuntime,
@@ -1982,52 +1983,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     } as any
   }
 
-  const excluded = <
-    Value extends Expression.Scalar<
-      any,
-      Expression.DbType.Any,
-      Expression.Nullability,
-      string,
-      "scalar",
-      Expression.BindingId
-    > & {
-      readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<any, string>
-    }
-  >(
-    value: Value
-  ): AstBackedExpression<
-    Expression.RuntimeOf<Value>,
-    Expression.DbTypeOf<Value>,
-    Expression.NullabilityOf<Value>,
-    Dialect,
-    "scalar",
-    never,
-    ExpressionAst.ExcludedNode<AstOf<Value> extends ExpressionAst.ColumnNode<any, infer ColumnName extends string> ? ColumnName : string>
-  > => {
-    const ast = ((value as unknown) as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
-    return CoreQuery.makeExpression({
-      runtime: undefined as Expression.RuntimeOf<Value>,
-      dbType: value[Expression.TypeId].dbType as Expression.DbTypeOf<Value>,
-      runtimeSchema: value[Expression.TypeId].runtimeSchema,
-      driverValueMapping: value[Expression.TypeId].driverValueMapping,
-      nullability: value[Expression.TypeId].nullability as Expression.NullabilityOf<Value>,
-      dialect: profile.dialect as Dialect,
-      kind: "scalar",
-
-      dependencies: {}
-    }, {
-      kind: "excluded",
-      columnName: (ast as ExpressionAst.ColumnNode<any, string>).columnName
-    }) as unknown as AstBackedExpression<
-      Expression.RuntimeOf<Value>,
-      Expression.DbTypeOf<Value>,
-      Expression.NullabilityOf<Value>,
-      Dialect,
-      "scalar",
-      never,
-      ExpressionAst.ExcludedNode<AstOf<Value> extends ExpressionAst.ColumnNode<any, infer ColumnName extends string> ? ColumnName : string>
-    >
-  }
+  const excluded = /* @__PURE__ */ excludedColumn(profile.dialect as Dialect)
 
   const targetSourceDetails = (table: MutationTargetLike | CoreQuery.SchemaTableLike) => {
     const sourceName = (table as CoreQuery.TableLike)[Table.TypeId].name

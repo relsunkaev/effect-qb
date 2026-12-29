@@ -87,9 +87,11 @@ export interface CustomSqlNode<
 
 /** `excluded.column` reference used inside insert conflict handlers. */
 export interface ExcludedNode<
-  ColumnName extends string = string
+  ColumnName extends string = string,
+  TableName extends string = string
 > {
   readonly kind: "excluded"
+  readonly tableName: TableName
   readonly columnName: ColumnName
 }
 

@@ -17,6 +17,8 @@ export * as Json from "./postgres/json-extension.js"
 export * as Jsonb from "./postgres/jsonb.js"
 /** Postgres-specialized typed query execution contracts. */
 export * as Executor from "./postgres/executor.js"
+/** Bounded streaming ingestion and batched writes with optional RETURNING. */
+export * as Bulk from "./postgres/bulk.js"
 export type { BulkInsertError } from "./postgres/bulk-insert.js"
 /** Postgres-only query extensions. For portable builders, import { Query } from "effect-qb". */
 export * as Query from "./postgres/query-extension.js"
