@@ -137,6 +137,20 @@ test("invalid configuration fails before pulling and invalid rows keep absolute 
   expect(log).toEqual(["begin", "write", "rollback"])
 })
 
+test("insertStream rejects unknown columns at runtime when the source type has erased them", async () => {
+  const log: string[] = []
+  const row = { ...item(2), typo: "not a column" }
+  const source: Stream.Stream<Table.InsertOf<typeof entries>> = Stream.make(item(1), row)
+  const error = await Effect.runPromise(source.pipe(
+    Bulk.insertStream(entries, { batchSize: 1 }), client(log), Effect.flip
+  ))
+  expect(error).toMatchObject({
+    _tag: "BulkBatchError", batchIndex: 1, rowIndex: 1,
+    cause: { _tag: "BulkInsertError", reason: "invalid-row", rowIndex: 1 }
+  })
+  expect(log).toEqual(["begin", "write", "rollback"])
+})
+
 test("an upstream SQL failure retains its identity and never flushes a partial batch", async () => {
   const log: string[] = []
   const cause = new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause: { code: "23505" } }) })

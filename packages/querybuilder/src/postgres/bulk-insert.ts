@@ -52,12 +52,15 @@ type RowKeys<Input, Keys> = Input extends unknown
   ? [Extract<Keys, keyof Object>] extends [never] ? keyof Input
     : keyof { [K in keyof Input as string extends K ? never : number extends K ? never : K]: Input[K] }
   : never
+
+export type BulkColumnConstraint<Input, Keys, Extra = Exclude<RowKeys<Input, Keys>, Keys>> =
+  [Extra] extends [never] ? unknown : { readonly __effect_qb_extra_columns__: Extra }
+
 // Compute the union of keys once. Intersecting every literal row with
 // a mapped type makes checking a long tuple needlessly expensive.
 export type BulkRows<
-  Target extends TargetTable, Input extends readonly unknown[], Keys = keyof Table.InsertOf<NoInfer<Target>>,
-  Extra = Exclude<RowKeys<Input[number], Keys>, Keys>
-> = Input & ([Extra] extends [never] ? unknown : { readonly __effect_qb_extra_columns__: Extra }) &
+  Target extends TargetTable, Input extends readonly unknown[], Keys = keyof Table.InsertOf<NoInfer<Target>>
+> = Input & BulkColumnConstraint<Input[number], Keys> &
   ([Extract<Keys, keyof Object>] extends [never] ? unknown : readonly SuppliedMethods<Input[number]>[])
 
 interface BatchOptions<E> {

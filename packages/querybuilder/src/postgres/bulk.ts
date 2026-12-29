@@ -23,7 +23,8 @@ import type * as Scalar from "../internal/scalar.js"
 import * as Table from "../internal/table.js"
 import * as Query from "../standard/query.js"
 import {
-  parameterLimit, writeRows, type BulkInsertError, type BulkRows, type InsertManyOptions, type InsertRow, type TargetTable
+  parameterLimit, writeRows, type BulkColumnConstraint, type BulkInsertError, type BulkRows, type InsertManyOptions,
+  type InsertRow, type TargetTable
 } from "./bulk-insert.js"
 import { normalizePostgresDriverError, type PostgresDriverError } from "./errors/index.js"
 import { withNormalizedTransaction } from "./transaction.js"
@@ -150,10 +151,14 @@ export const insertSink = <T extends TargetTable>(
     })))
 }
 
+/** Infer the source row before checking its keys, including every member of a union. */
+export type InsertStream<T extends TargetTable> = <Input extends SinkRow<T>, E, R>(
+  source: Stream.Stream<Input, E, R> & BulkColumnConstraint<Input, keyof SinkRow<T>>
+) => Effect.Effect<void, E | InsertSinkError, R | SqlClient.SqlClient>
+
 /** Establish producer ownership before starting a buffered or concurrent stream. */
-export const insertStream = <T extends TargetTable>(table: T, options?: InsertSinkOptions) =>
-  <E, R>(source: Stream.Stream<SinkRow<T>, E, R>): Effect.Effect<void, E | InsertSinkError, R | SqlClient.SqlClient> =>
-    withProducerScope(Stream.run(source, insertSink(table, options)), normalizePostgresDriverError)
+export const insertStream = <T extends TargetTable>(table: T, options?: InsertSinkOptions): InsertStream<T> =>
+  source => withProducerScope(Stream.run(source, insertSink(table, options)), normalizePostgresDriverError)
 
 type Columns = string | readonly [string, ...string[]]
 type Update<T extends TargetTable> = Plan.MutationInputOf<Table.UpdateOf<T>>

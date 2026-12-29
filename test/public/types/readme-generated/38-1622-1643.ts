@@ -14,8 +14,8 @@ const readings = Table.make("readings", {
 })
 type Reading = Table.InsertOf<typeof readings>
 
-const ingest = (source: Stream.Stream<Reading>) =>
-  source.pipe(Pg.Bulk.insertStream(readings, { batchSize: 1_000 }))
+const ingest = Pg.Bulk.insertStream(readings, { batchSize: 1_000 })
+const write = Stream.make({ id: 1, sensor: "north", value: 7 }).pipe(ingest)
 
 const correct = (rows: readonly Reading[]) =>
   Pg.Bulk.upsert(readings, rows, {

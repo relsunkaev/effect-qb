@@ -12,6 +12,7 @@ export const readings = Table.make("sensor_readings", {
 })
 
 export const sink = Bulk.insertSink(readings, { batchSize: 2 })
+export const insertStream = Bulk.insertStream(readings, { batchSize: 2 })
 export const ingest = <E, R>(source: Stream.Stream<Table.InsertOf<typeof readings>, E, R>) =>
   Stream.run(source, sink)
 
