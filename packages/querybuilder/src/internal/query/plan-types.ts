@@ -546,7 +546,9 @@ export type DerivedSource<
 export type CteSource<
   PlanValue extends Plan.Any,
   Alias extends string,
-  Output = ProjectionRow<PlanValue>
+  // Infer the plan once. Inferring it again through each projected column
+  // recursively expands the result of every preceding CTE in a chain.
+  Output = NoInfer<ProjectionRow<PlanValue>>
 > = SourceWithColumns<DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], Output>, {
   readonly kind: "cte"
   readonly name: Alias
