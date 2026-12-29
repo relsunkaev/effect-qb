@@ -381,9 +381,9 @@ type TableOptionPipe<
   : {}
 
 /**
- * Resolve the options together. Binding the keys in a tuple keeps composite
- * keys and keyless tables intact and gives declaration emit a public
- * TableDefinition to name without expanding the table's pipe overloads.
+ * Resolve the multi-option tuple once. The conditional gives declaration
+ * emit a public TableDefinition to name without expanding the pipe overloads
+ * or distributing over the individual columns of a composite key.
  */
 type ApplyTableOptions<
   Name extends string,
@@ -392,12 +392,12 @@ type ApplyTableOptions<
   SchemaName extends string | undefined,
   ConflictArbiters extends ConflictArbiter,
   CheckDialects extends string,
-  Specs extends readonly TableOptionSpec[]
-> = [PrimaryKeyAfterOptions<Fields, PrimaryKeyColumns, Specs>] extends [infer Keys extends keyof Fields & string]
+  Specs
+> = Specs extends readonly [TableOptionSpec, TableOptionSpec, ...TableOptionSpec[]]
   ? TableDefinition<
       Name,
       Fields,
-      Keys,
+      PrimaryKeyAfterOptions<Fields, PrimaryKeyColumns, Specs>,
       "schema",
       SchemaName,
       ConflictArbiters | ConflictArbitersFromOptions<Specs>,
