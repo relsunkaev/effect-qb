@@ -4,6 +4,35 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.28.1 - 2026-12-29
+
+### Fixes
+
+- fix(db): compare implicit varchar casts without hiding overloaded calls
+- fix(db): retain partial index predicates when pulling schemas
+- fix(db): match renamed tables consistently across pull and push
+- fix(db): retain numeric scale and resolve text literal comparisons safely
+- fix(db): distinguish quoted column names from keywords in numeric predicates
+- fix(querybuilder): preserve multi-option table types in consumer declarations
+
+### Docs
+
+- docs(db): explain how to pull a table rename before structural changes
+
+### Chores
+
+- chore(beads): record 0.28.0 publication and consumer verification
+- chore(beads): track schema drift and join inference regressions
+- chore(beads): record drift, inference and declaration verification
+- chore(beads): track the 0.28.1 package release
+
+### Performance
+
+- perf(querybuilder): defer joined plans and reuse branch grouping keys
+- perf(querybuilder): bind each query input once during pipe inference
+- perf(querybuilder): reuse selection keys and avoid empty literal lookups
+- perf(querybuilder): resolve table option tuples before computing primary keys
+
 ## 0.28.0 - 2026-12-28
 
 ### Query composition and diagnostics
