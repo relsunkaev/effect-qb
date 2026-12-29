@@ -681,7 +681,7 @@ export type UpdateFromResult<
     ClausePresenceWitnessKeys<CurrentSource>
   >,
   CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<CurrentSource>,
-  CoreQuery.GroupedOfPlan<PlanValue>,
+  CoreQuery.GroupedOfBranch<PlanValue>,
   CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<CurrentSource>,
   Exclude<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.SourceNameOf<CurrentSource>>,
   CoreQuery.AssumptionsOfPlan<PlanValue>,
@@ -701,7 +701,7 @@ export type InsertFromResult<
   CoreQuery.RequiredOfPlan<PlanValue> | InsertSourceRequired<CurrentSource>,
   CoreQuery.AvailableOfPlan<PlanValue>,
   CoreQuery.PlanDialectOf<PlanValue> | InsertSourceDialect<CurrentSource>,
-  CoreQuery.GroupedOfPlan<PlanValue>,
+  CoreQuery.GroupedOfBranch<PlanValue>,
   CoreQuery.ScopedNamesOfPlan<PlanValue>,
   CoreQuery.OutstandingOfPlan<PlanValue> | InsertSourceRequired<CurrentSource>,
   CoreQuery.AssumptionsOfPlan<PlanValue>,

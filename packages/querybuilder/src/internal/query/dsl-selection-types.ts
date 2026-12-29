@@ -133,7 +133,7 @@ type ReturningBranch<PlanValue extends CoreQuery.Plan.Any, Selection extends Cor
     CoreQuery.RequiredOfPlan<PlanValue> | Exclude<CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AvailableOfPlan<PlanValue>,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.ExtractDialect<Selection>,
-    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.GroupedOfBranch<PlanValue>,
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     CoreQuery.OutstandingOfPlan<PlanValue> | Exclude<CoreQuery.ExtractRequired<Selection>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
@@ -161,7 +161,7 @@ export type GroupByResult<PlanValue extends CoreQuery.Plan.Any, Values extends r
     Exclude<CoreQuery.RequiredOfPlan<PlanValue> | CoreQuery.RequiredFromDependencies<CoreQuery.TupleDependencies<Values>>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AvailableOfPlan<PlanValue>,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.TupleDialect<Values>,
-    CoreQuery.GroupedOfPlan<PlanValue> | CoreQuery.GroupedKeysFromValues<Values>,
+    CoreQuery.GroupedOfBranch<PlanValue> | CoreQuery.GroupedKeysFromValues<Values>,
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.RequiredFromDependencies<CoreQuery.TupleDependencies<Values>>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
@@ -189,7 +189,7 @@ export type PredicateResult<
     CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
     CoreQuery.AvailableOfPlan<PlanValue>,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.DialectOf<Predicate>,
-    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.GroupedOfBranch<PlanValue>,
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Predicate>,
     PredicateStateFormula<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>,
@@ -251,7 +251,7 @@ export type CrossJoinResult<PlanValue extends CoreQuery.Plan.Any, Source extends
       ClausePresenceWitnessKeys<Source>
     >,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source>,
-    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.GroupedOfBranch<PlanValue>,
     CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>,
     CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, never, CoreQuery.SourceRequiredOf<Source>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
@@ -278,35 +278,51 @@ export type JoinResult<
   Kind extends QueryAst.JoinKind,
   Source extends CoreQuery.SourceLike,
   Predicate extends Expression.Any
-> = PlanValue extends unknown ? Source extends unknown ? CoreQuery.QueryPlan<
-  CoreQuery.SelectionOfPlan<PlanValue>,
-  CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, CoreQuery.SourceRequiredOf<Source>>,
-  CoreQuery.AvailableAfterJoin<
-    CoreQuery.AvailableOfPlan<PlanValue>,
-    CoreQuery.SourceNameOf<Source>,
-    Kind,
-    Kind extends "inner" | "left" ? FormulaOfPredicate<Predicate> : TrueFormula,
-    ClausePresenceWitnessKeys<Source>
-  >,
-  CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source> | CoreQuery.DialectOf<Predicate>,
-  CoreQuery.GroupedOfPlan<PlanValue>,
-  // An unresolved ON reference can be correlated to an outer query. Reserve
-  // its name so a subsequent local join cannot accidentally satisfy it.
-  CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source> | CoreQuery.DependenciesOf<Predicate>,
-  CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, CoreQuery.SourceNameOf<Source>, Predicate, CoreQuery.SourceRequiredOf<Source>>,
-  Kind extends "inner"
-    ? PredicateStateFormula<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
-    : CoreQuery.AssumptionsOfPlan<PlanValue>,
-  JoinRequirements<PlanValue, Source> | CoreQuery.ExpressionRequirements<Predicate>
-    | (Kind extends "left" | "right" | "full" ? "localLockRestriction" : never)
-    | (Kind extends "full" ? "fullJoin" : Kind extends "right" ? "rightJoin" : never),
-  CoreQuery.StatementOfPlan<PlanValue>,
-  CoreQuery.MutationTargetOfPlan<PlanValue>,
-  CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-  Kind extends "inner"
-    ? PredicateStateFacts<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
-    : CoreQuery.FactsOfPlan<PlanValue>
-> : never : never
+> = PlanValue extends unknown
+  ? Source extends unknown ? JoinBranch<PlanValue, Kind, Source, Predicate>["plan"] : never
+  : never
+
+// Look up the plan only after distributing over the input branches. Keeping
+// the clause metadata together avoids eagerly expanding the full plan in pipe.
+interface JoinBranch<
+  PlanValue extends CoreQuery.Plan.Any,
+  Kind extends QueryAst.JoinKind,
+  Source extends CoreQuery.SourceLike,
+  Predicate extends Expression.Any
+> {
+  readonly name: CoreQuery.SourceNameOf<Source>
+  readonly required: CoreQuery.SourceRequiredOf<Source>
+  readonly available: CoreQuery.AvailableOfPlan<PlanValue>
+  readonly plan: CoreQuery.QueryPlan<
+    CoreQuery.SelectionOfPlan<PlanValue>,
+    CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, this["available"], this["name"], Predicate, this["required"]>,
+    CoreQuery.AvailableAfterJoin<
+      this["available"],
+      this["name"],
+      Kind,
+      Kind extends "inner" | "left" ? FormulaOfPredicate<Predicate> : TrueFormula,
+      ClausePresenceWitnessKeys<Source>
+    >,
+    CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source> | CoreQuery.DialectOf<Predicate>,
+    CoreQuery.GroupedOfBranch<PlanValue>,
+    // An unresolved ON reference can be correlated to an outer query. Reserve
+    // its name so a subsequent local join cannot accidentally satisfy it.
+    CoreQuery.ScopedNamesOfPlan<PlanValue> | this["name"] | CoreQuery.DependenciesOf<Predicate>,
+    CoreQuery.AddJoinRequired<CoreQuery.OutstandingOfPlan<PlanValue>, this["available"], this["name"], Predicate, this["required"]>,
+    Kind extends "inner"
+      ? PredicateStateFormula<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
+      : CoreQuery.AssumptionsOfPlan<PlanValue>,
+    JoinRequirements<PlanValue, Source> | CoreQuery.ExpressionRequirements<Predicate>
+      | (Kind extends "left" | "right" | "full" ? "localLockRestriction" : never)
+      | (Kind extends "full" ? "fullJoin" : Kind extends "right" ? "rightJoin" : never),
+    CoreQuery.StatementOfPlan<PlanValue>,
+    CoreQuery.MutationTargetOfPlan<PlanValue>,
+    CoreQuery.InsertSourceStateOfPlan<PlanValue>,
+    Kind extends "inner"
+      ? PredicateStateFacts<AssumePredicateStateTrue<CoreQuery.PredicateStateOfPlan<PlanValue>, Predicate>>
+      : CoreQuery.FactsOfPlan<PlanValue>
+  >
+}
 
 export type JoinPlan<
   Dialect extends string,
@@ -373,7 +389,7 @@ export type OrderingResult<PlanValue extends CoreQuery.Plan.Any, Clause extends 
     CoreQuery.AddExpressionRequired<CoreQuery.RequiredOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
     CoreQuery.AvailableOfPlan<PlanValue>,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.DialectOf<Value>,
-    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.GroupedOfBranch<PlanValue>,
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     CoreQuery.AddExpressionRequired<CoreQuery.OutstandingOfPlan<PlanValue>, CoreQuery.AvailableOfPlan<PlanValue>, Value>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
@@ -414,7 +430,7 @@ export type WithPlanRequirements<PlanValue extends CoreQuery.Plan.Any, Requireme
     CoreQuery.RequiredOfPlan<PlanValue>,
     CoreQuery.AvailableOfPlan<PlanValue>,
     CoreQuery.PlanDialectOf<PlanValue>,
-    CoreQuery.GroupedOfPlan<PlanValue>,
+    CoreQuery.GroupedOfBranch<PlanValue>,
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     CoreQuery.OutstandingOfPlan<PlanValue>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,

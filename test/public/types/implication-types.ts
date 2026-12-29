@@ -271,6 +271,24 @@ void dottedPromotionSplitCanBeNull
 void badDottedPromotionSplitRequired
 void dottedPromotionStatusIsRequired
 
+// A literal backslash before a dot belongs to the alias. The filter proves
+// that alias's other columns are present, without promoting its prefix.
+const escapedPosts = Std.Table.alias(posts, "team\\.posts")
+const prefixPosts = Std.Table.alias(posts, "team\\")
+const escapedSource = Q.select({ id: escapedPosts.id, other: prefixPosts.id }).pipe(
+  Q.from(users),
+  Q.leftJoin(prefixPosts, Q.eq(prefixPosts.userId, users.id)),
+  Q.leftJoin(escapedPosts, Q.eq(escapedPosts.userId, users.id)),
+  Q.where(Q.isNotNull(escapedPosts.title))
+)
+declare const escapedRow: Q.ResultRow<typeof escapedSource>
+const presentId: string = escapedRow.id
+const optionalId: typeof escapedRow.other = null
+// @ts-expect-error the unfiltered prefix can still be missing
+const missingPrefix: string = escapedRow.other
+// @ts-expect-error the promoted id keeps its scalar type
+const wrongEscapedId: number = escapedRow.id
+
 const narrowedByOr = Q.select({
   title: posts.title
 }).pipe(

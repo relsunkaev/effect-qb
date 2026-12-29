@@ -146,15 +146,15 @@ const declarationProject = async () => {
   return declarations.map(name => `export * as ${name} from "./consumer/${name}.js"`)
 }
 
-// Gate both the number of types created and generic instantiations. The type
-// ceilings allow roughly 20–35% over the pinned compiler's measured counts.
-// Leave more headroom on timing because it depends on the host.
+// Gate both the number of types created and generic instantiations. Leave
+// more headroom on timing because it depends on the host.
 const budgets: Record<string, { types: number; instantiations: number }> = {
   postgres: { types: 2000, instantiations: 500 },
   mysql: { types: 2000, instantiations: 500 },
   schema: { types: 6500, instantiations: 16000 },
-  sixQueries: { types: 23000, instantiations: 122000 },
-  twentyFourQueries: { types: 41000, instantiations: 360000 },
+  // Keep both four-join workloads within their 0.27.0 instantiation counts.
+  sixQueries: { types: 20000, instantiations: 105355 },
+  twentyFourQueries: { types: 38000, instantiations: 282449 },
   composition: { types: 43000, instantiations: 180000 },
   nested: { types: 26000, instantiations: 105000 },
   errors: { types: 82000, instantiations: 72000 },

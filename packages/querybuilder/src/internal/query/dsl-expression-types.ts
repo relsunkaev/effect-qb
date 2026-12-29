@@ -4,7 +4,6 @@ import type { CastTargetError,OperandCompatibilityError } from "../coercion/erro
 import type { CanCastDbType,CanCompareDbTypes,CanContainDbTypes,CanTextuallyCoerceDbType } from "../coercion/rules.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import type * as ProjectionAlias from "../projection-alias.js"
-import type * as Plan from "../row-set.js"
 import type * as Expression from "../scalar.js"
 import type { SafeSqlIdentifierInput,SafeSqlIdentifierPathInput } from "../table-options.js"
 import type { DialectLiteralExpression } from "./literal.js"
@@ -579,8 +578,7 @@ export type DialectStringExpressionTuple<
   readonly [K in keyof Values]: DialectAsStringExpression<Values[K], Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 }
 
-/** Names of sources already available to a plan. */
-export type AvailableNames<Available extends Record<string, Plan.AnySource>> = Extract<keyof Available, string>
+export type { AvailableNames } from "./plan-types.js"
 
 export type ScalarSubqueryInput<
   PlanValue extends CoreQuery.Plan.Any,

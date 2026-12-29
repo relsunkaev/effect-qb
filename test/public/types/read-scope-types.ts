@@ -50,6 +50,13 @@ renderer.render(ids.pipe(Q.groupBy(enabled ? users.id : users.manager)))
 renderer.render(totals.pipe(Q.groupBy(enabled ? users.id : users.manager, users.id)))
 renderer.render(totals.pipe(Q.groupBy(enabled ? users.id : users.manager), Q.groupBy(users.id)))
 
+// A later join or predicate cannot borrow grouping keys from another branch.
+const groupedTotals = enabled ? totals.pipe(Q.groupBy(users.id)) : totals.pipe(Q.groupBy(users.manager))
+const joinedTotals = groupedTotals.pipe(Q.leftJoin(owners, owner), Q.where(Q.gt(users.id, 0)))
+// @ts-expect-error the second branch still doesn't group the selected id
+renderer.render(joinedTotals)
+renderer.render(joinedTotals.pipe(Q.groupBy(users.id)))
+
 // Applying another modifier must preserve the distinct facts of each branch.
 const optional = ids.pipe(Q.when(enabled, Q.rightJoin(managers, manager)))
 const ordered = optional.pipe(Q.orderBy(users.id))
