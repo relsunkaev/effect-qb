@@ -1,0 +1,196 @@
+:root {
+  color-scheme: dark;
+  --border: #303035;
+  --subdued: #b5b5bf;
+  --space: clamp(20px, 2.5vw, 44px);
+  --bar: clamp(38px, 4.6vh, 48px);
+  background: #09090b;
+  color: #fafafa;
+  font: 15px/1.45 system-ui, sans-serif;
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  display: grid;
+  grid-template-columns: clamp(218px, 17.8vw, 282px) minmax(0, 1fr);
+  grid-template-rows: 56px 1fr;
+  min-height: 100dvh;
+}
+button, a { cursor: pointer; color: inherit; font: inherit }
+button, input, select { border: 0; background: transparent; border-radius: 0 }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 }
+button:disabled { cursor: auto; opacity: .4 }
+button svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; fill: none }
+:focus-visible { outline: 2px solid #a1e4ff; outline-offset: -2px }
+header {
+  display: flex;
+  align-items: center;
+  grid-column: 1 / -1;
+  border-bottom: 1px solid var(--border);
+  padding: 0 26px;
+}
+strong, header a { display: flex; align-items: center }
+strong {
+  gap: 13px;
+  font-size: 21px;
+  font-weight: 660;
+  letter-spacing: -.6px;
+  line-height: 1.1;
+  padding-right: 30px;
+  border-right: 1px solid #454549;
+}
+header span {
+  display: grid;
+  align-items: center;
+  height: 100%;
+  margin-left: 28px;
+  padding: 0 4px;
+  font-size: 16px;
+  font-weight: 500;
+  box-shadow: inset 0 -2px currentColor;
+}
+header a { margin-left: auto }
+nav { padding: 26px 10px; border-right: 1px solid var(--border) }
+h2 { margin: 0 10px 9px; font-size: 16px; font-weight: 600 }
+nav button + h2 { margin-top: 27px }
+nav button {
+  display: block;
+  text-align: left;
+  width: 100%;
+  font-size: 14px;
+  padding: 5px 14px 5px 22px;
+  color: #d1d1d7;
+  border-radius: 4px;
+}
+nav button:hover { background: #18181b }
+nav button[aria-pressed=true] { background: #222225; color: white }
+#intro { padding: clamp(17px, 2.6vh, 31px) var(--space) }
+h1 { margin: 0; font-size: clamp(26px, 2.7vw, 38px); line-height: 1.2; letter-spacing: -.035em }
+p { margin: 7px 0 0; color: #d1d1d7; font-size: clamp(15px, 1.3vw, 18px) }
+.bar {
+  display: flex;
+  gap: clamp(13px, 1.55vw, 29px);
+  padding: 0 calc(var(--space) - 6px);
+  border-block: 1px solid var(--border);
+}
+.bar button {
+  height: var(--bar);
+  color: var(--subdued);
+  padding: 0 6px;
+  font-size: clamp(13px, 1.14vw, 16px);
+  white-space: nowrap;
+}
+.bar button:hover, .bar button[aria-pressed=true] { color: #fff }
+.bar button[aria-pressed=true] { box-shadow: inset 0 -2px white; font-weight: 500 }
+#dialects, #copy-output { margin-left: auto }
+#dialects { display: flex; gap: inherit }
+#dialects button + button, #copy-source, #restore { position: relative }
+#dialects button + button::before, #copy-source::before, #restore::before {
+  content: "";
+  position: absolute;
+  left: clamp(-14px, -.75vw, -6px);
+  height: 1em;
+  border-left: 1px solid #424246;
+}
+.code {
+  font: clamp(14px, 1.29vw, 19px)/1.55 ui-monospace, "SFMono-Regular", Menlo, monospace;
+  padding: 16px var(--space) 24px;
+  overflow-x: auto;
+  white-space: pre;
+  tab-size: 2;
+}
+#editor {
+  background: #0d0d10;
+  min-height: 37vh;
+  counter-reset: line;
+}
+#editor > div { min-height: 1lh; width: max-content; padding-right: 2ch }
+#editor > div::before {
+  counter-increment: line;
+  content: counter(line);
+  display: inline-block;
+  margin-right: 3ch;
+  min-width: 2ch;
+  text-align: right;
+  color: #9999a4;
+  user-select: none;
+  font-size: .88em;
+}
+input, select {
+  appearance: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  line-height: 1.25;
+  text-align: left;
+  box-shadow: 0 1px currentColor;
+  color: inherit;
+}
+select { cursor: pointer; box-shadow: 0 1px #73737e }
+select option { color: white; background: #202026 }
+input:hover, select:hover, input:focus, select:focus { background: #34343d }
+#editor button { margin-left: 12px; color: var(--subdued); vertical-align: middle }
+.tools { background: #0d0d10; padding-left: calc(var(--space) + 4.4ch) }
+.tools button { color: var(--subdued); font-size: 14px; margin: 0 0 19px }
+.tools button:hover, #editor button:hover { color: white }
+#diagnostics:not(:empty) { color: #ffd89e; margin: 15px var(--space) 0; font-size: 14px }
+#output { font-size: clamp(14px, 1.2vw, 18px); line-height: 1.45 }
+.call { color: #7ff1d7 }
+.keyword { color: #ff96cb }
+.literal { color: #fff18f }
+.muted { color: #a1a1aa }
+#notice:not(:empty) {
+  position: fixed;
+  bottom: 18px;
+  right: 18px;
+  background: #27272a;
+  color: white;
+  padding: 8px 14px;
+  border-radius: 4px;
+  font-size: 14px;
+}
+@media (max-width: 1090px) {
+  #files button span { display: none }
+  .bar { gap: 9px }
+  #dialects button + button::before, #copy-source::before, #restore::before { display: none }
+}
+@media (max-width: 860px) {
+  body { display: block }
+  header { height: 52px; padding-inline: 17px }
+  nav { display: flex; overflow-x: auto; gap: 3px; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--border) }
+  nav button { flex: none; width: auto; padding: 6px 10px; white-space: nowrap }
+  nav h2 { display: none }
+  #editor { min-height: unset }
+  #editor > div::before { margin-right: 1.25ch }
+  .code { padding-inline: 12px }
+}
+@media (max-width: 585px) {
+  strong { font-size: 17px; gap: 8px; padding-right: 15px }
+  header span { font-size: 14px; margin-left: 12px }
+  #files { flex-wrap: wrap; row-gap: 0 }
+  #dialects { order: -1; width: 100%; border-bottom: 1px solid var(--border) }
+  #copy-source { margin-left: auto }
+  .code { font-size: 13px }
+}
+#output { white-space: pre-wrap; overflow-wrap: anywhere }
+@media (max-width: 680px) {
+  #editor > div {
+    position: relative;
+    width: 100%;
+    padding-left: 5.5ch;
+    padding-right: 0;
+    text-indent: -2ch;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  #editor > div::before { position: absolute; left: 0; text-indent: 0 }
+  #editor :is(input, select) { text-indent: 0; max-width: 100% }
+  #editor { line-height: 1.5 }
+  #output { padding-inline: 18px }
+}
+@media (max-height: 760px), (max-width: 680px) {
+  #intro { padding-block: 11px 12px }
+  #hint { margin-top: 4px }
+  #editor { padding-block: 10px 12px; min-height: unset }
+  #output { padding-block: 9px }
+}

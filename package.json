@@ -22,12 +22,13 @@
   },
   "scripts": {
     "test:budgets": "bun scripts/benchmark-query-types.ts --check --extended && bun scripts/benchmark-schema-compiler.ts --check && bun scripts/check-runtime-bundles.ts",
+    "playground": "bun playground/server.ts",
     "build": "bun scripts/build-package.ts",
     "generate:readme-types": "bun scripts/generate-readme-type-tests.ts",
     "release": "bun scripts/release.ts",
     "test:pack": "bun scripts/check-packed-querybuilder.ts",
     "test": "bun test",
-    "test:types": "bun run generate:readme-types && bunx tsgo -p tsconfig.type-tests.json && bun run test:types:node",
+    "test:types": "bun run generate:readme-types && bunx tsgo -p tsconfig.type-tests.json && bunx tsgo -p playground && bun run test:types:node",
     "test:types:node": "bunx tsgo -p tsconfig.node.json",
     "test:integration": "bun run build && bun scripts/test-integration.ts",
     "test:integration:datatypes": "bun scripts/test-datatype-matrix-integration.ts"

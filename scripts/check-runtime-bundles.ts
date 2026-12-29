@@ -15,8 +15,19 @@ interface BundleFixture {
 
 const constructionOnly = ["/dialect-renderers/", "/errors/", "pgsql-ast-parser"]
 const optionalModules = ["/dist/selection.js", "/dist/errors.js", "/json-schema-diagnostics.js",
+  "/dist/lint.js", "/dist/testing.js", "/dist/relations.js", "/postgres/copy.js", "/postgres/citext.js",
   "/dist/aggregate.js", "/postgres/bulk.js", "/function/collections.js", "/function/ordered-set.js"]
 const fixtures: readonly BundleFixture[] = [
+  { name: "driver conformance", maxBytes: 75000, entry: "./testing", member: "driverConformance",
+    args: "globalThis.executor", forbidden: constructionOnly, required: ["/dist/errors.js"] },
+  { name: "relation predicate", maxBytes: 60000, entry: "./relations", member: "exists",
+    args: "globalThis.relation", forbidden: constructionOnly },
+  { name: "lint", maxBytes: 24000, entry: "./lint", member: "check",
+    args: "globalThis.plan", forbidden: [...constructionOnly, "/row-decoder.js"] },
+  { name: "postgres copy", maxBytes: 15000, entry: "./postgres/copy", member: "into",
+    args: "globalThis.table, globalThis.options", forbidden: [...constructionOnly, "/row-decoder.js"] },
+  { name: "postgres citext", maxBytes: 27000, entry: "./postgres/citext", member: "eq",
+    args: '"one", "ONE"', forbidden: constructionOnly },
   { name: "aggregate filter", maxBytes: 9000, entry: "./aggregate", member: "filter",
     args: "globalThis.predicate", forbidden: [...constructionOnly, "/row-decoder.js", "/projection-model.js"],
     required: ["/dist/aggregate.js"] },

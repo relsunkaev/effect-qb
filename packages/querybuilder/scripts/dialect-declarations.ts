@@ -33,14 +33,14 @@ export const emitDialectDeclarations = async (dist: string) => {
       modules.set(match[1]!, match[2]!)
     }
     const lines = [
-      `import type * as Original from ${specifier};`,
+      `import type * as Api from ${specifier};`,
       `export * from ${specifier};`,
-      "type Signature<T> = T;"
+      "type Fn<T> = T;"
     ]
     const nameFunction = (path: string[], members: string[] = []) => {
       const name = path.map(part => part[0]!.toUpperCase() + part.slice(1)).join("") + "Fn"
       const body = members.length ? ` ${members.join(" ")} ` : ""
-      lines.push(`export interface ${name} extends Signature<typeof Original.${path.join(".")}> {${body}}`)
+      lines.push(`export interface ${name} extends Fn<typeof Api.${path.join(".")}> {${body}}`)
       return name
     }
 
@@ -73,7 +73,7 @@ export const emitDialectDeclarations = async (dist: string) => {
         if (!members.length) continue
         const fields = members.map(([field]) => `${field}: ${nameFunction([key, field])}`)
         lines.push(
-          `type _${key} = typeof Original.${key};`,
+          `type _${key} = typeof Api.${key};`,
           `interface _${key}Fns { ${fields.join("; ")} }`,
           `export declare const ${key}: { [K in keyof _${key}]: K extends keyof _${key}Fns ? _${key}Fns[K] : _${key}[K] };`
         )
@@ -83,7 +83,10 @@ export const emitDialectDeclarations = async (dist: string) => {
     await Bun.write(target, lines.join("\n") + "\n")
   }
 
-  for (const entry of ["postgres.js", "mysql.js", "sqlite.js", "postgres/trigram.js", "aggregate.js"]) {
+  for (const entry of [
+    "postgres.js", "mysql.js", "sqlite.js", "postgres/trigram.js", "postgres/citext.js",
+    "postgres/copy.js", "aggregate.js", "relations.js", "lint.js", "testing.js"
+  ]) {
     await emit(entry, await import(pathToFileURL(join(dist, entry)).href))
   }
 }

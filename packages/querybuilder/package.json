@@ -45,6 +45,26 @@
       "types": "./dist/inspection.d.ts",
       "import": "./dist/inspection.js"
     },
+    "./relations": {
+      "types": "./dist/public/relations.d.ts",
+      "import": "./dist/relations.js"
+    },
+    "./lint": {
+      "types": "./dist/public/lint.d.ts",
+      "import": "./dist/lint.js"
+    },
+    "./testing": {
+      "types": "./dist/public/testing.d.ts",
+      "import": "./dist/testing.js"
+    },
+    "./postgres/copy": {
+      "types": "./dist/public/postgres/copy.d.ts",
+      "import": "./dist/postgres/copy.js"
+    },
+    "./postgres/citext": {
+      "types": "./dist/public/postgres/citext.d.ts",
+      "import": "./dist/postgres/citext.js"
+    },
     "./statement": {
       "types": "./dist/statement.d.ts",
       "import": "./dist/statement.js"

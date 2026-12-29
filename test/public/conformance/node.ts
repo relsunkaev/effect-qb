@@ -9,6 +9,8 @@ import * as Redacted from "effect/Redacted"
 import * as My from "effect-qb/mysql"
 import * as Pg from "effect-qb/postgres"
 import * as Sq from "effect-qb/sqlite"
+import * as SqlClient from "effect/sql/SqlClient"
+import { driverConformance } from "effect-qb/testing"
 import { exercise } from "./live.js"
 import { exercise as ddl } from "./live-ddl.js"
 import { exercise as writes } from "./live-write.js"
@@ -16,6 +18,9 @@ import { lookup } from "./scenarios.js"
 
 const sqlite = Sq.Executor.make()
 await Effect.runPromise(Effect.gen(function*() {
+  yield* driverConformance(sqlite, { transaction: Sq.Executor.withNormalizedTransaction }).pipe(
+    Effect.provideService(SqlClient.SafeIntegers, true)
+  )
   yield* exercise("sqlite", ({ plan }) => ({
     direct: sqlite.execute(plan), prepared: sqlite.prepare(plan).execute
   }), sqlite.prepare(lookup).execute)
@@ -50,6 +55,7 @@ if (process.env.EFFECT_QB_COMPOSE_FIXTURES === "1") {
   }
   const postgres = Pg.Executor.make()
   await Effect.runPromise(Effect.gen(function*() {
+    yield* driverConformance(postgres, { affectedRows: true, transaction: Pg.Executor.withNormalizedTransaction })
     yield* exercise("postgres", ({ plan }) => ({
       direct: postgres.execute(plan), prepared: postgres.prepare(plan).execute
     }), postgres.prepare(lookup).execute)
@@ -65,6 +71,7 @@ if (process.env.EFFECT_QB_COMPOSE_FIXTURES === "1") {
 
   const mysql = My.Executor.make()
   await Effect.runPromise(Effect.gen(function*() {
+    yield* driverConformance(mysql, { affectedRows: true, transaction: My.Executor.withNormalizedTransaction })
     yield* exercise("mysql", ({ plan }) => ({
       direct: mysql.execute(plan), prepared: mysql.prepare(plan).execute
     }), mysql.prepare(lookup).execute)

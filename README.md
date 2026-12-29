@@ -56,8 +56,8 @@ you choose the joins, predicates, transaction boundaries, and database client.
   - [API Map](#api-map)
   - [Development](#development)
 
-For driver guides, contracts, and maintainer notes, use the
-[documentation index](docs/README.md).
+Try the [interactive playground](playground/README.md) with `bun run playground` from a checkout.
+See the [documentation index](docs/README.md) for driver guides, contracts and maintainer notes.
 
 ## Getting Started
 
@@ -574,10 +574,10 @@ Repeated `where` calls add conditions with AND. An UPDATE or DELETE without a
 
 #### Column Selection and Optional Groups
 
-Use Effect’s `Struct` directly on `table.columns` or an alias’s `.columns`.
-Pick, omit and rename fields before building the query. For a left join,
-`Selection.optional` lets the entire nested object become `null` when the
-joined row is missing.
+Use Effect’s `Struct` to pick, omit or rename fields on a table or alias’s
+`.columns`. Fields named `columns`, `schemas` or `pipe` live there too, for example
+`table.columns.pipe`. On a left join, `Selection.optional` lets the entire
+nested object become `null` when the joined row is missing.
 
 ```ts
 import { pipe } from "effect/Function"
@@ -2959,6 +2959,11 @@ Concrete modules:
 | Module | Purpose |
 | --- | --- |
 | `effect-qb/query` | direct imports of query builders |
+| [`effect-qb/relations`](docs/relations.md) | reuse join conditions and filter rows with `exists`, `none` or `every` |
+| [`effect-qb/lint`](docs/query-lint.md) | check queries against built-in or custom rules |
+| [`effect-qb/testing`](docs/driver-conformance.md) | test a driver against a disposable database |
+| [`effect-qb/postgres/copy`](docs/postgres-copy.md) | stream typed rows through a COPY-capable driver |
+| [`effect-qb/postgres/citext`](docs/postgres-citext.md) | preserve spelling with case-insensitive comparisons and uniqueness |
 | `effect-qb/aggregate` | filter, deduplicate and order inputs to an aggregate |
 | `effect-qb/postgres/aggregate` | collect arrays, JSON and text or compute a percentile |
 | `effect-qb/postgres/bulk` | stream inserts and execute batched inserts and upserts |

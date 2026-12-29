@@ -75,8 +75,8 @@ const verifyDeclarations = async (consumerDir: string, includeDatabase = false) 
 }
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
-  const producers = ["schema", "table-options", "writes", "statement", "query", "optins", "optins-standalone", "bulk-report"]
-  const consumers = ["schema", "table-options", "statement", "query", "optins", "dialect-calls", "bulk-report"]
+  const producers = ["schema", "table-options", "writes", "statement", "query", "optins", "optins-standalone", "bulk-report", "ecosystem"]
+  const consumers = ["schema", "table-options", "statement", "query", "optins", "dialect-calls", "bulk-report", "ecosystem"]
   for (const name of producers) {
     await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
   }
@@ -108,6 +108,8 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   }
   consumers.push(...dialects)
   const conformanceTypes = [
+    "types/table-properties-types.ts", "types/relations-types.ts", "types/lint-types.ts", "types/driver-conformance-types.ts",
+    "types/postgres-citext-types.ts", "types/postgres-copy-types.ts",
     "types/conformance-types.ts", "types/ddl-conformance-types.ts", "types/write-conformance-types.ts",
     "types/recursive-cte-types.ts", "types/projection-metadata-types.ts", "types/compiled-execution-types.ts",
     "types/window-defaults-types.ts", "types/json-mutation-schema-types.ts", "types/json-deep-projection-types.ts",

@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Reuse relationship predicates with `effect-qb/relations` and check query plans with `effect-qb/lint`.
+- Stream typed rows to a PostgreSQL COPY driver with `effect-qb/postgres/copy` and compare case-insensitive text with `effect-qb/postgres/citext`.
+- Keep fields named `columns`, `schemas` or `pipe` under `table.columns` so they leave table helpers accessible. A `name` column retains its SQL type.
+- Run the opt-in driver conformance suite from `effect-qb/testing` against a disposable database.
+- Try editable queries in the local playground with `bun run playground` from a checkout.
+
 ## 0.29.0 - 2026-12-29
 
 ### PostgreSQL bulk writes
