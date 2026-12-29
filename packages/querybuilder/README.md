@@ -20,6 +20,7 @@ examples and database-specific boundaries:
 
 - [Run an in-memory database example](https://github.com/relsunkaev/effect-qb#quick-start).
 - [Filter, group, join, and compose queries](https://github.com/relsunkaev/effect-qb#writing-queries).
+- [Stream readings, apply corrections and calculate a median](https://github.com/relsunkaev/effect-qb/blob/main/docs/bulk-and-aggregates.md).
 - [Compare compiler check times and type instantiations for joined queries](https://github.com/relsunkaev/effect-qb#query-inference-benchmark).
 - [Execute, stream, and require one result](https://github.com/relsunkaev/effect-qb#executing-queries).
 - [Compile a reusable statement and bind named inputs](https://github.com/relsunkaev/effect-qb#reusable-statements).
@@ -110,15 +111,20 @@ SQLite executor queries report `@sqlite/sqlite_busy` for lock contention and
 the result code. With the default `withTransaction`, MySQL and SQLite report
 `BEGIN` and `COMMIT` failures through the underlying Effect SQL client.
 
-## PostgreSQL bulk inserts
+## PostgreSQL bulk writes
 
 Use `Pg.Executor.insertMany(table, rows)` to split typed rows into statements
 under PostgreSQL's bind parameter limit. Batches execute in order inside one
 transaction. Omitted fields keep their database defaults. Use
 `{ maxParameters: 10000 }` as the third argument for a smaller budget.
 
-Use `Pg.Bulk.insertSink` for Effect streams. For arrays, `Pg.Bulk.insert` and
-`Pg.Bulk.upsert` support a typed `returning` selection. See
-[bulk writes and aggregates](https://github.com/relsunkaev/effect-qb/blob/main/docs/bulk-and-aggregates.md)
-for transaction choices, conflict keys and a report built with `Aggregate.filter`,
+For an Effect stream, use `source.pipe(Pg.Bulk.insertStream(table, { batchSize: 1_000 }))`.
+This coordinates concurrent producers that also use PostgreSQL. The default
+transaction covers the whole stream. Choose `transaction: "batch"` when
+earlier batches may stay committed after a failure.
+
+For arrays, `Pg.Bulk.insert` and `Pg.Bulk.upsert` support a typed `returning`
+selection. Match returned rows by key because skipped conflicts return no row.
+See [bulk writes and aggregates](https://github.com/relsunkaev/effect-qb/blob/main/docs/bulk-and-aggregates.md)
+for sink composition, conflict keys and a report built with `Aggregate.filter`,
 `Aggregate.orderBy` and `Pg.Function.jsonbAgg`.
