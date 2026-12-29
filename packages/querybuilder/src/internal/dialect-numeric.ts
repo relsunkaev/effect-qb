@@ -8,6 +8,7 @@ import {
   type TupleDependencies
 } from "./query/plan.js"
 import * as Expression from "./scalar.js"
+import { assertAggregateInput } from "./query/unary.js"
 
 export type Input = Expression.Any | number
 
@@ -287,6 +288,7 @@ export const aggregate = <
   }
 ): AggregateResult<Kind, Value, LiteralDb, ResultDb, Dialect> => {
   const expression = asExpression(value, options.literalDb, options.dialect)
+  assertAggregateInput(expression)
   return (makeExpression as any)({
     runtime: undefined,
     dbType: options.resultDb,

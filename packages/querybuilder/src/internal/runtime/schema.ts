@@ -435,13 +435,14 @@ const jsonCompatibleSchema = (schema: RuntimeSchema | undefined): RuntimeSchema 
   return isJsonCompatibleAst(ast) ? schema : JsonValueSchema
 }
 
-const jsonInputRuntimeSchema = (
+const elementSchema = (
   expression: Expression.Any,
-  context?: ProjectionScope
+  context?: ProjectionScope,
+  encoded = true
 ): RuntimeSchema | undefined => {
   const schema = expressionRuntimeSchema(expression, context)
   const { dbType, runtimeSchema } = expression[Expression.TypeId]
-  const stored = schema !== undefined && (isJsonDbType(dbType) || runtimeSchema !== undefined)
+  const stored = encoded && schema !== undefined && (isJsonDbType(dbType) || runtimeSchema !== undefined)
     ? Schema.toEncoded(schema)
     : schema
   const mode = context?.nullabilityOf(expression) ?? expression[Expression.TypeId].nullability
@@ -456,13 +457,13 @@ const buildStructSchema = (
   context?: ProjectionScope
 ): RuntimeSchema => {
   const fields = Object.fromEntries(
-    entries.map((entry) => [entry.key, jsonInputRuntimeSchema(entry.value, context) ?? JsonValueSchema])
+    entries.map((entry) => [entry.key, elementSchema(entry.value, context) ?? JsonValueSchema])
   )
   return Schema.Struct(fields as Record<string, RuntimeSchema>)
 }
 
 const buildTupleSchema = (values: readonly Expression.Any[], context?: ProjectionScope): RuntimeSchema =>
-  Schema.Tuple(values.map((value) => jsonInputRuntimeSchema(value, context) ?? JsonValueSchema))
+  Schema.Tuple(values.map((value) => elementSchema(value, context) ?? JsonValueSchema))
 
 const deriveCaseSchema = (
   ast: ExpressionAst.CaseNode,
@@ -491,6 +492,12 @@ const deriveRuntimeSchema = (
   if (context && ast.kind === "scalarSubquery") return context.scalar(ast.plan).codec
   if (state.runtimeSchema !== undefined) return state.runtimeSchema
   switch (ast.kind) {
+    case "function": {
+      if (!ast.collection) return
+      const json = ast.collection !== "array"
+      const item = elementSchema(ast.args.at(-1)!, context, json) ?? (json ? JsonValueSchema : Schema.Unknown)
+      return ast.collection === "object" ? Schema.Record(Schema.String, item) : Schema.Array(item)
+    }
     case "column":
     case "excluded":
       return state.runtimeSchema
@@ -589,9 +596,9 @@ const deriveRuntimeSchema = (
       if (baseSchema === undefined || ast.segments === undefined ||
         !exactJsonSegments(ast.segments)) return JsonValueSchema
       const edit: JsonEdit = ast.kind === "jsonSet"
-        ? { kind: "set", value: (jsonInputRuntimeSchema(ast.newValue!, context) ?? JsonValueSchema).ast }
+        ? { kind: "set", value: (elementSchema(ast.newValue!, context) ?? JsonValueSchema).ast }
         : ast.kind === "jsonInsert"
-          ? { kind: "insert", value: (jsonInputRuntimeSchema(ast.insert!, context) ?? JsonValueSchema).ast,
+          ? { kind: "insert", value: (elementSchema(ast.insert!, context) ?? JsonValueSchema).ast,
               after: ast.insertAfter === true }
           : { kind: "delete" }
       const updated = makeSchemaFromAst(editJsonPathAst(baseSchema.ast, ast.segments, edit))
@@ -615,7 +622,7 @@ const deriveRuntimeSchema = (
       return buildTupleSchema(ast.values ?? [], context)
     case "jsonToJson":
     case "jsonToJsonb":
-      return jsonCompatibleSchema(jsonInputRuntimeSchema(ast.value!, context))
+      return jsonCompatibleSchema(elementSchema(ast.value!, context))
     case "jsonKeys":
       return Schema.Array(Schema.String)
   }

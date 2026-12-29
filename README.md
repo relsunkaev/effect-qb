@@ -694,7 +694,7 @@ const labelled = Query.select({
 Root `Function` contains the portable subset: arithmetic, `concat`, `coalesce`,
 `count`, `min`/`max`, and portable windows. Each dialect owns native
 `lower`/`upper`, `sum`/`avg`, clock functions, `round`, `modulo`, and explicitly
-framed window value functions.
+framed window value functions. See [filtering, ordering and collecting rows](docs/bulk-and-aggregates.md#summarize-readings) for aggregate examples.
 `count`, `rowNumber`, `rank`, and `denseRank` decode to
 `Scalar.BigIntString` so 64-bit results have one portable runtime contract.
 
@@ -1585,8 +1585,8 @@ Query.insert(draftUsers, {
 )
 ```
 
-`Query.upsert(table, values, target, update)` is shorthand for an insert with a
-single-column `onConflict`, and checks the target the same way.
+`Query.upsert(table, values, target, update)` checks single and composite conflict targets.
+For PostgreSQL streams, batches and typed `RETURNING`, see [bulk writes](docs/bulk-and-aggregates.md).
 
 ### Result Rows and Predicate Facts
 
@@ -2896,6 +2896,9 @@ Concrete modules:
 | Module | Purpose |
 | --- | --- |
 | `effect-qb/query` | direct imports of query builders |
+| `effect-qb/aggregate` | filter, deduplicate and order inputs to an aggregate |
+| `effect-qb/postgres/aggregate` | collect arrays, JSON and text or compute a percentile |
+| `effect-qb/postgres/bulk` | stream inserts and execute batched inserts and upserts |
 | `effect-qb/selection` | group joined fields behind a presence check |
 | `effect-qb/errors` | typed predicates for normalized database errors |
 | `effect-qb/postgres/json-schema` | inspect generated JSON Schema checks and require review |

@@ -121,6 +121,7 @@ import {
   jsonDbTypeOf,
   makeAliasedValuesSource,
   makeColumnReferenceSelection,
+  excludedColumn,
   mergeWindowExpressions,
   resolveCaseNullabilityRuntime,
   resolveCoalesceNullabilityRuntime,
@@ -173,7 +174,7 @@ import { sqliteDatatypes } from "../datatypes/index.js"
 
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
 import { makeCteSource,makeDerivedSource,makeLateralSource,recursiveCte,type RecursiveCteApi } from "../../internal/derived-table.js"
-import { changeCase, extremum, nullTest } from "../../internal/query/unary.js"
+import { assertAggregateInput, changeCase, extremum, nullTest } from "../../internal/query/unary.js"
 import * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
 import { presenceWitnessesOfSourceLike } from "../../internal/implication-runtime.js"
@@ -1632,7 +1633,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     ...values: Values
   ): ReturnType<typeof or<[...Values]>> => or(...values)
 
-  const count = <Value extends CoreQuery.ExpressionInput>(
+  const count = <Value extends Expression.AggregateInput | CoreQuery.LiteralValue>(
     value: Value
   ): AstBackedExpression<
     RuntimeOfDbType<ReturnType<typeof sqliteDatatypes.bigint>>,
@@ -1644,6 +1645,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     ExpressionAst.UnaryNode<"count", DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   > => {
     const expression = toDialectExpression(value)
+    assertAggregateInput(expression)
     return CoreQuery.makeExpression({
       runtime: undefined as unknown as RuntimeOfDbType<ReturnType<typeof sqliteDatatypes.bigint>>,
       dbType: sqliteDatatypes.bigint(),
@@ -1678,7 +1680,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     PartitionBy extends readonly WindowPartitionInput[] = [],
     OrderBy extends readonly WindowOrderTermInput[] = []
   >(
-    value: Value,
+    value: Value & ExpressionAst.Windowable<NoInfer<Value>>,
     spec: WindowSpecInput<PartitionBy, OrderBy> = {}
   ): WindowedExpression<Value, PartitionBy, OrderBy> => {
     const normalized = normalizeWindowSpec(spec)
@@ -1752,7 +1754,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
   ): NumberWindowExpression<"denseRank", PartitionBy, OrderBy> =>
     buildNumberWindow("denseRank", spec)
 
-  const max = <Value extends Expression.Any>(
+  const max = <Value extends Expression.AggregateInput>(
     value: Value & FunctionConstraint.OrderedInput<NoInfer<Value>, Dialect, "max">
   ): AstBackedExpression<
     Expression.RuntimeOf<Value>,
@@ -1764,7 +1766,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     ExpressionAst.UnaryNode<"max", Value>
   > => extremum("max", value)
 
-  const min = <Value extends Expression.Any>(
+  const min = <Value extends Expression.AggregateInput>(
     value: Value & FunctionConstraint.OrderedInput<NoInfer<Value>, Dialect, "min">
   ): AstBackedExpression<
     Expression.RuntimeOf<Value>,
@@ -2006,52 +2008,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     } as any
   }
 
-  const excluded = <
-    Value extends Expression.Scalar<
-      any,
-      Expression.DbType.Any,
-      Expression.Nullability,
-      string,
-      "scalar",
-      Expression.BindingId
-    > & {
-      readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<any, string>
-    }
-  >(
-    value: Value
-  ): AstBackedExpression<
-    Expression.RuntimeOf<Value>,
-    Expression.DbTypeOf<Value>,
-    Expression.NullabilityOf<Value>,
-    Dialect,
-    "scalar",
-    never,
-    ExpressionAst.ExcludedNode<AstOf<Value> extends ExpressionAst.ColumnNode<any, infer ColumnName extends string> ? ColumnName : string>
-  > => {
-    const ast = ((value as unknown) as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
-    return CoreQuery.makeExpression({
-      runtime: undefined as Expression.RuntimeOf<Value>,
-      dbType: value[Expression.TypeId].dbType as Expression.DbTypeOf<Value>,
-      runtimeSchema: value[Expression.TypeId].runtimeSchema,
-      driverValueMapping: value[Expression.TypeId].driverValueMapping,
-      nullability: value[Expression.TypeId].nullability as Expression.NullabilityOf<Value>,
-      dialect: profile.dialect as Dialect,
-      kind: "scalar",
-
-      dependencies: {}
-    }, {
-      kind: "excluded",
-      columnName: (ast as ExpressionAst.ColumnNode<any, string>).columnName
-    }) as unknown as AstBackedExpression<
-      Expression.RuntimeOf<Value>,
-      Expression.DbTypeOf<Value>,
-      Expression.NullabilityOf<Value>,
-      Dialect,
-      "scalar",
-      never,
-      ExpressionAst.ExcludedNode<AstOf<Value> extends ExpressionAst.ColumnNode<any, infer ColumnName extends string> ? ColumnName : string>
-    >
-  }
+  const excluded = /* @__PURE__ */ excludedColumn(profile.dialect as Dialect)
 
   const targetSourceDetails = (table: MutationTargetLike | CoreQuery.SchemaTableLike) => {
     const sourceName = (table as CoreQuery.TableLike)[Table.TypeId].name

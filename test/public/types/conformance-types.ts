@@ -35,6 +35,9 @@ type CompositionRows = {
 type Nested = "FullJoin" | "RightJoin" | "Intersection" | "IntersectionAll"
   | "Quantified" | "Lateral" | "Series" | "DistinctOn"
 type ExpectedRows = {
+  aggregateFilter: NullableId
+  aggregateOrder: NullableId
+  orderedSet: { readonly median: number | null }
   nestedCodec: {
     readonly id: number
     readonly info: { readonly label: string | null; readonly data: { readonly quantity: number } | null }

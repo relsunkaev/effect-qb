@@ -84,6 +84,10 @@ export const makeRequirements = () => {
   const expression = (value: Expression.Any, node: ExpressionAst.Any) => {
     const metadata = value[Expression.TypeId]
     typeExtensions(metadata.dbType)
+    if ("modifiers" in node) {
+      if (node.modifiers?.filter) requirements.add("aggregateFilter")
+      if (node.modifiers?.orderBy) requirements.add("aggregateOrder")
+    }
     switch (node.kind) {
       case "regexMatch":
       case "regexIMatch":
@@ -96,6 +100,7 @@ export const makeRequirements = () => {
         requirements.add("quantifiedComparison")
         break
       case "function":
+        if (node.withinGroup) requirements.add("orderedSet")
         if (node.name === "uuid_generate_v4" && metadata.dialect === "postgres") extensions.add("uuid-ossp")
         break
       case "customSql":

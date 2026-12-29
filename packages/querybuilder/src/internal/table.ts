@@ -156,12 +156,13 @@ type InlineConflictArbiters<Fields extends TableFieldMap> = Extract<{
     ? Fields[K]["metadata"]["primaryKey"] extends true
       ? ConflictArbiter<readonly [Extract<K, string>], "unconditional", undefined, true>
       : Fields[K]["metadata"]["unique"] extends true
-        ? ConflictArbiter<
-          readonly [Extract<K, string>],
-          "unconditional",
-          Fields[K]["metadata"]["uniqueConstraint"] extends { readonly name?: infer Name extends string } ? Name : undefined,
-          true
-        >
+        ? Fields[K]["metadata"]["uniqueConstraint"] extends { readonly deferrable: true } ? never
+          : ConflictArbiter<
+            readonly [Extract<K, string>],
+            "unconditional",
+            Fields[K]["metadata"]["uniqueConstraint"] extends { readonly name?: infer Name extends string } ? Name : undefined,
+            true
+          >
         : never
     : never
 }[keyof Fields], ConflictArbiter>
@@ -187,7 +188,8 @@ type ConflictArbiterFromOption<Spec extends TableOptionSpec> =
     ? HasBroadColumns<Columns> extends true
       ? never
       : Spec extends { readonly kind: "primaryKey" | "unique" }
-        ? ConflictArbiter<Columns, "unconditional", OptionName<Spec>, true>
+        ? Spec extends { readonly deferrable: true } ? never
+          : ConflictArbiter<Columns, "unconditional", OptionName<Spec>, true>
         : Spec extends { readonly kind: "index"; readonly unique: true }
           ? ConflictArbiter<Columns, Spec extends { readonly predicate: DdlExpressionLike } ? "partial" : "unconditional", OptionName<Spec>, false>
           : never
@@ -712,6 +714,7 @@ const conflictArbitersFromOptions = (
     switch (option.kind) {
       case "primaryKey":
       case "unique":
+        if (option.deferrable) return []
         return [{
           columns: option.columns as ColumnList,
           scope: "unconditional",
@@ -1504,12 +1507,13 @@ export function primaryKey(
 /** Declares a table-level unique constraint. */
 export function unique<
   Table extends SchemaTableDefinition,
-  Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
+  const Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<SelectionSpec<"unique", Selection>, Table>
+): TableOption<SelectionSpec<"unique", Selection>, Table> &
+  ((table: Table) => ApplyOption<Table, SelectionSpec<"unique", Selection>>)
 export function unique<
-  Selection extends AnyColumnSelection
+  const Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
 ): TableOption<SelectionSpec<"unique", Selection>, SelectionTable<Selection>>
@@ -1534,12 +1538,13 @@ export function unique(
 /** Declares a table-level index. */
 export function index<
   Table extends SchemaTableDefinition,
-  Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
+  const Selection extends TableColumnSelection<Table> = TableColumnSelection<Table>
 >(
   columns: ConcreteSelector<Table, Selection>
-): TableOption<SelectionSpec<"index", Selection>, Table>
+): TableOption<SelectionSpec<"index", Selection>, Table> &
+  ((table: Table) => ApplyOption<Table, SelectionSpec<"index", Selection>>)
 export function index<
-  Selection extends AnyColumnSelection
+  const Selection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => Selection
 ): TableOption<SelectionSpec<"index", Selection>, SelectionTable<Selection>>

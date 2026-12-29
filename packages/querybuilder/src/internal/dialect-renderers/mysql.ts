@@ -1,7 +1,7 @@
 import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
 import { renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
 import { renderNestedQuery, scopedQuery } from "./query-scope.js"
-import { isJsonb, expressionDriverContext, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderBinaryExpression, renderSubqueryExpressionPlan } from "./common-expression.js"
+import { isJsonb, expressionDriverContext, renderAggregate, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderBinaryExpression, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isArray } from "../datatypes/guards.js"
 
@@ -1389,9 +1389,8 @@ export const renderExpression = (
       throw new Error("Unsupported container operator for SQL rendering")
     }
     case "sum":
-      return `sum(${renderExpression(expectValueExpression("sum", ast.value), state, dialect)})`
     case "avg":
-      return `avg(${renderExpression(expectValueExpression("avg", ast.value), state, dialect)})`
+      return renderAggregate(ast.kind, [renderExpression(ast.value, state, dialect)], ast.modifiers, state, dialect)
     case "abs":
       return `abs(${renderExpression(expectValueExpression("abs", ast.value), state, dialect)})`
     case "round":

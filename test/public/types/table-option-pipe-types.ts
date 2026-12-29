@@ -93,3 +93,31 @@ const chainedNine = Table.make("memberships", fields)
   .pipe(PrimaryKey.make((table) => table.userId))
 type _NineOptionsMatchChained = Assert<IsExact<typeof nine, typeof chainedNine>>
 
+// The conflict target must retain the whole tuple, including in a multi-option pipe.
+const row = { orgId: "org", userId: "user", role: "editor" }
+Query.upsert(memberships, row, ["orgId", "role"])
+Query.upsert(chainedMemberships, row, ["role", "orgId"])
+const uniqueRole = membershipsBase.pipe(Unique.make(t => t.role))
+Query.upsert(uniqueRole, row, "role")
+// @ts-expect-error a partial combination is not the unique constraint
+Query.upsert(memberships, row, "role")
+declare const ambiguous: "role" | "orgId"
+// @ts-expect-error both elements might be role
+Query.upsert(memberships, row, [ambiguous, "role"])
+// @ts-expect-error a repeated column is not a second key
+Query.upsert(uniqueRole, row, ["role", "role"])
+
+const named = membershipsBase.pipe(Unique.make((t: typeof membershipsBase) => [t.role, t.userId] as const).pipe(Unique.named("role_user")))
+const indexed = membershipsBase.pipe(Index.make((t: typeof membershipsBase) => [t.role, t.userId] as const).pipe(Pg.Index.uniqueIndex))
+Query.upsert(named, row, ["role", "userId"])
+Query.upsert(indexed, row, ["role", "userId"])
+
+const deferred = Table.make("deferred", {
+  id: Column.int().pipe(Pg.Column.unique.options({ deferrable: true })),
+  code: Column.text()
+})
+const deferredKey = deferred.pipe(Unique.make((t: typeof deferred) => t.code).pipe(Pg.Unique.deferrable))
+// @ts-expect-error PostgreSQL cannot use deferrable constraints for ON CONFLICT
+Query.upsert(deferred, { id: 1, code: "a" }, "id")
+// @ts-expect-error table-level deferrable constraints cannot be used either
+Query.upsert(deferredKey, { id: 1, code: "a" }, "code")

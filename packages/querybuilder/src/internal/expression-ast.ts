@@ -53,6 +53,19 @@ export interface CollateNode<
   readonly collation: Collation
 }
 
+/** Aggregate modifiers are part of the call, before any enclosing OVER. */
+export interface AggregateModifiers {
+  readonly distinct?: true
+  readonly filter?: Expression.Any
+  readonly orderBy?: readonly (WindowOrderByNode & { readonly argument?: number })[]
+}
+
+/** A FILTER may be windowed. DISTINCT, local ordering and WITHIN GROUP may not. */
+export type Windowable<Value> = Extract<Value, {
+  readonly [TypeId]: { readonly withinGroup: string }
+    | { readonly modifiers: { readonly distinct: true } | { readonly orderBy: readonly WindowOrderByNode[] } }
+}> extends never ? unknown : never
+
 /** General SQL function call captured by the internal expression AST. */
 export interface FunctionCallNode<
   Name extends string = string,
@@ -62,6 +75,10 @@ export interface FunctionCallNode<
   readonly name: Name
   readonly args: Args
   readonly readOnly?: boolean
+  readonly aggregateCall?: true
+  readonly collection?: "array" | "json" | "object" | undefined
+  readonly withinGroup?: "asc" | "desc"
+  readonly modifiers?: AggregateModifiers
 }
 
 /** Safely quoted identifier interpolation inside a custom SQL expression. */
@@ -78,6 +95,8 @@ export interface CustomSqlNode<
     readonly (Expression.Any | SqlIdentifierNode)[]
 > {
   readonly kind: "customSql"
+  readonly aggregateCall?: boolean
+  readonly modifiers?: AggregateModifiers
   readonly dialect?: string
   readonly extension?: string
   readonly readOnly?: boolean
@@ -87,9 +106,11 @@ export interface CustomSqlNode<
 
 /** `excluded.column` reference used inside insert conflict handlers. */
 export interface ExcludedNode<
-  ColumnName extends string = string
+  ColumnName extends string = string,
+  TableName extends string = string
 > {
   readonly kind: "excluded"
+  readonly tableName: TableName
   readonly columnName: ColumnName
 }
 
@@ -116,6 +137,7 @@ export interface UnaryNode<
 > {
   readonly kind: Kind
   readonly value: Value
+  readonly modifiers?: AggregateModifiers
 }
 
 /** Binary expression kinds supported by the current query layer. */

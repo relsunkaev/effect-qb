@@ -73,7 +73,7 @@ const sumResultDb = (value: Numeric.Input): SqInteger | SqBigInt | SqDouble => {
   return sqliteDatatypes.double()
 }
 
-export const sum = <Value extends Numeric.Input>(
+export const sum = <Value extends Expression.AggregateInput | number>(
   value: Value & SqAggregateConstraint<NoInfer<Value>, "sum">
 ): Numeric.AggregateResult<"sum", Value, SqDouble, SqSumResultDb<Value>, "sqlite"> =>
   (Numeric.aggregate as any)("sum", value, {
@@ -82,7 +82,7 @@ export const sum = <Value extends Numeric.Input>(
     resultDb: sumResultDb(value)
   })
 
-export const avg = <Value extends Numeric.Input>(
+export const avg = <Value extends Expression.AggregateInput | number>(
   value: Value & SqAggregateConstraint<NoInfer<Value>, "avg">
 ): Numeric.AggregateResult<"avg", Value, SqDouble, SqDouble, "sqlite"> =>
   (Numeric.aggregate as any)("avg", value, {

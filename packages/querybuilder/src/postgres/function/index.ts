@@ -7,7 +7,10 @@ export * as temporal from "./temporal.js"
 
 export { call, uuidGenerateV4, nextVal } from "./core.js"
 export { lower, upper, concat } from "./string.js"
-export { avg, count, max, min, sum } from "./aggregate.js"
+export {
+  arrayAgg, avg, count, jsonAgg, jsonbAgg, jsonObjectAgg, jsonbObjectAgg,
+  max, min, percentileCont, stringAgg, sum, type CollectionExpression, type Percentile
+} from "./aggregate.js"
 export { divide, modulo, round } from "./numeric.js"
 export { denseRank, firstValue, lastValue, over, rank, rowNumber } from "./window.js"
 export type { WindowSpec } from "./window.js"

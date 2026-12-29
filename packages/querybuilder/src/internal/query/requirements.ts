@@ -12,6 +12,9 @@ const allEngines = { postgres: true, mysql: true, sqlite: true } as const
 
 /** Engine support for SQL syntax, independent of a query's read/write behavior. */
 export const sqlFeatures = {
+  aggregateFilter: exceptMysql,
+  aggregateOrder: exceptMysql,
+  orderedSet: postgresOnly,
   returning: exceptMysql,
   rowLocking: servers,
   extendedRowLocking: mysqlOnly,
@@ -85,6 +88,9 @@ export type UnsupportedFeatures<Dialect extends string> =
     : Dialect extends "standard" ? Exclude<SqlFeature, typeof standardFeatures[number]> : never
 
 const labels: Record<SqlFeature, string> = {
+  aggregateFilter: "aggregate FILTER",
+  aggregateOrder: "aggregate ORDER BY",
+  orderedSet: "ordered-set aggregate",
   returning: "returning",
   rowLocking: "row locking",
   extendedRowLocking: "row locking on this SELECT or set operand",

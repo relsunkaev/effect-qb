@@ -121,6 +121,10 @@ export const expressionChildren = (
       node.partitionBy.forEach(expression)
       for (const term of node.orderBy) expression(term.value)
   }
+  if ("modifiers" in node && node.modifiers) {
+    if (node.modifiers.orderBy) for (const term of node.modifiers.orderBy) expression(term.value)
+    expression(node.modifiers.filter)
+  }
 }
 
 /** Walk standalone expressions and query clauses with the same subquery boundaries. */

@@ -151,7 +151,18 @@ const validateGrouping = (ast: StatementAst, fields: readonly FlattenedProjectio
     if (!value) return
     const node = expressionNode(value)
     if (node.kind === "count" || node.kind === "sum" || node.kind === "avg" ||
-        node.kind === "min" || node.kind === "max") return
+        node.kind === "min" || node.kind === "max") {
+      if (node.value[Expression.TypeId].kind !== "scalar") throw new TypeError("Nested aggregates require a window or subquery")
+      return
+    }
+    if (node.kind === "window" && node.function === "over" && node.value) {
+      // The outer call is a window function, allowing an aggregate argument.
+      expressionChildren(expressionNode(node.value), check, () => {})
+      node.partitionBy.forEach(check)
+      for (const term of node.orderBy) check(term.value)
+      return
+    }
+    if (node.kind === "function" && node.aggregateCall) return
     if (node.kind === "customSql" && value[Expression.TypeId].kind === "aggregate") return
     if (keys.size && keys.has(groupingKeyOfExpression(value))) return
     if (node.kind === "column") {

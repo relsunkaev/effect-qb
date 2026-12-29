@@ -26,6 +26,26 @@ export const ValuesInputProto = {
   }
 }
 
+/** An EXCLUDED reference is local to a conflict action, but still belongs to its insert target. */
+export const excludedColumn = <Dialect extends string>(dialect: Dialect) =>
+  <Value extends Expression.Scalar<unknown, Expression.DbType.Any, Expression.Nullability, string, "scalar", string> & {
+    readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode
+  }>(value: Value): AstBackedExpression<
+    Expression.RuntimeOf<Value>, Expression.DbTypeOf<Value>, Expression.NullabilityOf<Value>, Dialect, "scalar", never,
+    ExpressionAst.ExcludedNode<Value[typeof ExpressionAst.TypeId]["columnName"], Value[typeof ExpressionAst.TypeId]["tableName"]>
+  > => {
+    const { columnName, tableName } = value[ExpressionAst.TypeId]
+    const state = value[Expression.TypeId]
+    return CoreQuery.makeExpression({
+      runtime: undefined as Expression.RuntimeOf<Value>,
+      dbType: state.dbType as Expression.DbTypeOf<Value>,
+      runtimeSchema: state.runtimeSchema,
+      driverValueMapping: state.driverValueMapping,
+      nullability: state.nullability as Expression.NullabilityOf<Value>,
+      dialect, kind: "scalar", dependencies: {}
+    }, { kind: "excluded", columnName, tableName })
+  }
+
 export const retargetLiteralExpression = (
   value: Expression.Any,
   target: Expression.Any
@@ -85,9 +105,16 @@ export const mergeWindowExpressions = (
   value: Expression.Any | undefined,
   partitionBy: readonly Expression.Any[],
   orderBy: readonly { readonly value: Expression.Any }[]
-): readonly Expression.Any[] => value === undefined
-  ? [...partitionBy, ...orderBy.map((term) => term.value)]
-  : [value, ...partitionBy, ...orderBy.map((term) => term.value)]
+): readonly Expression.Any[] => {
+  if (value) {
+    const node = (value as { readonly [ExpressionAst.TypeId]?: ExpressionAst.Any })[ExpressionAst.TypeId]
+    if (node && ("withinGroup" in node && node.withinGroup ||
+      "modifiers" in node && (node.modifiers?.distinct || node.modifiers?.orderBy))) {
+      throw new TypeError("OVER does not support DISTINCT, local ordering or WITHIN GROUP")
+    }
+  }
+  return [...(value ? [value] : []), ...partitionBy, ...orderBy.map((term) => term.value)]
+}
 
 export const driverValueMapping = <Db extends Expression.DbType.Any>(
   dbType: Db,

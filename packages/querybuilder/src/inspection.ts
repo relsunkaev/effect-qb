@@ -24,7 +24,10 @@ export type Incompatibility =
 const minimums: Record<SupportedDialect, Partial<Record<SqlFeature, Version>>> = {
   postgres: { merge: [15] },
   mysql: { lateral: [8, 0, 14], setIntersection: [8, 0, 31], setAll: [8, 0, 31] },
-  sqlite: { returning: [3, 35], fullJoin: [3, 39], rightJoin: [3, 39], joinedUpdate: [3, 33] }
+  sqlite: {
+    aggregateFilter: [3, 30], aggregateOrder: [3, 44],
+    returning: [3, 35], fullJoin: [3, 39], rightJoin: [3, 39], joinedUpdate: [3, 33]
+  }
 }
 
 const older = (actual: Version, required: Version) => {

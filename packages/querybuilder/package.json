@@ -29,6 +29,10 @@
       "types": "./dist/standard/query.d.ts",
       "import": "./dist/standard/query.js"
     },
+    "./aggregate": {
+      "types": "./dist/public/aggregate.d.ts",
+      "import": "./dist/aggregate.js"
+    },
     "./selection": {
       "types": "./dist/selection.d.ts",
       "import": "./dist/selection.js"
@@ -48,6 +52,14 @@
     "./postgres": {
       "types": "./dist/public/postgres.d.ts",
       "import": "./dist/postgres.js"
+    },
+    "./postgres/aggregate": {
+      "types": "./dist/public/postgres/function/aggregate.d.ts",
+      "import": "./dist/postgres/function/aggregate.js"
+    },
+    "./postgres/bulk": {
+      "types": "./dist/public/postgres/bulk.d.ts",
+      "import": "./dist/postgres/bulk.js"
     },
     "./postgres/metadata": {
       "types": "./dist/public/postgres/metadata.d.ts",

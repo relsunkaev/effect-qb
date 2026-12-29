@@ -4,6 +4,8 @@ import * as Expression from "../../internal/scalar.js"
 import { postgresDatatypes } from "../datatypes/index.js"
 
 export { count, max, min } from "../internal/dsl.js"
+export { arrayAgg, jsonAgg, jsonbAgg, jsonObjectAgg, jsonbObjectAgg, stringAgg, type CollectionExpression } from "./collections.js"
+export { percentileCont, type Percentile } from "./ordered-set.js"
 
 type PgInt8 = ReturnType<typeof postgresDatatypes.int8>
 type PgNumeric = ReturnType<typeof postgresDatatypes.numeric>
@@ -107,7 +109,7 @@ const avgResultDb = (value: Numeric.Input) => {
     : postgresDatatypes.numeric()
 }
 
-export const sum = <Value extends Numeric.Input>(
+export const sum = <Value extends Expression.AggregateInput | number>(
   value: Value & PgAggregateConstraint<NoInfer<Value>, "sum">
 ): Numeric.AggregateResult<"sum", Value, PgFloat8, PgSumResultDb<Value>, "postgres"> =>
   (Numeric.aggregate as any)("sum", value, {
@@ -116,7 +118,7 @@ export const sum = <Value extends Numeric.Input>(
     resultDb: sumResultDb(value)
   })
 
-export const avg = <Value extends Numeric.Input>(
+export const avg = <Value extends Expression.AggregateInput | number>(
   value: Value & PgAggregateConstraint<NoInfer<Value>, "avg">
 ): Numeric.AggregateResult<"avg", Value, PgFloat8, PgAvgResultDb<Value>, "postgres"> =>
   (Numeric.aggregate as any)("avg", value, {

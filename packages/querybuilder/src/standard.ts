@@ -17,6 +17,9 @@ export type { BigIntString, DbType, DriverValueMapping, InstantString, LocalDate
 export * as Fragment from "./internal/fragment.js"
 /** Standard SQL function expressions. */
 export * as Function from "./standard/function/index.js"
+/** Modify an aggregate call. Each renderer checks its dialect's supported clauses. */
+export * as Aggregate from "./aggregate.js"
+export type { Filter as AggregateFilter, ModifiedAggregate, Ordering as AggregateOrdering } from "./aggregate.js"
 /** Standard SQL JSON expression helpers and path segments. */
 export * as Json from "./standard/json.js"
 export type { StoredJson, StoredShape } from "./internal/json/storage.js"
@@ -49,7 +52,7 @@ export type { Comparison, StandardQueryProfile, TextPredicate } from "./standard
 export type { DialectLiteralExpression } from "./internal/query/literal.js"
 export type {
   BinaryNode, ExistsNode, InSubqueryNode, JsonAccessNode, JsonKeyPredicateKind, JsonKeyPredicateNode, LiteralNode, QuantifiedComparisonNode, ScalarSubqueryNode,
-  UnaryNode, VariadicNode
+  UnaryNode, VariadicNode, WindowOrderByNode
 } from "./internal/expression-ast.js"
 export type { JsonMutationResult } from "./internal/query/dsl-json-types.js"
 export type { KeySegment, IndexSegment } from "./internal/json/path.js"
