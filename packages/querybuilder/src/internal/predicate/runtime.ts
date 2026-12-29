@@ -41,7 +41,7 @@ type MutableContext = {
 
 type Frame = {
   readonly formula: PredicateFormula
-  readonly polarity: "positive" | "negative"
+  readonly negated: boolean
 }
 
 type AstBackedExpression = Expression.Any & {
@@ -67,33 +67,19 @@ export const orFormula = (left: PredicateFormula, right: PredicateFormula): Pred
 const unknownTag = <Tag extends string>(tag: Tag): AtomFormula<UnknownAtom<Tag>> =>
   atomFormula({ kind: "unknown", tag })
 
-const emptyContext = (): MutableContext => ({
-  nonNullKeys: new Set(),
-  nullKeys: new Set(),
-  eqLiterals: new Map(),
-  neqLiterals: new Map(),
-  literalSets: new Map(),
-  sourceNames: new Set(),
-  contradiction: false,
-  unknown: false
-})
+const cloneSets = (sets?: Map<string, Set<string>>) =>
+  new Map(sets && Array.from(sets, ([key, values]) => [key, new Set(values)] as const))
 
-const cloneContext = (context: MutableContext): MutableContext => ({
-  nonNullKeys: new Set(context.nonNullKeys),
-  nullKeys: new Set(context.nullKeys),
-  eqLiterals: new Map(context.eqLiterals),
-  neqLiterals: new Map(
-    Array.from(context.neqLiterals.entries(), ([key, values]) => [key, new Set(values)])
-  ),
-  literalSets: new Map(
-    Array.from(context.literalSets.entries(), ([key, values]) => [key, new Set(values)])
-  ),
-  sourceNames: new Set(context.sourceNames),
-  contradiction: context.contradiction,
-  unknown: context.unknown
+const makeContext = (from?: MutableContext): MutableContext => ({
+  nonNullKeys: new Set(from?.nonNullKeys),
+  nullKeys: new Set(from?.nullKeys),
+  eqLiterals: new Map(from?.eqLiterals),
+  neqLiterals: cloneSets(from?.neqLiterals),
+  literalSets: cloneSets(from?.literalSets),
+  sourceNames: new Set(from?.sourceNames),
+  contradiction: from?.contradiction ?? false,
+  unknown: from?.unknown ?? false
 })
-
-const freezeContext = (context: MutableContext): RuntimeContext => context
 
 export const columnPredicateKey = (tableName: string, columnName: string): string =>
   JSON.stringify([tableName, columnName])
@@ -174,7 +160,7 @@ const addLiteralSet = (context: MutableContext, key: string, values: ReadonlySet
     key,
     existing === undefined
       ? new Set(values)
-      : new Set(Array.from(existing).filter((value) => values.has(value)))
+      : intersect(existing, values)
   )
   if (context.literalSets.get(key)?.size === 0) {
     context.contradiction = true
@@ -207,62 +193,33 @@ const applyEqColumn = (context: MutableContext, left: string, right: string): vo
   context.contradiction = true
 }
 
-const applyAtom = (context: MutableContext, atom: PredicateAtom): void => {
+const applyAtom = (context: MutableContext, atom: PredicateAtom, negated: boolean): void => {
   switch (atom.kind) {
     case "is-null":
-      addNull(context, atom.key)
-      return
     case "is-not-null":
-      addNonNull(context, atom.key)
+      if ((atom.kind === "is-null") !== negated) addNull(context, atom.key)
+      else addNonNull(context, atom.key)
       return
     case "eq-literal":
-      addEqLiteral(context, atom.key, atom.value)
-      return
     case "neq-literal":
-      addNeqLiteral(context, atom.key, atom.value)
+      if ((atom.kind === "eq-literal") !== negated) addEqLiteral(context, atom.key, atom.value)
+      else addNeqLiteral(context, atom.key, atom.value)
       return
     case "literal-set":
-      addLiteralSet(context, atom.key, new Set(atom.values))
+      if (negated) addNonNull(context, atom.key)
+      else addLiteralSet(context, atom.key, new Set(atom.values))
       return
     case "eq-column":
-      applyEqColumn(context, atom.left, atom.right)
+      if (negated) {
+        addNonNull(context, atom.left)
+        addNonNull(context, atom.right)
+      } else applyEqColumn(context, atom.left, atom.right)
       return
     case "strict-comparison":
       for (const key of atom.keys) addNonNull(context, key)
       return
     case "unknown":
       context.unknown = true
-      return
-  }
-}
-
-const applyNegativeAtom = (context: MutableContext, atom: PredicateAtom): void => {
-  switch (atom.kind) {
-    case "is-null":
-      addNonNull(context, atom.key)
-      return
-    case "is-not-null":
-      addNull(context, atom.key)
-      return
-    case "eq-literal":
-      addNeqLiteral(context, atom.key, atom.value)
-      return
-    case "neq-literal":
-      addEqLiteral(context, atom.key, atom.value)
-      return
-    case "literal-set":
-      addNonNull(context, atom.key)
-      return
-    case "eq-column":
-      addNonNull(context, atom.left)
-      addNonNull(context, atom.right)
-      return
-    case "strict-comparison":
-      for (const key of atom.keys) addNonNull(context, key)
-      return
-    case "unknown":
-      context.unknown = true
-      return
   }
 }
 
@@ -279,119 +236,79 @@ const intersectEqLiterals = (
   return result
 }
 
-const intersectNeqLiterals = (
+const intersect = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
+  new Set([...left].filter(value => right.has(value)))
+
+const union = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
+  new Set([...left, ...right])
+
+const mergeLiteralSets = (
   left: ReadonlyMap<string, ReadonlySet<string>>,
-  right: ReadonlyMap<string, ReadonlySet<string>>
+  right: ReadonlyMap<string, ReadonlySet<string>>,
+  merge: typeof intersect
 ): Map<string, Set<string>> => {
   const result = new Map<string, Set<string>>()
   for (const [key, leftValues] of left) {
     const rightValues = right.get(key)
-    if (rightValues === undefined) {
-      continue
-    }
-    const next = new Set(Array.from(leftValues).filter((value) => rightValues.has(value)))
-    if (next.size > 0) {
-      result.set(key, next)
-    }
+    if (!rightValues) continue
+    const values = merge(leftValues, rightValues)
+    if (values.size) result.set(key, values)
   }
   return result
 }
 
-const unionLiteralSets = (
-  left: ReadonlyMap<string, ReadonlySet<string>>,
-  right: ReadonlyMap<string, ReadonlySet<string>>
-): Map<string, Set<string>> => {
-  const result = new Map<string, Set<string>>()
-  for (const [key, leftValues] of left) {
-    const rightValues = right.get(key)
-    if (rightValues === undefined) {
-      continue
-    }
-    result.set(key, new Set([...leftValues, ...rightValues]))
-  }
-  return result
-}
-
-const intersectContexts = (left: MutableContext, right: MutableContext): MutableContext => {
-  if (left.contradiction) {
-    return cloneContext(right)
-  }
-  if (right.contradiction) {
-    return cloneContext(left)
-  }
-  return {
-    nonNullKeys: new Set(Array.from(left.nonNullKeys).filter((key) => right.nonNullKeys.has(key))),
-    nullKeys: new Set(Array.from(left.nullKeys).filter((key) => right.nullKeys.has(key))),
-    eqLiterals: intersectEqLiterals(left.eqLiterals, right.eqLiterals),
-    neqLiterals: intersectNeqLiterals(left.neqLiterals, right.neqLiterals),
-    literalSets: unionLiteralSets(left.literalSets, right.literalSets),
-    sourceNames: new Set(Array.from(left.sourceNames).filter((name) => right.sourceNames.has(name))),
-    contradiction: false,
-    unknown: left.unknown || right.unknown
-  }
-}
+// At a disjunction, keep only facts guaranteed by both viable branches.
+// Allowed values accumulate, while excluded values must agree.
+const intersectContexts = (left: MutableContext, right: MutableContext): MutableContext => ({
+  nonNullKeys: intersect(left.nonNullKeys, right.nonNullKeys),
+  nullKeys: intersect(left.nullKeys, right.nullKeys),
+  eqLiterals: intersectEqLiterals(left.eqLiterals, right.eqLiterals),
+  neqLiterals: mergeLiteralSets(left.neqLiterals, right.neqLiterals, intersect),
+  literalSets: mergeLiteralSets(left.literalSets, right.literalSets, union),
+  sourceNames: intersect(left.sourceNames, right.sourceNames),
+  contradiction: false,
+  unknown: left.unknown || right.unknown
+})
 
 const analyzeBranchSet = (
   context: MutableContext,
   items: readonly PredicateFormula[],
-  polarity: "positive" | "negative"
+  negated: boolean
 ): MutableContext => {
   let current: MutableContext | undefined
   for (const item of items) {
-    const branch = analyzeStack(cloneContext(context), [{ formula: item, polarity }])
-    if (branch.contradiction) {
-      continue
-    }
+    const branch = analyzeStack(makeContext(context), [{ formula: item, negated }])
+    if (branch.contradiction) continue
     current = current === undefined ? branch : intersectContexts(current, branch)
   }
-  if (current === undefined) {
-    const next = cloneContext(context)
-    next.contradiction = true
-    return next
-  }
-  return current
+  if (current) return current
+  context.contradiction = true
+  return context
 }
 
-const analyzeStack = (context: MutableContext, stack: readonly Frame[]): MutableContext => {
-  const queue = [...stack]
-  while (queue.length > 0 && !context.contradiction) {
-    const frame = queue.shift()!
-    switch (frame.formula.kind) {
+const analyzeStack = (context: MutableContext, stack: Frame[]): MutableContext => {
+  while (stack.length && !context.contradiction) {
+    const { formula, negated } = stack.pop()!
+    switch (formula.kind) {
       case "true":
-        if (frame.polarity === "negative") {
-          context.contradiction = true
-        }
-        break
       case "false":
-        if (frame.polarity === "positive") {
-          context.contradiction = true
-        }
+        context.contradiction = (formula.kind === "false") !== negated
         break
       case "atom":
-        if (frame.polarity === "positive") {
-          applyAtom(context, frame.formula.atom)
-        } else {
-          applyNegativeAtom(context, frame.formula.atom)
-        }
+        applyAtom(context, formula.atom, negated)
         break
       case "not":
-        queue.unshift({
-          formula: frame.formula.item,
-          polarity: frame.polarity === "positive" ? "negative" : "positive"
-        })
+        stack.push({ formula: formula.item, negated: !negated })
         break
       case "all":
-        if (frame.polarity === "positive") {
-          queue.unshift(...frame.formula.items.map((formula) => ({ formula, polarity: "positive" as const })))
-        } else {
-          context = analyzeBranchSet(context, frame.formula.items, "negative")
-        }
-        break
       case "any":
-        if (frame.polarity === "positive") {
-          context = analyzeBranchSet(context, frame.formula.items, "positive")
+        // Negation swaps conjunction and disjunction and negates each operand.
+        if ((formula.kind === "any") !== negated) {
+          context = analyzeBranchSet(context, formula.items, negated)
         } else {
-          queue.unshift(...frame.formula.items.map((formula) => ({ formula, polarity: "negative" as const })))
+          for (let i = formula.items.length - 1; i >= 0; i--) {
+            stack.push({ formula: formula.items[i]!, negated })
+          }
         }
         break
     }
@@ -400,7 +317,7 @@ const analyzeStack = (context: MutableContext, stack: readonly Frame[]): Mutable
 }
 
 export const analyzeFormula = (formula: PredicateFormula): RuntimeContext =>
-  freezeContext(analyzeStack(emptyContext(), [{ formula, polarity: "positive" }]))
+  analyzeStack(makeContext(), [{ formula, negated: false }])
 
 const astOf = (value: Expression.Any): ExpressionAst.Any =>
   (value as AstBackedExpression)[ExpressionAst.TypeId]
@@ -526,53 +443,20 @@ const formulaOfEq = (left: Expression.Any, right: Expression.Any, nullSafe = fal
 
 export const normalizeFormula = (formula: PredicateFormula): PredicateFormula => {
   switch (formula.kind) {
-    case "all": {
-      const items: PredicateFormula[] = []
-      for (const item of formula.items) {
-        const normalized = normalizeFormula(item)
-        if (normalized.kind === "true") {
-          continue
-        }
-        if (normalized.kind === "false") {
-          return falseFormula()
-        }
-        if (normalized.kind === "all") {
-          items.push(...normalized.items)
-        } else {
-          items.push(normalized)
-        }
-      }
-      if (items.length === 0) {
-        return trueFormula()
-      }
-      if (items.length === 1) {
-        return items[0]!
-      }
-      return { kind: "all", items }
-    }
+    case "all":
     case "any": {
+      const all = formula.kind === "all"
+      const identity = all ? "true" : "false"
       const items: PredicateFormula[] = []
       for (const item of formula.items) {
         const normalized = normalizeFormula(item)
-        if (normalized.kind === "false") {
-          continue
-        }
-        if (normalized.kind === "true") {
-          return trueFormula()
-        }
-        if (normalized.kind === "any") {
-          items.push(...normalized.items)
-        } else {
-          items.push(normalized)
-        }
+        if (normalized.kind === identity) continue
+        if (normalized.kind === "true" || normalized.kind === "false") return all ? falseFormula() : trueFormula()
+        if (normalized.kind === formula.kind) items.push(...normalized.items)
+        else items.push(normalized)
       }
-      if (items.length === 0) {
-        return falseFormula()
-      }
-      if (items.length === 1) {
-        return items[0]!
-      }
-      return { kind: "any", items }
+      if (!items.length) return all ? trueFormula() : falseFormula()
+      return items.length === 1 ? items[0]! : { kind: formula.kind, items }
     }
     case "not": {
       const item = normalizeFormula(formula.item)
