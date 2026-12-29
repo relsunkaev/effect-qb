@@ -1,15 +1,21 @@
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
+import * as Pull from "effect/Pull"
 import * as Sink from "effect/Sink"
-import type * as SqlClient from "effect/sql/SqlClient"
+import * as SqlClient from "effect/sql/SqlClient"
+import * as Stream from "effect/Stream"
 import { toCompileError, type CompileError } from "../internal/compiler.js"
-import { CursorScope } from "../internal/execution/postgres-stream.js"
+import {
+  awaitFetches, CursorScope, failedPullCursor, gateBatchPulls, inProducerTransaction, interruptFetches, withProducerScope
+} from "../internal/execution/postgres-stream.js"
 import type * as Ast from "../internal/expression-ast.js"
 import type { Unbound } from "../internal/parameter.js"
-import type { ReturningSelection } from "../internal/query/dsl-selection-types.js"
+import type { ReturningSelection, ReturningShape } from "../internal/query/dsl-selection-types.js"
 import type {
-  ActionConstraint, ConflictDialect, ConflictRequired, UpdateValuesNonEmptyConstraint, ValidateConflictColumnInput
+  ActionConstraint, ConflictDialect, ConflictRequired, InsertColumnIssue, UpdateValuesNonEmptyConstraint, ValidateConflictColumnInput
 } from "../internal/query/dsl-source-types.js"
 import type * as Plan from "../internal/query/plan.js"
+import { assertInsertColumn, readMutationRow } from "../internal/query/mutations.js"
 import type { UnsupportedFeatures } from "../internal/query/requirements.js"
 import { visitQuery } from "../internal/query/visitor.js"
 import { decodeRows, type RowDecodeError } from "../internal/row-decoder.js"
@@ -19,7 +25,7 @@ import * as Query from "../standard/query.js"
 import {
   parameterLimit, writeRows, type BulkInsertError, type BulkRows, type InsertManyOptions, type InsertRow, type TargetTable
 } from "./bulk-insert.js"
-import type { PostgresDriverError } from "./errors/index.js"
+import { normalizePostgresDriverError, type PostgresDriverError } from "./errors/index.js"
 import { withNormalizedTransaction } from "./transaction.js"
 
 export type { BulkInsertError, InsertManyOptions }
@@ -55,7 +61,19 @@ export type SinkRow<T extends TargetTable> = InsertRow<T> & {
   readonly [K in Exclude<FieldNames<T>, keyof Table.InsertOf<T>>]?: never
 }
 
-/** Pull the next batch only after its predecessor succeeds. Upstream failures skip the partial batch. */
+// Rollback shares the wire with buffered reads. Release it on every failure,
+// preserving upstream errors through SQL error normalization (also on 4.0).
+const sinkTransaction = <A, E, R>(body: Effect.Effect<A, E, R>) =>
+  body.pipe(
+    Effect.onError(() => interruptFetches),
+    Effect.mapError(cause => ({ _tag: "StreamFailure" as const, cause })),
+    withNormalizedTransaction,
+    Effect.mapError(error => error._tag === "StreamFailure" ? error.cause : error)
+  )
+
+const beforeWrite = /*#__PURE__*/ Effect.mapError(awaitFetches, error => normalizePostgresDriverError(error))
+
+/** Write batches in order. Upstream failures skip the partial batch. */
 export const insertSink = <T extends TargetTable>(
   table: T, options: InsertSinkOptions = {}
 ): Sink.Sink<void, SinkRow<T>, never, InsertSinkError, SqlClient.SqlClient> => {
@@ -68,41 +86,74 @@ export const insertSink = <T extends TargetTable>(
   if (transaction !== "all" && transaction !== "batch") {
     return Sink.fail({ _tag: "BulkConfigurationError", option: "transaction", value: transaction } as const)
   }
-  // Sink.make in Effect 4.0.0 signals success as a failed pull. Use the
-  // transform contract shared by all supported versions and return its End.
-  return Sink.fromTransform<SinkRow<T>, void, InsertSinkError, SqlClient.SqlClient>((upstream, scope) => {
-    const consume = Effect.scopedWith(sink => Effect.gen(function*() {
-      let batch: InsertRow<T>[] = []
+  return Sink.fromTransform<SinkRow<T>, void, InsertSinkError, SqlClient.SqlClient>((upstream, stream) =>
+    Effect.scopedWith(scope => Effect.gen(function*() {
+      const sql = yield* SqlClient.SqlClient
+      // Install the gate before starting the savepoint. Its lifetime ends
+      // after rollback or release, before any following sink runs.
+      const tx = yield* Effect.serviceOption(sql.transactionService)
+      const nested = transaction === "batch" && Option.isSome(tx)
+      const input = upstream.pipe(
+        Pull.catchDone(() => Effect.void),
+        Effect.catchCause(cause => Effect.flatMap(failedPullCursor(cause), error =>
+          error ? Effect.fail(normalizePostgresDriverError(error)) : Effect.failCause(cause)))
+      )
+      const makeGate = (tx: SqlClient.TransactionConnection.Service) => gateBatchPulls(tx[0], stream, scope, input)
+      let gate = Option.isSome(tx) ? yield* makeGate(tx.value) : undefined
+      let chunk: readonly SinkRow<T>[] = []
+      let position = 0
       let rowIndex = 0
       let batchIndex = 0
-      const flush = () => {
-        const write = writeRows(table, batch, limit, rowIndex)
-        return Effect.mapError(transaction === "batch" ? withNormalizedTransaction(write) : write,
-          (cause): BulkBatchError => ({ _tag: "BulkBatchError", batchIndex, rowIndex, rowCount: batch.length, cause }))
-      }
-      const end = yield* Sink.forEachArray((chunk: readonly InsertRow<T>[]) => Effect.gen(function*() {
-        for (const row of chunk) {
-          batch.push(row)
-          if (batch.length < batchSize) continue
-          yield* flush()
-          rowIndex += batch.length
-          batchIndex++
-          batch = []
+      let done = false
+      const next = Effect.gen(function*() {
+        const batch: SinkRow<T>[] = []
+        while (batch.length < batchSize) {
+          if (position === chunk.length) {
+            const rows = yield* (gate?.pull ?? input)
+            if (!rows) {
+              done = true
+              break
+            }
+            chunk = rows
+            position = 0
+          }
+          batch.push(chunk[position++]!)
         }
-      })).transform(Effect.provideService(upstream, CursorScope, sink), scope)
-      if (batch.length) yield* flush()
-      return end
-    }))
-    if (transaction === "batch") return consume
-    // Effect 4.0 also passes upstream failures through the sink. Only errors
-    // from our transaction controls should undergo SQL normalization.
-    return consume.pipe(
-      Effect.mapError(cause => ({ _tag: "StreamFailure" as const, cause })),
-      withNormalizedTransaction,
-      Effect.mapError(error => error._tag === "StreamFailure" ? error.cause : error)
-    )
-  })
+        if (gate) yield* gate.settle(done)
+        // A filter may drop every row while another page is already in flight.
+        if (!batch.length) return yield* beforeWrite
+        const write = writeRows(table, batch, limit, rowIndex, { beforeWrite })
+        yield* Effect.mapError(transaction === "batch" && !nested ? withNormalizedTransaction(write) : write,
+          (cause): BulkBatchError => ({ _tag: "BulkBatchError", batchIndex, rowIndex, rowCount: batch.length, cause }))
+        rowIndex += batch.length
+        batchIndex++
+      })
+      const step = nested ? sinkTransaction(next) : next
+      const consume = Effect.scopedWith(sink => Effect.gen(function*() {
+        // Lazy sources start inside the transaction opened by this sink.
+        // Install its gate before the first pull can fork any producers.
+        if (!gate && transaction === "all") {
+          const owned = yield* Effect.serviceOption(sql.transactionService)
+          if (Option.isSome(owned)) {
+            gate = yield* makeGate(owned.value)
+            yield* gate.enter
+          }
+        }
+        const run = Effect.provideService(step, CursorScope, sink)
+        while (!done) yield* run
+        return [undefined] as const
+      }))
+      const task = transaction === "all" ? sinkTransaction(consume) : consume
+      return yield* gate
+        ? inProducerTransaction(Effect.andThen(gate.enter, task), normalizePostgresDriverError)
+        : task
+    })))
 }
+
+/** Establish producer ownership before starting a buffered or concurrent stream. */
+export const insertStream = <T extends TargetTable>(table: T, options?: InsertSinkOptions) =>
+  <E, R>(source: Stream.Stream<SinkRow<T>, E, R>): Effect.Effect<void, E | InsertSinkError, R | SqlClient.SqlClient> =>
+    withProducerScope(Stream.run(source, insertSink(table, options)), normalizePostgresDriverError)
 
 type Columns = string | readonly [string, ...string[]]
 type Update<T extends TargetTable> = Plan.MutationInputOf<Table.UpdateOf<T>>
@@ -115,31 +166,23 @@ type InvalidTarget<T extends TargetTable, C extends Columns> = T extends unknown
 // Names alone cannot distinguish same-named tables in different schemas.
 // Check direct references against the target and let subqueries bind their own
 // columns. EXCLUDED still refers to the insert target across those boundaries.
-type MatchingColumn<E extends Scalar.Any> = {
-  readonly [Scalar.TypeId]: Pick<E[typeof Scalar.TypeId], "runtime" | "dbType" | "nullability">
-}
 type Child<P> = P extends readonly (infer Item)[]
   ? Item extends Ast.CaseBranchNode ? Item["when"] | Item["then"]
     : Item extends Ast.JsonBuildObjectEntryNode ? Item["value"] : Item
   : P
-type ColumnIssue<T, E extends Scalar.Any, Node extends Ast.ColumnNode | Ast.ExcludedNode> =
-  T extends TargetTable & Record<Node["columnName"], MatchingColumn<E>>
-    ? Exclude<Node["tableName"], T[typeof Table.TypeId]["name"]>
-      | Exclude<Node["columnName"], keyof T[typeof Table.TypeId]["fields"]>
-      | Exclude<Node["schemaName"], T[typeof Table.TypeId]["schemaName"] | undefined>
-    : Node["columnName"]
-type ClauseExpressions<C> = C extends unknown ? C[Extract<keyof C, "correlatedWhere" | "having" | "orderBy" | "distinctOn">] : never
+type ClauseExpressions<C> = C extends unknown ? C[Extract<keyof C, "correlatedClause" | "having" | "orderBy" | "distinctOn">] : never
 type NestedReferences<T, S, Local> = 0 extends (1 & S) ? never
   : S extends Scalar.Any ? ReferenceIssue<T, S, Local>
   : S extends Record<string, unknown> ? NestedReferences<T, S[keyof S], Local> : never
 type ReferenceIssue<T, E, Local = never> = 0 extends (1 & E) ? never
   : E extends Scalar.Any & { readonly [Ast.TypeId]: infer N }
-    ? N extends Ast.ColumnNode ? N["tableName"] extends Local ? never : ColumnIssue<T, E, N>
-      : N extends Ast.ExcludedNode ? ColumnIssue<T, E, N>
+    ? N extends Ast.ColumnNode ? N["tableName"] extends Local ? never : InsertColumnIssue<T, E, N>
+      : N extends Ast.ExcludedNode ? InsertColumnIssue<T, E, N>
       : N extends Ast.LiteralNode ? never
       : ReferenceIssue<T, Child<N[keyof N]>, Local>
         | (N extends { readonly plan: infer P extends Plan.Plan.Any }
-            ? Plan.BindingIssues<P> | NestedReferences<T, Plan.SelectionOfPlan<P> | ClauseExpressions<Plan.PlanRequirements<P>>, Local | Plan.ScopedNamesOfPlan<P>>
+            ? Plan.BindingIssues<P>
+              | NestedReferences<T, Plan.SelectionOfPlan<P> | ClauseExpressions<Plan.PlanRequirements<P>>, Local | Plan.ScopedNamesOfPlan<P>>
             : never)
     : never
 
@@ -157,13 +200,12 @@ type Conflict<T extends TargetTable, C extends Columns, U extends Update<T>> = {
     | OutOfScope<T, ConflictRequired<{ update: U }, C>>
     | Exclude<ConflictDialect<{ update: U }, C>, "postgres" | "standard">
     | Extract<Plan.MutationRequirements<U>, InvalidFeature>
-    | ReferenceIssue<T, Extract<Plan.MutationRequirements<U>, { readonly excluded: unknown }>["excluded"]>
     | (U extends unknown ? AssignmentIssue<T, U[keyof U]> : never)
   >
 }
 
-type Returning<T extends TargetTable, S extends Plan.SelectionShape> = {
-  readonly returning: ReturningSelection<S> & Valid<
+type Returning<T extends TargetTable, Input extends object, S extends Plan.SelectionShape = ReturningShape<Input>> = {
+  readonly returning: ReturningSelection<Input> & Valid<
     | OutOfScope<T, Plan.ExtractRequired<S>>
     | Exclude<Plan.ExtractDialect<S>, "postgres" | "standard">
     | Extract<Plan.SelectionRequirements<S>, InvalidFeature | { readonly excluded: unknown }>
@@ -172,7 +214,7 @@ type Returning<T extends TargetTable, S extends Plan.SelectionShape> = {
 }
 
 type Write = Effect.Effect<void, BulkInsertError | PostgresDriverError, SqlClient.SqlClient>
-type Returned<T extends TargetTable, S extends Plan.SelectionShape> = Effect.Effect<
+type Returned<T extends TargetTable, Input extends object, S extends Plan.SelectionShape = ReturningShape<Input>> = Effect.Effect<
   readonly Plan.OutputOfSelection<S, Plan.AddAvailable<{}, Plan.SourceNameOf<T>>>[],
   BulkInsertError | PostgresDriverError | RowDecodeError | CompileError, SqlClient.SqlClient
 >
@@ -190,8 +232,16 @@ interface ConflictOptions {
 const onConflict = Query.onConflict as (target: Columns, options: Pick<ConflictOptions, "update">) => (plan: Plan.Plan.Any) => Plan.Plan.Any
 const returning = Query.returning as (selection: Plan.SelectionShape) => (plan: Plan.Plan.Any) => Plan.Plan.Any
 
+const snapshotConflict = (table: TargetTable, { target, update }: ConflictOptions) => {
+  const columns = typeof target === "string" ? target : [...target] as [string, ...string[]]
+  if (update === undefined) return onConflict(columns, {})
+  if (update === null || typeof update !== "object" || Array.isArray(update)) {
+    throw new TypeError("update values must be a record")
+  }
+  return onConflict(columns, { update: readMutationRow(update, Object.keys(table[Table.TypeId].fields)) })
+}
+
 const checkReferences = (table: TargetTable, plan: Plan.Plan.Any) => {
-  const target = table[Table.TypeId]
   visitQuery(plan, {
     expression(scope, _, node) {
       if (node.kind !== "excluded" && node.kind !== "column") return
@@ -201,10 +251,7 @@ const checkReferences = (table: TargetTable, plan: Plan.Plan.Any) => {
           if (local.aliases.has(node.tableName)) return
         }
       }
-      if (node.tableName !== target.name || (node.schemaName ?? "public") !== (target.schemaName ?? "public") ||
-        !Object.hasOwn(target.fields, node.columnName)) {
-        throw new TypeError(`Column '${node.tableName}.${node.columnName}' does not belong to the insert target`)
-      }
+      assertInsertColumn(table, node)
     }
   })
 }
@@ -213,18 +260,31 @@ const write = (
   table: TargetTable, rows: readonly Record<string, unknown>[], options: Options, conflict?: ConflictOptions
 ): Effect.Effect<
   readonly unknown[] | void, BulkInsertError | PostgresDriverError | RowDecodeError | CompileError, SqlClient.SqlClient
-> => {
-  const limit = parameterLimit(options)
-  if (typeof limit !== "number") return Effect.fail(limit)
-  if (rows.length === 0) return Effect.succeed(options.returning === undefined ? undefined : [])
-  return withNormalizedTransaction(Effect.gen(function*() {
-    const output: unknown[] | undefined = options.returning === undefined ? undefined : []
-    // The update and projection are constant across every chunk.
-    let checkScope = options.returning !== undefined || conflict?.update !== undefined
+> => Effect.gen(function*() {
+  const limit = yield* Effect.try({
+    try: () => parameterLimit(options),
+    catch: (cause): BulkInsertError => ({ _tag: "BulkInsertError", reason: "invalid-parameter-limit", maxParameters: NaN, cause })
+  })
+  if (typeof limit !== "number") return yield* Effect.fail(limit)
+  // A parameter-budget split renders the same action more than once. Read
+  // accessors once per execution, including nested RETURNING selections.
+  const { action, project, output } = yield* Effect.try({
+    try: () => {
+      const selection = options.returning
+      const output: unknown[] | undefined = selection === undefined ? undefined : []
+      const action = rows.length && conflict ? snapshotConflict(table, conflict) : undefined
+      const project = rows.length && selection !== undefined ? returning(selection) : undefined
+      return { action, project, output }
+    },
+    catch: (cause): BulkInsertError => ({ _tag: "BulkInsertError", reason: "invalid-row", maxParameters: limit, cause })
+  })
+  if (rows.length === 0) return output
+  return yield* withNormalizedTransaction(Effect.gen(function*() {
+    let checkScope = project !== undefined || action !== undefined
     yield* writeRows(table, rows, limit, 0, {
       modify(insert) {
-        const plan = conflict ? onConflict(conflict.target, { update: conflict.update })(insert) : insert
-        const result = options.returning === undefined ? plan : returning(options.returning)(plan)
+        const plan = action ? action(insert) : insert
+        const result = project ? project(plan) : plan
         if (checkScope) {
           checkReferences(table, result)
           checkScope = false
@@ -243,13 +303,13 @@ const write = (
     })
     return output
   }))
-}
+})
 
 /** Insert atomically. A RETURNING selection decodes the rows returned by PostgreSQL. */
-export function insert<T extends TargetTable, Input extends InsertRow<T>, const S extends Plan.SelectionShape>(
+export function insert<T extends TargetTable, const Input extends readonly InsertRow<T>[], const S extends object>(
   table: T, rows: BulkRows<T, Input>, options: InsertManyOptions & Returning<T, S>
 ): Returned<T, S>
-export function insert<T extends TargetTable, Input extends InsertRow<T>>(
+export function insert<T extends TargetTable, const Input extends readonly InsertRow<T>[]>(
   table: T, rows: BulkRows<T, Input>, options?: InsertManyOptions & { readonly returning?: never }
 ): Write
 export function insert(table: TargetTable, rows: readonly Record<string, unknown>[], options: Options = {}) {
@@ -258,13 +318,13 @@ export function insert(table: TargetTable, rows: readonly Record<string, unknown
 
 /** Atomically insert or update. Omit update for DO NOTHING. Match returned rows by key, never position. */
 export function upsert<
-  T extends TargetTable, Input extends InsertRow<T>, const C extends Columns,
-  const S extends Plan.SelectionShape, U extends Update<T> = never
+  T extends TargetTable, const Input extends readonly InsertRow<T>[], const C extends Columns,
+  const S extends object, U extends Update<T> = never
 >(
   table: T, rows: BulkRows<T, Input>, options: InsertManyOptions & Conflict<T, C, U> & Returning<T, S>
 ): Returned<T, S>
 export function upsert<
-  T extends TargetTable, Input extends InsertRow<T>, const C extends Columns,
+  T extends TargetTable, const Input extends readonly InsertRow<T>[], const C extends Columns,
   U extends Update<T> = never
 >(
   table: T, rows: BulkRows<T, Input>, options: InsertManyOptions & Conflict<T, C, U> & { readonly returning?: never }

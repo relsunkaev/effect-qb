@@ -144,8 +144,8 @@ const expressionStateForTable = (
   casing,
   rowLocalColumns: true,
   sourceNames: new Map([
-    [state.name, { tableName, columns }],
-    [state.baseName, { tableName, columns }]
+    [state.name, { tableName, columns, physical: state }],
+    [state.baseName, { tableName, columns, physical: state }]
   ])
 })
 

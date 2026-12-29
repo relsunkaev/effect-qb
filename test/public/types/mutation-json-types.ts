@@ -120,10 +120,15 @@ type InvalidTuplePayloadError = InvalidTupleInsertValues["payload"]
 type HasPreciseSecondSlotIssue =
   "__effect_qb_json_issue__pair[1]__type_mismatch" extends keyof InvalidTuplePayloadError ? true : false
 
-// @ts-expect-error tuple-slot diagnostics currently collapse array positions and miss the precise [1] issue sentinel
+// A nested array builder must retain tuple positions just like a root array.
 const preciseSecondSlotIssue: HasPreciseSecondSlotIssue = true
+const preciseFirstSlotIssue: keyof InvalidTuplePayloadError = "__effect_qb_json_issue__pair[0]__type_mismatch"
+// @ts-expect-error diagnostics cannot refer to a nonexistent third slot
+const absentSlotIssue: keyof InvalidTuplePayloadError = "__effect_qb_json_issue__pair[2]__type_mismatch"
 
 void preciseSecondSlotIssue
+void preciseFirstSlotIssue
+void absentSlotIssue
 
 const rootTupleDocs = Std.Table.make("root_tuple_docs", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey),

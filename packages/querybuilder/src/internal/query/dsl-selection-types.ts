@@ -13,6 +13,7 @@ import type {
 import type {
   ClausePresenceWitnessKeys,
   ClauseSource,
+  ClauseTableTypeId,
   ForeignColumn,
   JoinIssue,
   TableBinding,
@@ -43,7 +44,7 @@ export type SelectionNestedEmptyError<Selection> = Selection & {
 
 // A projection with only optional keys may have no SQL columns at runtime.
 type MayBeEmpty<Selection> = Selection extends unknown
-  ? {} extends Pick<Selection, Extract<keyof Selection, string | number>> ? true : false
+  ? Partial<Selection> extends Pick<Selection, Extract<keyof Selection, string | number>> ? true : false
   : never
 
 // Spreading includeIf(flag, optional(...)) directly into an object makes its
@@ -71,6 +72,7 @@ export type SelectionNestedNonEmptyConstraint<Selection> =
 
 /** Resolve each branch before leaving its join scope, keeping correlated fields together. */
 type SetProjectionFacts<Operands extends CoreQuery.Plan.Any> = {
+  readonly setOrigins: CoreQuery.SetOrigins<Operands>
   readonly setResultRow: CoreQuery.ResultRow<Operands>
   readonly setProjectionRow: CoreQuery.ProjectionRow<Operands>
   readonly setRuntimeRow: CoreQuery.RuntimeResultRow<Operands>
@@ -102,22 +104,35 @@ export type SetOperationResult<
 
 // Exported modifiers need names for their input and output as well as the
 // callable itself. TypeScript lifts both through higher-order calls like when().
-export type SelectInputPlan<PlanValue extends CoreQuery.Plan.Any> = PlanValue & RequireSelectStatement<PlanValue>
+export type SelectInputPlan<
+  PlanValue extends CoreQuery.Plan.Any, Values extends readonly CoreQuery.GroupByInput[] = []
+> = PlanValue & RequireSelectStatement<PlanValue> & CoreQuery.NoGroupingAggregate<Values[number], CoreQuery.ScopedNamesOfPlan<PlanValue>> & ([ForeignColumn<
+  Values[number], CoreQuery.AvailableOfPlan<PlanValue>[CoreQuery.TupleDependencies<Values>]["_boundTable"]
+>] extends [never] ? unknown : never)
 
 type ReturningSelectionNonEmptyConstraint<Selection> =
   Selection extends Expression.Any ? unknown : true extends MayBeEmpty<Selection>
     ? Selection & { readonly __effect_qb_error__: "effect-qb: returning(...) requires at least one selected expression" }
     : unknown
 
-export type ReturningSelection<Selection extends CoreQuery.SelectionShape> = Selection &
+// A class or interface may declare all of its fields without a string
+// index signature. Preserve each expression and map only record containers.
+type ProjectionFields<S> = S extends CoreQuery.SelectionShape ? S
+  : S extends object ? { [K in keyof S]: ProjectionFields<S[K]> } : S
+export type ReturningShape<S, Fields = ProjectionFields<S>> =
+  [Fields] extends [CoreQuery.SelectionShape] ? Fields : never
+
+export type ReturningSelection<Input, Selection extends CoreQuery.SelectionShape = ReturningShape<Input>> =
+  Input & Selection &
   SelectionRootObjectConstraint<Selection> &
   SelectionNestedNonEmptyConstraint<Selection> &
   ReturningSelectionNonEmptyConstraint<Selection> &
+  CoreQuery.NoGroupingAggregate<Selection, string> &
   CoreQuery.SelectionProjectionAliasCollisionConstraint<Selection>
 
-export type ReturningApi = <const Selection extends CoreQuery.SelectionShape>(
-  selection: ReturningSelection<Selection>
-) => ReturningModifier<Selection>
+export type ReturningApi = <const Input extends object>(
+  selection: ReturningSelection<Input>
+) => ReturningModifier<ReturningShape<Input>>
 
 export interface ReturningModifier<Selection extends CoreQuery.SelectionShape> {
   <PlanValue extends CoreQuery.Plan.Any>(
@@ -168,7 +183,9 @@ export type GroupByResult<PlanValue extends CoreQuery.Plan.Any, Values extends r
     CoreQuery.ScopedNamesOfPlan<PlanValue>,
     Exclude<CoreQuery.OutstandingOfPlan<PlanValue> | CoreQuery.RequiredFromDependencies<CoreQuery.TupleDependencies<Values>>, AvailableNames<CoreQuery.AvailableOfPlan<PlanValue>>>,
     CoreQuery.AssumptionsOfPlan<PlanValue>,
-    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Values[number]> | "localLockRestriction",
+    CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Values[number]> | "localLockRestriction"
+      | (Exclude<CoreQuery.TupleDependencies<Values>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never
+          ? never : { readonly correlatedClause: Values[number] }),
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -177,14 +194,16 @@ export type GroupByResult<PlanValue extends CoreQuery.Plan.Any, Values extends r
 
 export interface GroupByModifier<Values extends readonly CoreQuery.GroupByInput[]> {
   <PlanValue extends CoreQuery.Plan.Any>(
-    plan: SelectInputPlan<PlanValue>
+    plan: SelectInputPlan<PlanValue, Values>
   ): GroupByResult<PlanValue, Values>
 }
 
 export type PredicateInputPlan<
   PlanValue extends CoreQuery.Plan.Any, Clause extends "where" | "having", Predicate extends Expression.Any = never
 > =
-  PlanValue & (Clause extends "where" ? RequireWhereStatement<PlanValue> : RequireSelectStatement<PlanValue>) &
+  PlanValue & (Clause extends "where"
+    ? RequireWhereStatement<PlanValue> & CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<PlanValue>>
+    : RequireSelectStatement<PlanValue>) &
   ([ForeignColumn<
     Predicate, CoreQuery.AvailableOfPlan<PlanValue>[CoreQuery.DependenciesOf<Predicate>]["_boundTable"]
   >] extends [never] ? unknown : never)
@@ -206,7 +225,7 @@ export type PredicateResult<
     CoreQuery.PlanRequirements<PlanValue> | CoreQuery.ExpressionRequirements<Predicate>
       | (Clause extends "having" ? "localLockRestriction" | { readonly having: Predicate }
         : Exclude<CoreQuery.DependenciesOf<Predicate>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never
-          ? never : { readonly correlatedWhere: Predicate }),
+          ? never : { readonly correlatedClause: Predicate }),
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
@@ -236,14 +255,21 @@ export type FromApi<EngineDialect extends string, MutationTable extends Table.An
 
 // Check the entire input before distributing the result. A duplicate alias
 // on just one branch must reject the join.
-export type JoinInputPlan<Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string> =
+export type JoinInputPlan<
+  Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
+  Predicate extends CoreQuery.PredicateInput = never
+> =
   Input & ([Input] extends [infer PlanValue extends CoreQuery.Plan.Any]
     ? (CoreQuery.StatementOfPlan<PlanValue> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
         ? unknown : never) &
       (keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown) &
       (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never ? unknown : never) &
       SourceRequirementConstraint<PlanValue, Source> &
-      SourceDialectConstraint<Source, Dialect>
+      SourceDialectConstraint<Source, Dialect> &
+      CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>> &
+      ([JoinIssue<
+        Predicate, CoreQuery.AvailableOfPlan<PlanValue>[keyof CoreQuery.AvailableOfPlan<PlanValue>]["_boundTable"]
+      >] extends [never] ? unknown : never)
     : never)
 
 type JoinRequirements<PlanValue extends CoreQuery.Plan.Any, Source> =
@@ -261,7 +287,8 @@ export type CrossJoinResult<PlanValue extends CoreQuery.Plan.Any, Source extends
       CoreQuery.SourceNameOf<Source>,
       "required",
       TrueFormula,
-      ClausePresenceWitnessKeys<Source>,
+      Source extends { readonly kind: "lateral"; readonly columns: infer Columns }
+        ? CoreQuery.LateralWitnessKeys<Columns, PlanValue> : ClausePresenceWitnessKeys<Source>,
       TableBinding<Source>
     >,
     CoreQuery.PlanDialectOf<PlanValue> | CoreQuery.SourceDialectOf<Source>,
@@ -350,8 +377,14 @@ export type JoinPlan<
   Source extends CoreQuery.SourceLike,
   Predicate extends CoreQuery.PredicateInput
 > = <PlanValue extends CoreQuery.Plan.Any>(
-  plan: JoinInputPlan<PlanValue, Source, Dialect>
-) => JoinResult<PlanValue, Kind, Source, DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
+  plan: JoinInputPlan<PlanValue, Source, Dialect, Predicate>
+) => JoinResult<PlanValue, Kind,
+  // Resolve a lateral source against the input scope before the join can
+  // extend it with NULLs. Ordinary tables already carry their witnesses.
+  Source extends { readonly kind: "lateral"; readonly columns: infer Columns }
+    ? Source & { readonly [ClauseTableTypeId]: CoreQuery.LateralWitnessKeys<Columns, PlanValue> }
+    : Source,
+  DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
 
 export type JoinApi<
   Dialect extends string,
@@ -498,11 +531,6 @@ export type OffsetApi<
 > = <Value extends CoreQuery.NumericExpressionInput>(
     value: Value
   ) => OrderingModifier<"offset", EngineDialect, DialectAsNumericExpression<Value, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>
-
-export type AttachInsertSourceApi<MutationTable extends Table.AnyTable<string>> = (
-    plan: CoreQuery.QueryPlan<any, any, any, any, any, any, any, any, any, "insert", MutationTable, "missing">,
-    source: CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.CompletePlan<CoreQuery.Plan.Any>
-  ) => CoreQuery.QueryPlan<any, any, any, any, any, any, any, any, any, "insert", MutationTable, "ready">
 
 type TransactionIsolation<Dialect extends string> =
   Dialect extends "mysql" | "sqlite" ? never : "read committed" | "repeatable read" | "serializable"

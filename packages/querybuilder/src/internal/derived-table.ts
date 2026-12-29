@@ -24,7 +24,8 @@ import {
 import * as ExpressionAst from "./expression-ast.js"
 import { withJsonPathAccess } from "./json/path-access.js"
 import { setProjectionPath } from "./projections.js"
-import { inheritProjection, projectionColumns } from "./projection-model.js"
+import { inheritProjection, projectionColumns, projectionScope } from "./projection-model.js"
+import { LateralScopeId } from "./implication-runtime.js"
 
 const DerivedProto = {
   pipe(this: Pipeable) {
@@ -39,10 +40,11 @@ export const reboundedColumns = <
 >(
   plan: PlanValue,
   alias: Alias,
-  dialect?: Dialect
+  dialect?: Dialect,
+  physical?: Pick<ExpressionAst.ColumnNode, "baseTableName" | "schemaName" | "casing">
 ): DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ProjectionRow<PlanValue>, Dialect> => {
   const selection: Record<string, unknown> = {}
-  for (const projection of projectionColumns(plan)) {
+  for (const [index, projection] of projectionColumns(plan).entries()) {
     if (projection.presence) continue
     const column = makeExpression({
       runtime: undefined as never,
@@ -58,9 +60,10 @@ export const reboundedColumns = <
     }, {
       kind: "column",
       tableName: alias,
-      columnName: projection.alias
+      columnName: projection.alias,
+      ...physical
     } satisfies ExpressionAst.ColumnNode<Alias, string>)
-    setProjectionPath(selection, projection.path, withJsonPathAccess(inheritProjection(column, projection)))
+    setProjectionPath(selection, projection.path, withJsonPathAccess(inheritProjection(column, plan, index)))
   }
   return selection as DerivedSelectionOf<SelectionOfPlan<PlanValue>, Alias, [], ProjectionRow<PlanValue>, Dialect>
 }
@@ -169,6 +172,7 @@ export const makeLateralSource = <
     ...DerivedProto,
     ...columns,
     kind: "lateral",
+    [LateralScopeId]: projectionScope,
     name: alias,
     baseName: alias,
     dialect: plan[RowSet.TypeId].dialect,

@@ -121,7 +121,8 @@ const decorate = (call: Aggregate, change: Ast.AggregateModifiers, extra?: Input
       const key = expressionNode(term.value)
       const argument = args.findIndex(arg => {
         const node = expressionNode(arg)
-        return key.kind === "column" && node.kind === "column" && key.tableName === node.tableName && key.columnName === node.columnName
+        return key.kind === "column" && node.kind === "column" && key.schemaName === node.schemaName &&
+          key.tableName === node.tableName && key.columnName === node.columnName
       })
       if (argument < 0) throw new TypeError("DISTINCT requires ordering by an aggregate argument column")
       return { ...term, argument }

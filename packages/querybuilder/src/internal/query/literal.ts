@@ -86,7 +86,8 @@ export const makeDialectLiteral = <
   NullDb extends Expression.DbType.Any
 >(
   profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  value: Value
+  value: Value,
+  context?: "source"
 ): DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
   makeExpression({
     runtime: undefined as any,
@@ -97,7 +98,9 @@ export const makeDialectLiteral = <
             typeof value === "number" ? profile.numericDb :
               profile.boolDb
     ) as DialectLiteralDbType<Value, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    runtimeSchema: literalSchemaOf(value),
+    // Raw VALUES and UNNEST cells describe a column's type. Its other inputs
+    // (including a window default) need not occur in this batch of rows.
+    runtimeSchema: context === "source" ? undefined : literalSchemaOf(value),
     nullability: (value === null ? "always" : "never") as LiteralNullability<Value>,
     dialect: profile.dialect as Dialect,
     kind: "scalar",

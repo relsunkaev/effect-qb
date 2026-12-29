@@ -4,6 +4,7 @@ import type * as QueryAst from "./query/ast.js"
 import type { Projection } from "./projections.js"
 import type * as Expression from "./scalar.js"
 import type * as Casing from "./casing.js"
+import type * as Table from "./table.js"
 
 /**
  * Mutable rendering state shared while serializing SQL for a concrete dialect.
@@ -27,11 +28,13 @@ export interface RenderState {
   readonly cteSources: Map<string, { readonly plan: unknown, readonly emit: () => void }>
   readonly sourceNames?: Map<string, {
     readonly tableName: string
+    readonly shadowed?: boolean
+    readonly projected?: ReadonlySet<object>
     readonly columns: ReadonlyMap<string, string>
-    readonly physical?: { readonly schemaName: string | undefined; readonly fields: object }
+    readonly physical?: Casing.State & { readonly baseName: string; readonly schemaName: string | undefined; readonly fields: object }
   }>
   readonly rowLocalColumns?: boolean
-  readonly allowExcluded?: boolean
+  readonly excludedTarget?: Table.AnyTable
 }
 
 export interface RenderValueContext {

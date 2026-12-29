@@ -223,25 +223,6 @@ export type TextGuard<
   "a text-compatible db type"
 >
 
-export type CastGuard<
-  Value extends CoreQuery.ExpressionInput,
-  Target extends Expression.DbType.Any,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = CanCastDbType<
-  DialectDbTypeOfInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  Target,
-  Dialect
-> extends true ? true : CastTargetError<
-  DialectDbTypeOfInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  Target,
-  Dialect
->
-
 export type TextTupleGuard<
   Values extends readonly CoreQuery.ExpressionInput[],
   Dialect extends string,
@@ -257,23 +238,6 @@ export type TextTupleGuard<
     : TextGuard<Head, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator> extends true
       ? TextTupleGuard<Tail, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
       : TextGuard<Head, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
-  : true
-
-export type ComparableTupleGuard<
-  Values extends readonly CoreQuery.ExpressionInput[],
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any,
-  Operator extends string
-> = Values extends readonly [infer Head extends CoreQuery.ExpressionInput, ...infer Tail extends readonly CoreQuery.ExpressionInput[]]
-  ? Tail extends readonly []
-    ? true
-    : ComparableGuard<Values[0], Head, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator> extends true
-      ? ComparableTupleGuard<[Values[0], ...Tail], Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
-      : ComparableGuard<Values[0], Head, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
   : true
 
 export type ContainmentGuard<
@@ -326,19 +290,6 @@ export type TextArgs<
   left: Left & TextInput<NoInfer<Left>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>,
   right: Right & TextInput<NoInfer<Right>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
 ]
-
-export type MembershipArgs<
-  Values extends readonly [CoreQuery.ExpressionInput, CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]],
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any,
-  Operator extends string
-> = ComparableTupleGuard<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator> extends true
-  ? Values
-  : readonly [ComparableTupleGuard<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>]
 
 export type BetweenArgs<
   Value extends CoreQuery.ExpressionInput,
@@ -433,28 +384,6 @@ export type DialectOfDialectNumericInput<
   NullDb extends Expression.DbType.Any
 > = CoreQuery.DialectOf<DialectAsNumericExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
 
-/** Dependency map carried by a numeric-clause input after coercion. */
-export type DependenciesOfDialectNumericInput<
-  Value extends CoreQuery.NumericExpressionInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = CoreQuery.DependenciesOf<DialectAsNumericExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
-/** Required source names carried by a numeric-clause input after coercion. */
-export type RequiredFromDialectNumericInput<
-  Value extends CoreQuery.NumericExpressionInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
-> = CoreQuery.RequiredFromDependencies<DependenciesOfDialectNumericInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
-
 /** Folds aggregation kinds across a tuple of expressions. */
 export type MergeAggregationTuple<
   Values extends readonly Expression.Any[],
@@ -483,6 +412,12 @@ export type CoalesceNullability<
       : Right extends "maybe"
         ? "maybe"
         : "always"
+
+/** Untyped SQL NULL affects nullability but contributes no concrete result type. */
+export type BranchDbType<Values extends Expression.Any> =
+  Expression.DbTypeOf<Values> extends { readonly family: "null" }
+    ? Expression.DbTypeOf<Values>
+    : Exclude<Expression.DbTypeOf<Values>, { readonly family: "null" }>
 
 /** Result nullability for variadic `coalesce(...)`. */
 export type CoalesceNullabilityTuple<
@@ -685,7 +620,7 @@ export type CaseInputs<Branches extends readonly CaseBranch[], Else extends Expr
 export type CaseExpression<Branches extends readonly CaseBranch[], Else extends Expression.Any> = AstBackedExpression<
   Expression.RuntimeOf<CaseResults<Branches, Else>> |
     (CaseNullabilityOfUnion<CaseResults<Branches, Else>> extends "never" ? never : null),
-  Expression.DbTypeOf<CaseResults<Branches, Else>>,
+  BranchDbType<CaseResults<Branches, Else>>,
   CaseNullabilityOfUnion<CaseResults<Branches, Else>>,
   CoreQuery.NormalizeDialect<CoreQuery.DialectOf<CaseInputs<Branches, Else>>>,
   MergeAggregationUnion<CaseInputs<Branches, Else>>,

@@ -102,6 +102,17 @@ const columnPredicateKeyParts = (key: string): readonly [string, string] | undef
 
 const sourceNameOfKey = (key: string): string => columnPredicateKeyParts(key)?.[0] ?? key.split(".", 1)[0] ?? key
 
+// A correlated SELECT can reuse an outer alias. Replace facts about that
+// binding with unknown (including under NOT), leaving other aliases intact.
+export const hideBindings = (formula: PredicateFormula, local: object): PredicateFormula => {
+  if ("items" in formula) return { ...formula, items: formula.items.map(item => hideBindings(item, local)) }
+  if ("item" in formula) return { ...formula, item: hideBindings(formula.item, local) }
+  if (formula.kind !== "atom") return formula
+  const { atom } = formula
+  const keys = "key" in atom ? [atom.key] : "keys" in atom ? atom.keys : "left" in atom ? [atom.left, atom.right] : []
+  return keys.some(key => Object.hasOwn(local, sourceNameOfKey(key))) ? unknownTag("shadow") : formula
+}
+
 const addSourceName = (context: MutableContext, key: string): void => {
   context.sourceNames.add(sourceNameOfKey(key))
 }

@@ -336,7 +336,8 @@ type BrandedBoundColumn<
   ReferencesOf<Column>,
   Column[typeof BoundColumnTypeId]["tableName"],
   Column[typeof BoundColumnTypeId]["columnName"],
-  Column[typeof BoundColumnTypeId]["baseTableName"]
+  Column[typeof BoundColumnTypeId]["baseTableName"],
+  Column[typeof BoundColumnTypeId]["schemaName"]
 > & BrandMetadata<Column>
 
 type BrandMarkedColumn<

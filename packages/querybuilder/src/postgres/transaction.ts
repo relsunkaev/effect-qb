@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as SqlError from "effect/sql/SqlError"
+import { checkCursorFailures, inProducerTransaction } from "../internal/execution/postgres-stream.js"
 import { normalizedTransaction } from "../internal/execution/transaction.js"
 import { withTransaction as withSqlTransaction } from "../internal/executor.js"
 import type { TransactionClause } from "../internal/query/ast.js"
@@ -50,7 +51,7 @@ const isolated = <A, E, R, Failure>(
 export function runPostgresTransaction<A, E, R>(
   effect: Effect.Effect<A, E, R>
 ): Effect.Effect<A, E | PostgresDriverError, R | SqlClient.SqlClient> {
-  return Effect.gen(function*() {
+  return inProducerTransaction(Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     let bodySucceeded = false
     return yield* sql.withTransaction(Effect.gen(function*() {
@@ -68,7 +69,7 @@ export function runPostgresTransaction<A, E, R>(
           : Effect.failCause(cause)
       })
     )
-  })
+  }), normalizePostgresDriverError)
 }
 
 /** Runs a scoped PostgreSQL transaction. Isolation applies to the outer transaction only. */
@@ -87,9 +88,13 @@ export function withTransaction<A, E, R>(
   options?: TransactionOptions
 ): unknown {
   if (!Effect.isEffect(effectOrOptions)) {
-    return <A, E, R>(effect: Effect.Effect<A, E, R>) => isolated(effect, effectOrOptions, runPostgresTransaction)
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) => isolated(checkCursorFailures(effect), effectOrOptions, runPostgresTransaction)
   }
-  return options === undefined ? withSqlTransaction(effectOrOptions) : isolated(effectOrOptions, options, runPostgresTransaction)
+  const body = checkCursorFailures(effectOrOptions)
+  return options === undefined
+    ? inProducerTransaction(withSqlTransaction(body), cause =>
+      new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause, message: cause.message }) }))
+    : isolated(body, options, runPostgresTransaction)
 }
 
 type NormalizedTransaction<A, E, R, Options> = Effect.Effect<
@@ -113,7 +118,10 @@ export function withNormalizedTransaction<A, E, R>(
   options?: TransactionOptions
 ): unknown {
   if (!Effect.isEffect(effectOrOptions)) {
-    return <A, E, R>(effect: Effect.Effect<A, E, R>) => isolated(effect, effectOrOptions, normalized)
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) => isolated(checkCursorFailures(effect), effectOrOptions, normalized)
   }
-  return options === undefined ? normalized(effectOrOptions) : isolated(effectOrOptions, options, normalized)
+  const body = checkCursorFailures(effectOrOptions)
+  return options === undefined
+    ? inProducerTransaction(normalized(body), normalizePostgresDriverError)
+    : isolated(body, options, normalized)
 }

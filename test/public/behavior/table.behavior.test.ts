@@ -116,6 +116,15 @@ describe("table behavior", () => {
     }
     const archived = Postgres.Schema.make("archive").table("entries", fields)
     expect(() => archived.pipe(key)).toThrow("does not belong to table 'entries'")
+    const index = Table.index((t: typeof entries) => t.id)
+    for (const modifier of [
+      Postgres.Index.key(() => archived.id),
+      Postgres.Index.keys(() => [{ column: entries.id }, { column: archived.tenant }]),
+      Postgres.Index.include(() => archived.tenant)
+    ]) {
+      expect(() => entries.pipe(unsafeAny(index.pipe(unsafeAny(modifier))))).toThrow("does not belong to table 'entries'")
+    }
+    expect(() => entries.pipe(index.pipe(Postgres.Index.key(t => t.tenant)))).not.toThrow()
     const reusable = Table.primaryKey(t => t.id)
     expect(others.pipe(reusable)[Table.TypeId].primaryKey).toEqual(["id"])
   })

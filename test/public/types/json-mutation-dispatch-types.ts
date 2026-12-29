@@ -30,6 +30,29 @@ Pg.Jsonb.set("title")(docs.data)
 // @ts-expect-error a whole JSONB document alone provides no insertion path
 Pg.Jsonb.insert("title")(docs.data)
 
+const object = Pg.Jsonb.buildObject({ label: "one", active: true })
+const objects = Pg.Jsonb.buildArray(object, object)
+const exact = Pg.Jsonb.get(objects, Pg.Jsonb.index(0))
+const all = Pg.Jsonb.get(objects, Pg.Jsonb.wildcard())
+const choose = Math.random() > 0.5
+const key = Pg.Jsonb.key("active")
+Pg.Function.jsonbAgg(Pg.Jsonb.remove(exact, ...(choose ? [] as const : [key] as const)))
+// @ts-expect-error deletion requires an exact path in both tuple alternatives
+Pg.Jsonb.delete(...(choose ? [all] as const : [exact] as const))
+// @ts-expect-error an exact access cannot hide a wildcard in the same argument
+Pg.Jsonb.remove(choose ? all : exact)
+// @ts-expect-error a path-only call returns a function, which cannot be aggregated
+Pg.Function.jsonbAgg(Pg.Jsonb.delete(...(choose ? [key] as const : [exact] as const)))
+
+const absent = Pg.Jsonb.get(object, Pg.Jsonb.key("absent"))
+const wildcard = Pg.Jsonb.get(absent, Pg.Jsonb.wildcard())
+// @ts-expect-error a missing parent cannot hide an inexact suffix
+Pg.Jsonb.delete(...(choose ? [wildcard] as const : [object, key] as const))
+// @ts-expect-error replacement paths must be exact even beyond missing parents
+Pg.Jsonb.set(wildcard, true)
+// @ts-expect-error insertion paths have the same exactness requirement
+Pg.Jsonb.insert(wildcard, true)
+
 const nullable = Table.make("nullable", {
   data: Pg.Column.jsonb(Schema.Struct({ label: Schema.String })).pipe(Column.nullable)
 })

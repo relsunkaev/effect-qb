@@ -2,7 +2,7 @@ import { accessSegments, isExpression } from "./path-operation.js"
 import { storedAstAtPath } from "./schema-path.js"
 import type { AstBackedExpression } from "../query/dsl-expression-types.js"
 import type { StoredOf, WithoutStoredJson } from "./storage.js"
-import { pipeArguments, type Pipeable } from "effect/Pipeable"
+import { makeExpression } from "../query/plan.js"
 import type * as SchemaAST from "effect/SchemaAST"
 
 import * as ExpressionAst from "../expression-ast.js"
@@ -34,33 +34,30 @@ type SegmentTuple<Segments> = Segments extends readonly JsonPath.CanonicalSegmen
   ? Segments
   : readonly JsonPath.CanonicalSegment[]
 
-type JsonAccessAst<Value> = Value extends {
-  readonly [ExpressionAst.TypeId]: infer Ast
-} ? Ast : never
-
-type JsonAccessParts<
+// Follow the same base chain as accessSegments, prepending each node's path.
+// An erased base or segment tuple cannot establish an exact mutation target.
+export type JsonAccessParts<
   Value,
-  Acc extends readonly JsonPath.CanonicalSegment[] = readonly [],
-  Depth extends readonly unknown[] = []
-> =
-  Depth["length"] extends 8 ? readonly [Value, Acc] :
-    [JsonAccessAst<Value>] extends [never]
-      ? readonly [Value, Acc]
-      : JsonAccessAst<Value> extends ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, infer Base extends Expression.Any, infer Segments>
-      ? JsonAccessParts<Base, readonly [...SegmentTuple<Segments>, ...Acc], readonly [...Depth, unknown]>
-      : readonly [Value, Acc]
+  Acc extends readonly JsonPath.CanonicalSegment[] = readonly []
+> = Value extends {
+  readonly [ExpressionAst.TypeId]: ExpressionAst.JsonAccessNode<ExpressionAst.JsonAccessKind, infer Base, infer Segments>
+}
+  ? IsAny<Base> extends true ? readonly [Value, readonly JsonPath.CanonicalSegment[]]
+    : number extends Segments["length"] ? readonly [Value, readonly JsonPath.CanonicalSegment[]]
+    : JsonAccessParts<Base, readonly [...SegmentTuple<Segments>, ...Acc]>
+  : readonly [Value, Acc]
 
-type JsonAccessRoot<Value> =
+export type JsonAccessRoot<Value> =
   JsonAccessParts<Value> extends readonly [infer Base, readonly JsonPath.CanonicalSegment[]]
     ? Base
     : Value
 
-type JsonAccessSegments<Value> =
+export type JsonAccessSegments<Value> =
   JsonAccessParts<Value> extends readonly [any, infer Segments extends readonly JsonPath.CanonicalSegment[]]
     ? Segments
     : readonly []
 
-type JsonAccessBase<Value> =
+export type JsonAccessBase<Value> =
   JsonAccessRoot<Value> extends Expression.Any ? JsonAccessRoot<Value> : Value
 
 type JsonPathOutput<
@@ -71,34 +68,34 @@ type JsonPathOutput<
   JsonValueAtPath<Exclude<Root, null>, JsonPath.Path<Segments>, Operation> |
   (null extends Root ? null : never)
 
-type JsonAccessExpression<
-  Base extends AnyJsonExpression,
-  Segments extends readonly JsonPath.CanonicalSegment[]
-> = WithJsonPathAccess<
-  AstBackedExpression<
-    JsonPathOutput<StoredOf<JsonAccessBase<Base>>, Segments, "json.get">,
-    WithoutStoredJson<Expression.DbTypeOf<JsonAccessBase<Base>>>,
-    JsonNullabilityOf<JsonPathOutput<StoredOf<JsonAccessBase<Base>>, Segments, "json.get">>,
-    Expression.DbTypeOf<JsonAccessBase<Base>>["dialect"],
-    Expression.KindOf<JsonAccessBase<Base>>,
-    Expression.DependenciesOf<JsonAccessBase<Base>>,
-    ExpressionAst.JsonAccessNode<
-      JsonPath.IsExactPath<JsonPath.Path<Segments>> extends true ? "jsonPath" : "jsonTraverse",
-      JsonAccessBase<Base>,
-      Segments
-    >
-  >
->
+// Append the property to each complete path. Collecting roots and segments
+// separately would allow an array's index to be applied to an object root.
+type JsonAccessExpression<Parts> =
+  Parts extends readonly [infer Root extends AnyJsonExpression, infer Segments extends readonly JsonPath.CanonicalSegment[]]
+    ? WithJsonPathAccess<AstBackedExpression<
+        JsonPathOutput<StoredOf<Root>, Segments, "json.get">,
+        WithoutStoredJson<Expression.DbTypeOf<Root>>,
+        JsonNullabilityOf<JsonPathOutput<StoredOf<Root>, Segments, "json.get">>,
+        Expression.DbTypeOf<Root>["dialect"],
+        Expression.KindOf<Root>,
+        Expression.DependenciesOf<Root>,
+        ExpressionAst.JsonAccessNode<
+          JsonPath.IsExactPath<JsonPath.Path<Segments>> extends true ? "jsonPath" : "jsonTraverse",
+          Root,
+          Segments
+        >
+      >>
+    : never
 
 type JsonKeyAccess<
   Base extends AnyJsonExpression,
   Key extends string
-> = JsonAccessExpression<Base, readonly [...JsonAccessSegments<Base>, JsonPath.KeySegment<Key>]>
+> = JsonAccessExpression<JsonAccessParts<Base, readonly [JsonPath.KeySegment<Key>]>>
 
 type JsonIndexAccess<
   Base extends AnyJsonExpression,
   Index extends number
-> = JsonAccessExpression<Base, readonly [...JsonAccessSegments<Base>, JsonPath.IndexSegment<Index>]>
+> = JsonAccessExpression<JsonAccessParts<Base, readonly [JsonPath.IndexSegment<Index>]>>
 
 type ReservedPathKey =
   | "pipe"
@@ -197,7 +194,7 @@ const reservedKeys = new Set<string>([
   "name"
 ])
 
-const isJsonExpression = (value: unknown): value is AnyJsonExpression => {
+export const isJsonExpression = (value: unknown): value is AnyJsonExpression => {
   if (!isExpression(value)) {
     return false
   }
@@ -215,7 +212,23 @@ const objectShape = (ast: SchemaAST.AST | undefined): boolean =>
 
 const isObjectExpression = (base: Expression.Any, path: readonly JsonPath.CanonicalSegment[]): boolean => {
   const node = (base as { readonly [ExpressionAst.TypeId]?: ExpressionAst.Any })[ExpressionAst.TypeId]
-  if (!path.length && (node?.kind === "jsonBuildObject" || (node?.kind === "function" && node.collection === "object"))) return true
+  // Conversions and value windows preserve the stored object's keys.
+  if ((node?.kind === "jsonToJson" || node?.kind === "jsonToJsonb" || node?.kind === "window" ||
+    node?.kind === "jsonStripNulls") && node.value) return isObjectExpression(node.value, path)
+  if (node?.kind === "coalesce") return node.values.some(value => isObjectExpression(value, path))
+  if (node?.kind === "case") return isObjectExpression(node.else, path) ||
+    node.branches.some(branch => isObjectExpression(branch.then, path))
+  if (!path.length && node) {
+    if (node.kind === "jsonBuildObject" || (node.kind === "function" && node.collection === "object")) return true
+    if (node.kind === "literal") return node.value !== null && typeof node.value === "object" && !Array.isArray(node.value)
+    if ((node.kind === "jsonMerge" || node.kind === "jsonConcat") && node.left && node.right) {
+      // SQLite patches use the right shape. Other dialects concatenate arrays
+      // when either operand isn't an object.
+      return isObjectExpression(node.right, path) &&
+        (base[Expression.TypeId].dialect === "sqlite" || isObjectExpression(node.left, path))
+    }
+    if ("base" in node && node.base) return isObjectExpression(node.base, path)
+  }
   const schema = base[Expression.TypeId].runtimeSchema
   return schema !== undefined && objectShape(storedAstAtPath(schema.ast, path))
 }
@@ -226,37 +239,6 @@ const jsonAccessKind = (
   segments.every((segment) => segment.kind === "key" || segment.kind === "index")
     ? segments.length === 1 ? "jsonGet" : "jsonPath"
     : "jsonTraverse"
-
-const makeExpression = <
-  Runtime,
-  Db extends Expression.DbType.Any,
-  Nullable extends Expression.Nullability,
-  Dialect extends string,
-  Kind extends Expression.ScalarKind,
-  Deps extends Expression.BindingId,
-  Ast extends ExpressionAst.Any
->(
-  state: Expression.State<Runtime, Db, Nullable, Dialect, Kind, Deps>,
-  ast: Ast
-): Expression.Scalar<Runtime, Db, Nullable, Dialect, Kind, Deps> & {
-  readonly [ExpressionAst.TypeId]: Ast
-} => {
-  const expression = Object.create(null) as Expression.Scalar<Runtime, Db, Nullable, Dialect, Kind, Deps> & {
-    [ExpressionAst.TypeId]: Ast
-    [Expression.TypeId]: Expression.State<Runtime, Db, Nullable, Dialect, Kind, Deps>
-    pipe: Pipeable["pipe"]
-  }
-  Object.defineProperty(expression, "pipe", {
-    configurable: true,
-    writable: true,
-    value: function(this: Pipeable) {
-      return pipeArguments(expression, arguments)
-    }
-  })
-  expression[Expression.TypeId] = state
-  expression[ExpressionAst.TypeId] = ast
-  return expression
-}
 
 const makePathExpression = (
   value: AnyJsonExpression,
@@ -285,16 +267,11 @@ const makePathExpression = (
 
 const pathProxyHandler: ProxyHandler<AnyJsonExpression> = {
   get(target, property, receiver) {
-    if (typeof property === "symbol") {
-      return Reflect.get(target, property, receiver)
-    }
-    if (Reflect.has(target, property) || reservedKeys.has(property)) {
+    if (property === WrappedTypeId) return true
+    if (typeof property === "symbol" || Reflect.has(target, property) || reservedKeys.has(property)) {
       return Reflect.get(target, property, receiver)
     }
     return makePathExpression(target, property)
-  },
-  has(target, property) {
-    return Reflect.has(target, property)
   }
 }
 
@@ -302,12 +279,5 @@ export const withJsonPathAccess = <Value>(value: Value): WithJsonPathAccess<Valu
   if (!isJsonExpression(value) || isWrapped(value)) {
     return value as WithJsonPathAccess<Value>
   }
-  const proxy = new Proxy(value, pathProxyHandler) as unknown as WithJsonPathAccess<Value> & {
-    [WrappedTypeId]: true
-  }
-  Object.defineProperty(proxy, WrappedTypeId, {
-    configurable: false,
-    value: true
-  })
-  return proxy
+  return new Proxy(value, pathProxyHandler) as unknown as WithJsonPathAccess<Value>
 }

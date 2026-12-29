@@ -24,8 +24,9 @@ export type TableDefinition<
     Kind,
     SchemaName
   >[typeof BaseTable.TypeId]["conflictArbiters"][number],
-  CheckDialects extends string = string
-> = BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects>
+  CheckDialects extends string = string,
+  BaseName extends string = Name
+> = BaseTable.TableDefinition<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects, BaseName>
 
 export type TableClassStatic<
   Name extends string,
@@ -86,28 +87,21 @@ export function make(
     : BaseTable.make(name, fields) as TableDefinition<string, DialectFieldMap, string, "schema", string>
 }
 
-export const alias = <
-  Table extends AnyTable,
-  AliasName extends string
->(
-  table: Table,
-  aliasName: BaseTable.LiteralStringInput<AliasName>
+export function alias<Table extends AnyTable, AliasName extends string>(
+  table: Table, aliasName: BaseTable.LiteralStringInput<AliasName>
 ): TableDefinition<
   AliasName,
   FieldsOfTable<Table>,
   PrimaryKeyOfTable<Table>,
   "alias",
   SchemaNameOfTable<Table>,
-  ConflictArbiterOfTable<Table>
-> =>
-  BaseTable.alias(table as any, aliasName) as TableDefinition<
-    AliasName,
-    FieldsOfTable<Table>,
-    PrimaryKeyOfTable<Table>,
-    "alias",
-    SchemaNameOfTable<Table>,
-    ConflictArbiterOfTable<Table>
-  >
+  ConflictArbiterOfTable<Table>,
+  string,
+  Table[typeof BaseTable.TypeId]["baseName"]
+>
+export function alias<AliasName extends string>(table: AnyTable, aliasName: BaseTable.LiteralStringInput<AliasName>): unknown {
+  return BaseTable.alias(table as any, aliasName)
+}
 
 type ClassApi = {
   <Self = never>(
@@ -120,7 +114,9 @@ type ClassApi = {
   ): never
   <Self = never, const SchemaName extends string = "public", const Name extends string = string>(
     name: BaseTable.NonEmptyStringInput<Name>,
-    schemaName?: BaseTable.NonEmptySchemaNameInput<SchemaName>
+    ...schema: [SchemaName] extends ["public"]
+      ? [schemaName?: BaseTable.NonEmptySchemaNameInput<SchemaName>]
+      : [schemaName: BaseTable.NonEmptySchemaNameInput<SchemaName>]
   ): <
     Fields extends DialectFieldMap
   >(fields: Fields & BaseTable.NonEmptyFieldMap<Fields>) => [Self] extends [never]
@@ -128,13 +124,8 @@ type ClassApi = {
     : TableClassStatic<Name, Fields, InlinePrimaryKeyKeys<Fields>, SchemaName>
 }
 
-export const Class: ClassApi = ((
-  name: string,
-  schemaName: string | undefined = undefined
-) => {
-  const base = BaseTable.Class(name as never, schemaName)
-  return base
-}) as ClassApi
+export const Class: ClassApi = ((name: string, schemaName = "public") =>
+  BaseTable.Class(name as never, schemaName)) as ClassApi
 
 export const primaryKey = BaseTable.primaryKey
 export const unique = BaseTable.unique

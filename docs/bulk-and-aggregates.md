@@ -31,7 +31,7 @@ const ingest = (source: Stream.Stream<Reading>) =>
   source.pipe(Stream.run(Bulk.insertSink(readings, { batchSize: 1_000 })))
 ```
 
-The sink waits for each batch to finish before writing the next. It buffers
+The sink waits for each batch to finish before writing the next. Normally it buffers
 up to `batchSize` rows (default 1,000) in addition to the current upstream
 chunk. A successful end flushes the last partial batch. A failed stream
 discards that partial batch and preserves the upstream error.
@@ -49,9 +49,42 @@ When the source opens outside the write transaction, it holds a pool
 connection and each write needs another one. This can happen with per-batch
 writes or a buffered source that starts before the sink. To share a single
 connection, wrap the entire `Stream.run` in `Pg.Executor.withTransaction`.
+
+When a concurrent source runs PostgreSQL statements or starts transactions,
+use `source.pipe(Bulk.insertStream(readings, { batchSize: 1_000 }))`.
+It runs the same sink and identifies the producer before `Stream.buffer` or
+a concurrent `Stream.mapEffect` starts. With a bare sink, an eager producer
+can start a timeout or parallel child before the sink sees it. Effect 4.0
+also hides some detached producers. If the sink can’t tell which worker
+owns a statement on the shared transaction, the statement fails with a
+driver error that points to `Bulk.insertStream`. An independent executor
+statement sharing that transaction waits for its own savepoint when
+ownership is known. Avoid making a producer wait for such a statement
+while it holds the connection.
+
+Concurrent workers can outlive the batch in which they start. Inside a
+transaction, their built-in PostgreSQL executor statements use a savepoint
+so an early stop can cancel a discarded statement without aborting the batch.
+Use `Pg.Executor.withTransaction` or `Pg.Executor.withNormalizedTransaction`
+for transactions inside a producer. A raw `SqlClient.withTransaction` bypasses
+the sink’s coordination and can outlive the batch that started it.
+
+If a concurrent producer holds a savepoint when a batch fills, the sink can
+read ahead by one cursor page (512 rows) plus the chunk crossing that boundary.
+This lets it see an early end such as `Stream.take` and roll back discarded
+work before writing. Beyond that window it waits for the producer to finish.
+Put `take` before concurrent work whenever possible and give potentially
+blocking producers a timeout.
+
 Avoid using a raw `SqlClient` statement's
 `.stream` on the sink's transaction. The driver can hold that connection
 until the stream closes, leaving the sink waiting for its own write.
+
+`Stream.buffer` can start another page before a downstream `Stream.take`
+finishes. A successful early stop waits for an in-flight page because
+cancelling it would abort the PostgreSQL transaction. Server timeouts still
+apply to prefetched pages. Put `Stream.take` before `Stream.buffer` to avoid
+fetching extra pages, or use `Query.limit` to bound the query itself.
 
 A `BulkBatchError` gives the zero-based `batchIndex`, the first input
 `rowIndex`, the `rowCount` and the underlying `cause`. Check the cause with
@@ -75,11 +108,32 @@ encode column values and split statements at 65,535 bound parameters,
 including parameters in the update and selection. Set `maxParameters` to
 use a smaller limit. Omit `returning` for a write that returns `void`.
 
+`Query.values`, `Query.unnest` and `returning` discover columns from record
+keys, including non-enumerable fields and inherited getters. A proxy must
+expose every column through `ownKeys`. For inserts with omitted columns,
+keep the proxy readable until `Query.from` attaches the source to the insert.
+Only then can the builder check which destination keys are missing. If it
+cannot distinguish an omitted column from a hidden value, the insert fails
+before SQL execution. You can revoke the proxy after building the plan.
+
+For `Table.Class` conflict updates using `Query.excluded`, give TypeScript
+the schema and table name, as in `Table.Class<Orders, "public", "orders">("orders")`.
+This lets it check the incoming column against the target. Use `.columns` for
+fields that share a class property. For example, `Orders.name` is the class name
+and `Query.excluded(Orders.columns.name)` reads the incoming SQL value.
+
+Keep the result of `Query.as` or `Query.with` and use its own columns in the
+query. Give a nested source a different alias when referencing an outer
+column. TypeScript can catch incompatible projections, but two sources can
+have identical types. The renderer also checks which source created the column.
+
 Choose a non-deferrable primary key or unique constraint, or an unconditional
 unique index. For a composite key, supply every column once. `Pg.Index.key`
-and `Pg.Index.keys` replace the original columns. If you define the index
-outside the table's pipe, type the first selector, for example
-`Index.make((t: typeof readings) => t.id)`, so TypeScript knows its columns.
+and `Pg.Index.keys` replace the original columns. When chaining modifiers
+on an index or constraint, type the first selector, for example
+`Index.make((t: typeof readings) => t.id).pipe(Pg.Index.uniqueIndex)`.
+This lets TypeScript identify the original key. If a deferrable key is
+ambiguous, the conflict check rejects targets that could overlap it.
 
 Omitting `update` skips conflicts. Only written rows appear in `returning`, so match
 them by key. Resolve repeated keys in the input before updating. PostgreSQL

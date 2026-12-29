@@ -4,7 +4,7 @@ import type * as SqlClient from "effect/sql/SqlClient"
 import { type BigIntString, Query } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import * as My from "effect-qb/mysql"
-import { descending, distinctOne, grouped, indexed, ingest, merge, readings, report, summary, update } from "./dist/bulk-report.js"
+import { base, byAmount, deferred, descending, distinctOne, grouped, indexed, ingest, merge, primary, readings, report, summary, update } from "./dist/bulk-report.js"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
 type Expect<T extends true> = T
@@ -33,6 +33,10 @@ type GroupIds = Expect<Equal<Summary["group"]["ids"], readonly number[] | null>>
 type ArrayIds = Expect<Equal<Summary["groups"][0], readonly number[] | null>>
 Pg.Bulk.upsert(readings, [{ id: 1, payload: { value: 10 } }], { target: "id", update })
 const entries = [{ code: "a", amount: 1 }]
+Pg.Bulk.upsert(base.pipe(primary), entries, { target: "code" })
+Pg.Bulk.upsert(base.pipe(byAmount, deferred), entries, { target: "amount" })
+// @ts-expect-error reusing an exported selector must preserve deferrability
+Pg.Bulk.upsert(base.pipe(byAmount, deferred), entries, { target: "code" })
 Pg.Bulk.upsert(indexed, entries, { target: "amount" })
 // @ts-expect-error the replacement key is the only unique index
 Pg.Bulk.upsert(indexed, entries, { target: "code" })

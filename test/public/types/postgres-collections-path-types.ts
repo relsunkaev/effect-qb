@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { Aggregate, Column, Query, Scalar, Table } from "effect-qb"
+import { Aggregate, Column, Json, Query, Scalar, Table } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
@@ -89,3 +89,80 @@ const first = Query.firstValue(Pg.Jsonb.buildObject({ child: item }), { orderBy:
 const windowed = Query.select({ child: Pg.Jsonb.get(first, Pg.Jsonb.key("child")) })
   .pipe(Query.from(parents), Query.leftJoin(children, Query.eq(children.id, parents.id)))
 type Window = Expect<Equal<NonNullable<Query.ResultRow<typeof windowed>["child"]>, Item>>
+
+const converted = Pg.Jsonb.toJsonb(Pg.Function.jsonAgg(item))
+const arrays = Query.select({
+  converted, element: converted[1]!,
+  reversed: Json.toJson(array)[1]!,
+  native: Pg.Jsonb.toJsonb(Pg.Function.arrayAgg(item)),
+  roundTrip: Json.toJson(converted)[1]!
+}).pipe(Query.from(parents), Query.leftJoin(children, Query.eq(children.id, parents.id)))
+type Arrays = Query.ResultRow<typeof arrays>
+type Converted = Expect<Equal<Arrays["converted"], readonly Item[] | null>>
+type ConvertedPath = Expect<Equal<Arrays["element"], Item | null>>
+type ReversedPath = Expect<Equal<Arrays["reversed"], Item | null>>
+type ConvertedNative = Expect<Equal<Arrays["native"], readonly Item[] | null>>
+type RoundTrip = Expect<Equal<Arrays["roundTrip"], Item | null>>
+declare const wrapped: Arrays
+// @ts-expect-error converting a JSON aggregate retains unmatched fields
+wrapped.element?.id.toFixed()
+// @ts-expect-error converting a native array retains unmatched fields
+wrapped.native?.[1]?.id.toFixed()
+const matchedArrays = arrays.pipe(Query.where(Query.isNotNull(children.id)))
+type MatchedArray = Expect<Equal<NonNullable<Query.ResultRow<typeof matchedArrays>["element"]>["id"], number>>
+
+const spec = { orderBy: [{ value: parents.id }] } as const
+const offsets = Query.select({
+  lag: Query.lag(item, { spec }),
+  lead: Json.toJson(Query.lead(item, { spec })),
+  nested: Pg.Jsonb.buildObject({ last: Query.lastValue(item, spec) })
+}).pipe(Query.from(parents), Query.leftJoin(children, Query.eq(children.id, parents.id)))
+type Offsets = Query.ResultRow<typeof offsets>
+type Previous = Expect<Equal<Offsets["lag"], Item | null>>
+type Next = Expect<Equal<Offsets["lead"], Item | null>>
+type NestedLast = Expect<Equal<Offsets["nested"]["last"], Item>>
+declare const previous: Offsets
+// @ts-expect-error a previous row can exist but have no matching child
+previous.lag?.id.toFixed()
+
+const editable = Pg.Jsonb.buildObject({ id: children.id, document: children.encoded, parent: parents.id })
+const edits = Query.select({
+  set: Pg.Function.jsonbAgg(Pg.Jsonb.set(editable, Pg.Jsonb.key("parent"), 44)),
+  inserted: Pg.Function.jsonbAgg(Pg.Jsonb.insert(editable, Pg.Jsonb.key("child"), item)),
+  deleted: Pg.Function.jsonbAgg(Pg.Jsonb.delete(editable, Pg.Jsonb.key("parent"))),
+  removed: Pg.Function.jsonbAgg(Pg.Jsonb.remove(editable, Pg.Jsonb.key("parent"))),
+  stripped: Pg.Function.jsonbAgg(Pg.Jsonb.stripNulls(editable))
+}).pipe(Query.from(parents), Query.leftJoin(children, Query.eq(children.id, parents.id)))
+type Edits = Query.ResultRow<typeof edits>
+type ElementOf<K extends keyof Edits> = NonNullable<NonNullable<Edits[K]>[number]>
+type EditedId = Expect<Equal<ElementOf<"set">["id"], number | null>>
+type InsertedId = Expect<Equal<ElementOf<"inserted">["child"]["id"], number | null>>
+type DeletedId = Expect<Equal<ElementOf<"deleted">["id"], number | null>>
+type RemovedId = Expect<Equal<ElementOf<"removed">["id"], number | null>>
+type StrippedId = Expect<Equal<ElementOf<"stripped">["id"], number | undefined>>
+declare const changed: Edits
+// @ts-expect-error editing another field preserves an unmatched child's JSON null
+changed.set?.map(x => x?.id.toFixed())
+// @ts-expect-error delete preserves the remaining nullable fields
+changed.deleted?.map(x => x?.id.toFixed())
+// @ts-expect-error stripNulls removes the field on unmatched rows
+changed.stripped?.map(x => x?.id.toFixed())
+// @ts-expect-error removed fields are absent
+changed.removed?.map(x => x?.parent)
+
+const group = Query.select({ docs: Pg.Function.arrayAgg(children.encoded) })
+  .pipe(Query.from(parents), Query.leftJoin(children, Query.eq(children.id, parents.id)), Query.with("grouped"))
+const report = Query.select({ direct: group.docs, stored: Pg.Jsonb.buildObject({ docs: group.docs }) }).pipe(Query.from(group))
+type Report = Query.ResultRow<typeof report>
+type Direct = Expect<Equal<Report["direct"], readonly ({ readonly count: number } | null)[] | null>>
+type StoredDocuments = Expect<Equal<Report["stored"]["docs"], readonly ({ readonly count: string } | null)[] | null>>
+declare const reportRow: Report
+reportRow.direct?.map(x => x?.count.toFixed())
+// @ts-expect-error JSON wrapping still addresses encoded elements after a CTE
+reportRow.stored.docs?.map(x => x?.count.toFixed())
+
+const methodDocs = Table.make("method_docs", {
+  body: Pg.Column.jsonb(Schema.Struct({ toString: Schema.optionalKey(Schema.String) }))
+})
+const optionalMethod = Query.select({ field: methodDocs.body.pipe(Json.key("toString")) }).pipe(Query.from(methodDocs))
+type OptionalMethod = Expect<Equal<Query.ResultRow<typeof optionalMethod>["field"], string | null>>

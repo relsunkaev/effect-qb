@@ -1,3 +1,4 @@
+import { postgresParameterType } from "../datatypes/postgres-type.js"
 import { isDomain, isArray, isComposite } from "../datatypes/guards.js"
 import * as Schema from "effect/Schema"
 
@@ -266,12 +267,13 @@ export interface PostgresArrayMapping {
 }
 
 /** An explicit mapping for the entire array takes priority over element mappings. */
-export const postgresArrayMapper = (context: DriverValueContext, json: boolean): PostgresArrayMapping | "text[]" | undefined => {
+export const postgresArrayMapper = (context: DriverValueContext, json: boolean): PostgresArrayMapping | string | undefined => {
   if (!context.dbType) return
   let db: Expression.DbType.Any = context.dbType
   const key = json ? "jsonSelectSql" : "selectSql"
   while (isDomain(db)) db = db.base
   if (!isArray(db) || findMapping(context, key)) return
+  let domainElement = false
   let rank = 0
   while (isArray(db)) {
     rank++
@@ -279,9 +281,15 @@ export const postgresArrayMapper = (context: DriverValueContext, json: boolean):
     const custom = findMapping({ valueMappings: context.valueMappings, dbType: element }, key)
     if (custom) return { item: sql => custom(sql, element), rank, text: false }
     db = element
+    if (isDomain(db)) domainElement = true
     while (isDomain(db)) db = db.base
   }
-  if (!json) return
+  if (!json) {
+    // A driver cannot know the OIDs of user-defined arrays in advance. Cast
+    // only the result, so sorting and DISTINCT still use enum/domain semantics.
+    if ("variant" in db && db.variant === "enum") return "text[]"
+    return domainElement ? `${postgresParameterType(db)}[]` : undefined
+  }
   // PostgreSQL array types don't constrain rank. A whole-array cast preserves
   // every dimension, unlike unnest, even when the declared type is bigint[].
   if (db.runtime === "bigintString") return "text[]"

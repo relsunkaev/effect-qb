@@ -1,3 +1,4 @@
+import type * as Casing from "./casing.js"
 import type * as Expression from "./scalar.js"
 import type * as Query from "./query/plan.js"
 import type * as JsonPath from "./json/path.js"
@@ -13,9 +14,12 @@ export type TypeId = typeof TypeId
 export interface ColumnNode<
   TableName extends string = string,
   ColumnName extends string = string,
-  SchemaName extends string | undefined = string | undefined
-> {
+  SchemaName extends string | undefined = string | undefined,
+  BaseName extends string = string
+> extends Casing.State {
   readonly kind: "column"
+  /** Physical columns retain their table even when the SQL binding is an alias. */
+  readonly baseTableName?: BaseName
   readonly schemaName?: SchemaName
   readonly tableName: TableName
   readonly columnName: ColumnName
@@ -125,9 +129,11 @@ export interface CustomSqlNode<
 export interface ExcludedNode<
   ColumnName extends string = string,
   TableName extends string = string,
-  SchemaName extends string | undefined = string | undefined
-> {
+  SchemaName extends string | undefined = string | undefined,
+  BaseName extends string | undefined = string | undefined
+> extends Casing.State {
   readonly kind: "excluded"
+  readonly baseTableName?: BaseName
   readonly schemaName?: SchemaName
   readonly tableName: TableName
   readonly columnName: ColumnName

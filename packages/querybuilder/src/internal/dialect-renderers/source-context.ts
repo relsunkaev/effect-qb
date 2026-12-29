@@ -2,6 +2,12 @@ import * as Table from "../table.js"
 import type * as QueryAst from "../query/ast.js"
 import type { RenderState, SqlDialect } from "../dialect.js"
 import * as Casing from "../casing.js"
+import { flattenSelection } from "../projections.js"
+import { expressionNode } from "../query/visitor.js"
+
+// Table.Class exposes the same metadata on a constructor.
+const isTable = (source: unknown): source is Table.AnyTable =>
+  (typeof source === "function" || typeof source === "object" && source !== null) && Table.TypeId in source
 
 export const casingForTable = (
   table: Table.AnyTable,
@@ -38,8 +44,8 @@ export const stateWithTableCasing = (
   state: RenderState,
   source: unknown
 ): RenderState =>
-  typeof source === "object" && source !== null && Table.TypeId in source
-    ? { ...state, casing: casingForTable(source as Table.AnyTable, state) }
+  isTable(source)
+    ? { ...state, casing: casingForTable(source, state) }
     : state
 
 const referenceCasing = (
@@ -81,13 +87,9 @@ const registerSourceReference = (
   tableName: string,
   state: RenderState
 ): void => {
-  if (typeof source !== "object" || source === null) {
-    return
-  }
-  if (Table.TypeId in source) {
-    const table = source as Table.AnyTable
-    const tableState = table[Table.TypeId]
-    const casing = casingForTable(table, state)
+  if (isTable(source)) {
+    const tableState = source[Table.TypeId]
+    const casing = casingForTable(source, state)
     const renderedTableName = tableState.kind === "alias"
       ? tableName
       : Casing.applyCategory(casing, "tables", tableState.baseName)
@@ -101,10 +103,12 @@ const registerSourceReference = (
     })
     return
   }
-  if ("columns" in source && typeof source.columns === "object" && source.columns !== null) {
-    // Only physical tables need a name mapping. Local references already use
-    // the emitted aliases, which can differ from the keys of source.columns.
-    state.sourceNames?.set(tableName, { tableName, columns: unchangedColumns })
+  if (typeof source === "object" && source !== null && "columns" in source) {
+    // Two subqueries can export the same alias, names and types. Only the
+    // column references created by this binding identify its actual values.
+    const fields = flattenSelection(source.columns as Record<string, unknown>)
+    const projected = new Set(fields.map(({ expression }) => expressionNode(expression)))
+    state.sourceNames?.set(tableName, { tableName, columns: unchangedColumns, projected })
   }
 }
 
@@ -143,14 +147,12 @@ export const renderPhysicalTable = (
   state: RenderState,
   dialect: SqlDialect
 ): string => {
-  const table = typeof source === "object" && source !== null && Table.TypeId in source
-    ? source as Table.AnyTable
-    : undefined
+  const table = isTable(source) ? source : undefined
   const metadata = table?.[Table.TypeId]
   const casing = table ? casingForTable(table, state) : state.casing
   const base = Casing.applyCategory(casing, "tables", metadata?.baseName ?? baseTableName)
-  const alias = metadata?.kind === "alias" ? tableName
-    : metadata ? base : Casing.applyCategory(casing, "tables", tableName)
+  const alias = state.sourceNames?.get(tableName)?.tableName ??
+    (metadata?.kind === "alias" ? tableName : metadata ? base : Casing.applyCategory(casing, "tables", tableName))
   const schema = metadata?.schemaName === undefined ? undefined
     : Casing.applyCategory(casing, "schemas", metadata.schemaName)
   if (!schema || schema === "public") state.unqualifiedTables?.add(base)

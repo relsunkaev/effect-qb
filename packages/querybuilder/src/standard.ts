@@ -35,7 +35,7 @@ export type { BinaryResult as NumericBinaryResult, UnaryResult as NumericUnaryRe
 export type { WindowResult } from "./internal/analytics.js"
 export type { Source } from "./internal/row-set.js"
 export type {
-  AsCurriedInput, AsCurriedResult, ClauseTable, FromPlan, InsertFromConstraint, InsertFromResult, MergeResult,
+  AsCurriedInput, AsCurriedResult, BoundRelations, ClauseTable, FromPlan, InsertFromConstraint, InsertFromResult, MergeResult,
   SelectFromConstraint, SelectFromResult,
   UnnestOutputShape, UpdateFromConstraint, UpdateFromResult, ValuesOutputShape
 } from "./internal/query/dsl-source-types.js"
@@ -81,7 +81,9 @@ export type { ExecutablePlan, Parameter, UnboundPlan } from "./statement.js"
 export type { BoundQuery, CompiledStatement, CompileError, ParameterEncodingError, QueryRenderError } from "./internal/compiler.js"
 /** Standard SQL table-definition DSL. */
 export * as Table from "./standard/table.js"
-export type { AnyTable, BoundColumns, ConflictArbiter, TableDefinition } from "./internal/table.js"
+export type {
+  AnyTable, AppliedIndex, BoundColumns, ConflictArbiter, IndexOption, SelectedOption, SelectionSpec, TableDefinition, TableOption
+} from "./internal/table.js"
 /** Standard SQL table-level primary-key options. */
 export * as PrimaryKey from "./standard/primary-key.js"
 /** Standard SQL table-level unique-constraint options. */

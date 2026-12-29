@@ -87,3 +87,18 @@ export const applyCategory = (
   name: string
 ): string => apply(options?.[category], name)
 
+// A logical table can describe different SQL objects under different casing
+// policies. Compare the emitted identifiers, including custom naming functions.
+export const sameColumnNames = (
+  column: State & { readonly baseTableName?: string; readonly schemaName?: string; readonly columnName: string },
+  owner: State,
+  defaults?: Options
+): boolean => {
+  if (column.casing === owner.casing) return true
+  const matches = (category: Category, name: string | undefined) =>
+    name === undefined || apply(column.casing?.[category] ?? defaults?.[category], name) ===
+      apply(owner.casing?.[category] ?? defaults?.[category], name)
+  return matches("tables", column.baseTableName) && matches("schemas", column.schemaName) &&
+    matches("columns", column.columnName)
+}
+

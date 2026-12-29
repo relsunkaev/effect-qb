@@ -84,7 +84,8 @@ export type SchemaNamespace<SchemaName extends string> = Pipeable & {
     Table[typeof BaseTable.TypeId]["kind"],
     SchemaName,
     Table[typeof BaseTable.TypeId]["conflictArbiters"][number],
-    BaseTable.CheckDialectsOf<Table>
+    BaseTable.CheckDialectsOf<Table>,
+    Table[typeof BaseTable.TypeId]["baseName"]
   >
   readonly [Casing.TypeId]: Casing.State
   readonly withCasing: (options: Casing.Options) => SchemaNamespace<SchemaName>

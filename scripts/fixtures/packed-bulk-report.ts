@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
-import { Column, Index, Query, Table, Type } from "effect-qb"
+import { Column, Index, PrimaryKey, Query, Table, Type, Unique } from "effect-qb"
 import * as Aggregate from "effect-qb/aggregate"
 import * as Pg from "effect-qb/postgres"
 import { arrayAgg, percentileCont } from "effect-qb/postgres/aggregate"
@@ -40,10 +40,13 @@ export const summary = Query.select({
   groups: Pg.Jsonb.buildArray(arrayAgg(readings.id))
 }).pipe(Query.from(readings))
 
-const base = Table.make("index_probe", { code: Column.text(), amount: Column.int() })
-export const indexed = base.pipe(
-  Index.make((t: typeof base) => t.code).pipe(Pg.Index.uniqueIndex, Pg.Index.key((t: typeof base) => t.amount))
-)
+export const base = Table.make("index_probe", { code: Column.text(), amount: Column.int() })
+export const byCode = Index.make((t: typeof base) => t.code)
+export const uniqueByCode = Unique.make((t: typeof base) => t.code)
+export const deferred = uniqueByCode.pipe(Pg.Unique.deferrable)
+export const primary = PrimaryKey.make((t: typeof base) => t.code)
+export const byAmount = byCode.pipe(Index.named("amount_idx"), Pg.Index.using("btree"), Pg.Index.uniqueIndex, Pg.Index.key(t => t.amount))
+export const indexed = base.pipe(byAmount)
 
 const plus = Pg.Function.define({ name: "int4pl", parameters: [Type.int(), Type.int()], returns: Type.int() })
 const count = Pg.Function.defineAggregate({

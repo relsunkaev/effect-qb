@@ -24,7 +24,7 @@ const eachSource = (ast: QueryAst, visit: (clause: SourceClause, role: SourceRol
   for (const join of ast.joins) visit(join, "source")
 }
 
-const structuredSource = (source: unknown): Source | undefined =>
+export const structuredSource = (source: unknown): Source | undefined =>
   typeof source === "object" && source !== null && "kind" in source && typeof source.kind === "string"
     ? source as Source
     : undefined
@@ -72,7 +72,8 @@ export interface QueryVisitor {
   readonly cte?: (scope: QueryScope, cte: Cte) => void
   readonly columnDefinition?: (field: Table.AnyTable[typeof Table.TypeId]["fields"][string]) => void
   readonly tableOption?: (option: Table.AnyTable[typeof Table.OptionsSymbol][number]) => void
-  readonly expression?: (scope: QueryScope, value: Expression.Any, node: ExpressionAst.Any) => void
+  /** Return false to stop at a node whose operands belong to another scope. */
+  readonly expression?: (scope: QueryScope, value: Expression.Any, node: ExpressionAst.Any, windowCall?: boolean) => void | false
   readonly parameter?: (scope: QueryScope, name?: string) => void
   readonly opaque?: (scope: QueryScope) => void
 }
@@ -86,7 +87,7 @@ const isExpression = (value: unknown): value is Expression.Any =>
 /** Traverse expressions by their grammar. Literal payloads, codecs and driver metadata are opaque. */
 export const expressionChildren = (
   node: ExpressionAst.Any,
-  expression: (value: Expression.Any | undefined) => void,
+  expression: (value: Expression.Any | undefined, windowCall?: boolean) => void,
   subquery: (query: ExpressionAst.Subquery) => void
 ): void => {
   if (node.kind === "literal" || node.kind === "parameter") return
@@ -94,7 +95,8 @@ export const expressionChildren = (
   if ("right" in node) expression(node.right)
   if ("plan" in node) subquery(node)
   if ("base" in node) expression(node.base)
-  if ("value" in node) expression(node.value)
+  // The same expression may also be used in PARTITION BY or ORDER BY.
+  if ("value" in node) expression(node.value, node.kind === "window" && node.function === "over")
   if ("values" in node && node.values) {
     for (const value of node.values) if (isExpression(value)) expression(value)
   }
@@ -106,7 +108,7 @@ export const expressionChildren = (
   }
   switch (node.kind) {
     case "function":
-      node.args.forEach(expression)
+      for (const arg of node.args) expression(arg)
       break
     case "case":
       for (const branch of node.branches) {
@@ -118,7 +120,7 @@ export const expressionChildren = (
     case "window":
       expression(node.offset)
       expression(node.defaultValue)
-      node.partitionBy.forEach(expression)
+      for (const key of node.partitionBy) expression(key)
       for (const term of node.orderBy) expression(term.value)
   }
   if ("modifiers" in node && node.modifiers) {
@@ -129,17 +131,16 @@ export const expressionChildren = (
 
 /** Walk standalone expressions and query clauses with the same subquery boundaries. */
 export const expressionWalker = (
-  visit: (value: Expression.Any, node: ExpressionAst.Any) => void,
+  visit: (value: Expression.Any, node: ExpressionAst.Any, windowCall?: boolean) => void | false,
   subquery: (query: ExpressionAst.Subquery) => void
 ) => {
-  const walk = (value: Expression.Any | undefined): void => {
+  const walk = (value: Expression.Any | undefined, windowCall?: boolean): void => {
     if (value === undefined) return
     const node = expressionNode(value)
-    if (!node) return
-    visit(value, node)
+    if (!node || visit(value, node, windowCall) === false) return
     expressionChildren(node, walk, subquery)
   }
-  return walk
+  return (value: Expression.Any | undefined) => walk(value)
 }
 
 /** Visit every occurrence, sharing CTE definitions only within their lexical scope. */
@@ -179,8 +180,8 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
       return true
     })
     const nested = (child: Plan.Any) => walk(child, scope, new Map(visibleCtes))
-    const expression = expressionWalker((value, node) => {
-      visitor.expression?.(scope, value, node)
+    const expression = expressionWalker((value, node, windowCall) => {
+      if (visitor.expression?.(scope, value, node, windowCall) === false) return false
       if (node.kind === "literal" && !ast.ddl) visitor.parameter?.(scope)
       if (node.kind === "parameter") visitor.parameter?.(scope, node.value.name)
     }, (query) => nested(query.plan))

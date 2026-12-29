@@ -7,7 +7,7 @@ import { isBoundQuery } from "../compiler.js"
 import type { Driver, DriverResult } from "../executor.js"
 import type { RenderedQuery } from "../renderer.js"
 import type { FlatRow } from "../row-decoder.js"
-import { postgresTransactionStream } from "./postgres-stream.js"
+import { inProducerStatement, postgresTransactionStream } from "./postgres-stream.js"
 
 // MySQL rejects transaction control over the binary prepared-statement protocol.
 // These compiler-generated statements have no values to interpolate.
@@ -18,6 +18,7 @@ const transactionControl = (query: RenderedQuery<unknown>) =>
 const execute = (query: RenderedQuery<unknown>) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => {
     const statement = sql.unsafe<FlatRow>(query.sql, [...query.params])
+    if (query.dialect === "postgres") return inProducerStatement(statement)
     return transactionControl(query) ? statement.unprepared : statement
   })
 
@@ -51,7 +52,9 @@ export const sqlClientDriver = <Dialect extends string>(
     executeResult: (query: RenderedQuery<unknown, Dialect>) =>
       transactionControl(query)
         ? Effect.map(execute(query), toResult)
-        : Effect.flatMap(SqlClient.SqlClient, (sql) =>
-          Effect.map(sql.unsafe<FlatRow>(query.sql, [...query.params]).raw, toResult))
+        : Effect.flatMap(SqlClient.SqlClient, (sql) => {
+          const raw = sql.unsafe<FlatRow>(query.sql, [...query.params]).raw
+          return Effect.map(query.dialect === "postgres" ? inProducerStatement(raw) : raw, toResult)
+        })
   })
 })

@@ -79,6 +79,16 @@ type _AssertPostgresSelectHelper = Assert<IsExact<PostgresSelectFromHelper, Std.
 type _AssertPostgresInsertHelper = Assert<IsExact<PostgresInsertFromHelper, Std.Table.InsertOf<typeof postgresUsers>>>
 type _AssertPostgresUpdateHelper = Assert<IsExact<PostgresUpdateFromHelper, Std.Table.UpdateOf<typeof postgresUsers>>>
 
+const aliasedUsers = Std.Table.alias(postgresUsers, "u").pipe(Std.Casing.withCasing("snake_case"))
+const reboundUsers = Postgres.Schema.make("audit").withSchema(Std.Table.alias(aliasedUsers, "audited"))
+const aliasSelect = Std.Table.selectSchema(aliasedUsers)
+const aliasInsert = Std.Table.insertSchema(reboundUsers)
+const aliasUpdate = Std.Table.updateSchema(reboundUsers)
+type _AliasPhysicalName = Assert<IsExact<typeof reboundUsers[typeof Std.Table.TypeId]["baseName"], "users">>
+type _AliasSelect = Assert<IsExact<Schema.Schema.Type<typeof aliasSelect>, PostgresSelectFromHelper>>
+type _AliasInsert = Assert<IsExact<Schema.Schema.Type<typeof aliasInsert>, PostgresInsertFromHelper>>
+type _AliasUpdate = Assert<IsExact<Schema.Schema.Type<typeof aliasUpdate>, PostgresUpdateFromHelper>>
+
 const postgresInsert: PostgresInsertFromHelper = {
   email: "alice@example.com"
 }

@@ -29,6 +29,10 @@ import type {
   ActionConstraint,
   ConflictUpdateConstraint,
   MultiUpdateConstraint,
+  MultiUpdateRequirements,
+  MutationAvailable,
+  MutationBindings,
+  UpdateSourceRequirement,
   CreateIndexApi as DialectCreateIndexApi,
   CreateTableApi as DialectCreateTableApi,
   DropIndexApi as DialectDropIndexApi,
@@ -48,6 +52,7 @@ import type {
   AstBackedExpression,
   AvailableNames,
   BetweenArgs,
+  BranchDbType,
   CaseBranch,
   CaseBuilder,
   CaseExpression,
@@ -108,6 +113,7 @@ import type {
 import {
   bindDialectInputs,
   bindPredicateBuilders,
+  branchType,
   type Comparison,
   type TextPredicate,
   defaultIndexName,
@@ -120,12 +126,10 @@ import {
   isJsonPathValue,
   jsonDbTypeOf,
   makeAliasedValuesSource,
-  makeColumnReferenceSelection,
   excludedColumn,
   mergeWindowExpressions,
   resolveCaseNullabilityRuntime,
-  resolveCoalesceNullabilityRuntime,
-  ValuesInputProto
+  resolveCoalesceNullabilityRuntime
 } from "../../internal/query/dsl-runtime.js"
 import type {
   DistinctApi,
@@ -137,7 +141,6 @@ import type {
 import type {
   AsCurriedInput,
   AsCurriedResult,
-  AstOf,
   ConflictActionUpdateNonEmptyConstraint,
   ConflictConstraintNameConstraint,
   ConflictDialect,
@@ -158,7 +161,6 @@ import type {
   UnnestColumnsShapeInput,
   UnnestOutputShape,UpdateValuesNonEmptyConstraint,
   ValuesOutputShape,
-  ValuesRowInput,
   ValuesRowsDialect,
   ValuesRowsInput,
   ValuesRowsShapeInput
@@ -194,11 +196,14 @@ import * as ProjectionAlias from "../../internal/projection-alias.js"
 import * as QueryAst from "../../internal/query/ast.js"
 import { makeDslPlanRuntime,makeWhere } from "../../internal/query/modifiers.js"
 import { makeDslMutationRuntime } from "../../internal/query/mutations.js"
-import { bindSubqueries, type SubqueryApi } from "../../internal/query/subqueries.js"
+import { bindSubqueries, makeScalar, type SubqueryApi } from "../../internal/query/subqueries.js"
 import * as CoreQuery from "../../internal/query/plan.js"
 import {
   groupBy as groupByRuntime,
-  makeDslQueryRuntime,
+  makeGenerateSeries,
+  makeSelect,
+  makeUnnest,
+  makeValues,
   returning as returningRuntime
 } from "../../internal/query/selection.js"
 import { makeDslTransactionDdlRuntime } from "../../internal/query/statements.js"
@@ -246,14 +251,10 @@ type JsonSetOutputWithCreateMissing<
 type SqliteJsonLengthResult<Value> =
   JsonLengthResult<Value> extends null ? number : JsonLengthResult<Value>
 
-type SqliteJsonTypeName<Value> =
-  JsonTypeName<Value> extends "object" ? "OBJECT" :
-    JsonTypeName<Value> extends "array" ? "ARRAY" :
-      JsonTypeName<Value> extends "string" ? "STRING" :
-        JsonTypeName<Value> extends "number" ? "INTEGER" | "DOUBLE" | "DECIMAL" :
-          JsonTypeName<Value> extends "boolean" ? "BOOLEAN" :
-            JsonTypeName<Value> extends "null" ? "NULL" :
-              JsonTypeName<Value>
+type SqliteJsonTypeName<Value, Name = JsonTypeName<Value>> =
+  Name extends "number" ? "integer" | "real" :
+    Name extends "string" ? "text" :
+      Name extends "boolean" ? "true" | "false" : Name
 
 type SqliteUnsupportedJsonFeatureUsageError<Feature extends string> = {
   readonly __effect_qb_error__: "effect-qb: unsupported sqlite json feature"
@@ -741,8 +742,8 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     variant: (kind === "jsonb" ? "jsonb" : "json") as Kind extends "jsonb" ? "jsonb" : "json"
   })
 
-  const jsonDb = makeJsonDb("json")
-  const jsonbDb = makeJsonDb("json" as JsonbKindForDialect<Dialect>)
+  const jsonDb = /* @__PURE__ */ makeJsonDb("json")
+  const jsonbDb = /* @__PURE__ */ makeJsonDb("json" as JsonbKindForDialect<Dialect>)
 
   const normalizeJsonPathInput = (value: JsonPathInput): readonly JsonPath.CanonicalSegment[] =>
     isJsonPathValue(value) ? value.segments : [value]
@@ -1209,10 +1210,10 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     )
   }
 
-  const jsonBuildObject = jsonBuildObjectAs(jsonDb)
-  const jsonBuildArray = jsonBuildArrayAs(jsonDb)
-  const jsonbBuildObject = jsonBuildObjectAs(jsonbDb)
-  const jsonbBuildArray = jsonBuildArrayAs(jsonbDb)
+  const jsonBuildObject = /* @__PURE__ */ jsonBuildObjectAs(jsonDb)
+  const jsonBuildArray = /* @__PURE__ */ jsonBuildArrayAs(jsonDb)
+  const jsonbBuildObject = /* @__PURE__ */ jsonBuildObjectAs(jsonbDb)
+  const jsonbBuildArray = /* @__PURE__ */ jsonBuildArrayAs(jsonbDb)
 
   const jsonToJson = <const Value extends JsonValueInput>(
     value: Value
@@ -1663,7 +1664,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
   type Subqueries = SubqueryApi<QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   const subqueries = bindSubqueries(profile, toDialectExpression)
   const exists: Subqueries["exists"] = subqueries.exists
-  const scalar: Subqueries["scalar"] = subqueries.scalar
+  const scalar: Subqueries["scalar"] = /* @__PURE__ */ makeScalar(profile)
   const inSubquery: Subqueries["inSubquery"] = subqueries.inSubquery
   const compareAny: Subqueries["compareAny"] = subqueries.compareAny
   const compareAll: Subqueries["compareAll"] = subqueries.compareAll
@@ -1784,7 +1785,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     ...values: Values & FunctionConstraint.CoalesceConstraint<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>, Dialect>
   ): AstBackedExpression<
     CoalesceRuntimeTuple<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-    Expression.DbTypeOf<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>[number]>,
+    BranchDbType<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>[number]>,
     CoalesceNullabilityTuple<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     CoreQuery.TupleDialect<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
     MergeAggregationTuple<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
@@ -1792,11 +1793,9 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     ExpressionAst.VariadicNode<"coalesce", DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   > => {
     const expressions = values.map((value) => toDialectExpression(value)) as readonly Expression.Any[]
-    const representative = expressions.find((value) =>
-      value[Expression.TypeId].nullability !== "always") ?? expressions[0]!
     return (CoreQuery.makeExpression as any)({
       runtime: undefined as any,
-      dbType: representative[Expression.TypeId].dbType as any,
+      ...branchType(expressions),
       nullability: resolveCoalesceNullabilityRuntime(expressions) as any,
       dialect: (expressions.find((value) => value[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect) as any,
       kind: CoreQuery.mergeAggregationManyRuntime(expressions) as any,
@@ -1807,7 +1806,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
       values: expressions
     }) as AstBackedExpression<
       CoalesceRuntimeTuple<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-      Expression.DbTypeOf<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>[number]>,
+      BranchDbType<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>[number]>,
       CoalesceNullabilityTuple<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
       CoreQuery.TupleDialect<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
       MergeAggregationTuple<DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
@@ -1891,11 +1890,9 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
   ): Expression.Any => {
     const resultExpressions = [...branches.map((branch) => branch.then), fallback]
     const allExpressions = [...branches.flatMap((branch) => [branch.when, branch.then]), fallback]
-    const representative = resultExpressions.find((value) =>
-      value[Expression.TypeId].nullability !== "always") ?? fallback
     return CoreQuery.makeExpression({
       runtime: undefined as never,
-      dbType: representative[Expression.TypeId].dbType,
+      ...branchType(resultExpressions, fallback),
       nullability: resolveCaseNullabilityRuntime(resultExpressions),
       dialect: (allExpressions.find((value) => value[Expression.TypeId].dialect !== undefined)?.[Expression.TypeId].dialect ?? profile.dialect),
       kind: CoreQuery.mergeAggregationManyRuntime(allExpressions),
@@ -2030,16 +2027,6 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     }
   }
 
-  const normalizeValuesRow = (row: ValuesRowInput): Record<string, Expression.Any> =>
-    Object.fromEntries(
-      Object.entries(row).map(([key, value]) => [key, toDialectExpression(value)])
-    ) as Record<string, Expression.Any>
-
-  const normalizeUnnestColumns = (columns: UnnestColumnsInput): Record<string, readonly Expression.Any[]> =>
-    Object.fromEntries(
-      Object.entries(columns).map(([key, values]) => [key, values.map((value) => toDialectExpression(value))])
-    ) as Record<string, readonly Expression.Any[]>
-
   const normalizeMutationTargets = (
     target: MutationTargetInput
   ): readonly MutationTargetLike[] =>
@@ -2099,7 +2086,7 @@ type ValuesRowsDialectInput<
     }
 
 type UnnestColumnsDialectInput<
-  Columns extends UnnestColumnsInput,
+  Columns extends UnnestColumnsInput<Columns>,
   Dialect extends string,
   TextDb extends Expression.DbType.Any,
   NumericDb extends Expression.DbType.Any,
@@ -2472,7 +2459,7 @@ export type PublicNonStructuredFromApi = DialectPublicNonStructuredFromApi<Diale
   >
 
   export type UnnestApi = <
-    Columns extends UnnestColumnsInput,
+    Columns extends UnnestColumnsInput<Columns>,
     Alias extends string
   >(
     columns: Columns
@@ -2533,24 +2520,10 @@ export type PublicNonStructuredFromApi = DialectPublicNonStructuredFromApi<Diale
     EmptyFacts
   >
 
-  const {
-    values,
-    unnest,
-    generateSeries,
-    select
-  } = makeDslQueryRuntime({
-    profile,
-    ValuesInputProto,
-    normalizeValuesRow,
-    normalizeUnnestColumns,
-    makeColumnReferenceSelection,
-    toDialectNumericExpression,
-  }) as unknown as {
-    readonly values: ValuesApi
-    readonly unnest: UnnestApi
-    readonly generateSeries: GenerateSeriesApi
-    readonly select: SelectApi
-  }
+  const select: SelectApi = /* @__PURE__ */ makeSelect(profile)
+  const values = /* @__PURE__ */ makeValues(profile, toDialectExpression) as ValuesApi
+  const unnest = /* @__PURE__ */ makeUnnest(profile, toDialectExpression) as unknown as UnnestApi
+  const generateSeries = /* @__PURE__ */ makeGenerateSeries(profile, toDialectNumericExpression) as unknown as GenerateSeriesApi
 
 type SetOperationApi = DialectSetOperationApi<Dialect>
 
@@ -2653,7 +2626,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     ): Target extends unknown ? CoreQuery.QueryPlan<
       {},
       never,
-      CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
+      MutationAvailable<Target>,
       CoreQuery.TableDialectOf<Target>,
       never,
       CoreQuery.SourceNameOf<Target>,
@@ -2671,7 +2644,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     ): Target extends unknown ? CoreQuery.QueryPlan<
       {},
       MutationRequiredFromValues<Values>,
-      CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
+      MutationAvailable<Target>,
       CoreQuery.TableDialectOf<Target> | KnownMutationDialectFromValues<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
       never,
       CoreQuery.SourceNameOf<Target>,
@@ -2722,13 +2695,13 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     ): Targets extends unknown ? CoreQuery.QueryPlan<
       {},
       Exclude<NestedMutationRequiredFromValues<Values>, CoreQuery.MutationTargetNamesOf<Targets>>,
-      CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Targets>>,
+      MutationBindings<Targets[number]>,
       CoreQuery.TableDialectOf<Targets[0]> | KnownMutationDialectFromValues<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
       never,
       CoreQuery.MutationTargetNamesOf<Targets>,
       Exclude<NestedMutationRequiredFromValues<Values>, CoreQuery.MutationTargetNamesOf<Targets>>,
       TrueFormula,
-      "write" | "multiUpdate" | CoreQuery.MutationRequirements<Values[keyof Values]>,
+      "write" | "multiUpdate" | MultiUpdateRequirements<Targets, Values>,
       "update",
       any,
       "ready",
@@ -2740,13 +2713,13 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     ): Target extends unknown ? CoreQuery.QueryPlan<
       {},
       Exclude<MutationRequiredFromValues<Values>, CoreQuery.SourceNameOf<Target>>,
-      CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
+      MutationAvailable<Target>,
       CoreQuery.TableDialectOf<Target> | KnownMutationDialectFromValues<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
       never,
       CoreQuery.SourceNameOf<Target>,
       Exclude<MutationRequiredFromValues<Values>, CoreQuery.SourceNameOf<Target>>,
       TrueFormula,
-      "write" | CoreQuery.MutationRequirements<Values>,
+      "write" | CoreQuery.MutationRequirements<Values> | UpdateSourceRequirement<Target, Values>,
       "update",
       any,
       "ready",
@@ -2767,7 +2740,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
   ) => Target extends unknown ? CoreQuery.QueryPlan<
     {},
     MutationRequiredFromValues<Values> | Exclude<MutationRequiredFromValues<UpdateValues>, CoreQuery.SourceNameOf<Target>>,
-    CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
+    MutationAvailable<Target>,
     | CoreQuery.TableDialectOf<Target>
     | KnownMutationDialectFromValues<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
     | KnownMutationDialectFromValues<Exclude<UpdateValues, undefined>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
@@ -2775,7 +2748,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     CoreQuery.SourceNameOf<Target>,
     MutationRequiredFromValues<Values> | Exclude<MutationRequiredFromValues<UpdateValues>, CoreQuery.SourceNameOf<Target>>,
     TrueFormula,
-    "write" | "insertConflict" | CoreQuery.MutationRequirements<Values | UpdateValues>,
+    "write" | CoreQuery.MutationRequirements<Values> | CoreQuery.ConflictRequirements<never, { update: UpdateValues }>,
     "insert",
     Target,
     "ready",
@@ -2788,7 +2761,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     ): Target extends unknown ? CoreQuery.QueryPlan<
       {},
       never,
-      CoreQuery.AddAvailable<{}, CoreQuery.SourceNameOf<Target>>,
+      MutationAvailable<Target>,
       CoreQuery.TableDialectOf<Target>,
       never,
       CoreQuery.SourceNameOf<Target>,
@@ -2805,7 +2778,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     ): Targets extends unknown ? CoreQuery.QueryPlan<
       {},
       never,
-      CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Targets>>,
+      MutationBindings<Targets[number]>,
       CoreQuery.TableDialectOf<Targets[0]>,
       never,
       CoreQuery.MutationTargetNamesOf<Targets>,
@@ -2951,32 +2924,12 @@ type DropIndexApi = DialectDropIndexApi<Dialect>
     readonly dropIndex: DropIndexApi
   }
 
-  const {
-    values: exportedValues,
-    unnest: exportedUnnest,
-    select: exportedSelect,
-    from: exportedFrom,
-    insert: exportedInsert
-  } = {
-    values,
-    unnest,
-    select,
-    from,
-    insert
-  } as {
-    readonly values: ValuesApi
-    readonly unnest: UnnestApi
-    readonly select: SelectApi
-    readonly from: FromApi
-    readonly insert: InsertApi
-  }
-
 export const sqliteDsl = {
-  values: exportedValues,
-  unnest: exportedUnnest,
-  select: exportedSelect,
-  from: exportedFrom,
-  insert: exportedInsert
+  values,
+  unnest,
+  select,
+  from,
+  insert
 } as {
   readonly values: ValuesApi
   readonly unnest: UnnestApi
@@ -3003,12 +2956,12 @@ const exportedOverlaps = overlaps as unknown as ContainerOperatorUnsupportedErro
 export {
   all_ as all,and,any_ as any,as,between,call,case_,cast,coalesce,column,commit,exportedCompareAll as compareAll,exportedCompareAny as compareAny,concat,exportedContainedBy as containedBy,exportedContains as contains,count,createIndex,createTable,crossJoin,delete_,denseRank,distinct,
   distinctOn,dropIndex,dropTable,eq,except,
-  exportedExceptAll as exceptAll,excluded,exists,exportedFrom as from,fullJoin,generateSeries,groupBy,gt,
-  gte,having,ilike,in_,innerJoin,exportedInsert as insert,inSubquery,intersect,
+  exportedExceptAll as exceptAll,excluded,exists,from,fullJoin,generateSeries,groupBy,gt,
+  gte,having,ilike,in_,innerJoin,insert,inSubquery,intersect,
   exportedIntersectAll as intersectAll,isDistinctFrom,
   isNotDistinctFrom,isNotNull,isNull,json,
   jsonb,exportedLateral as lateral,leftJoin,like,limit,literal,exportedLock as lock,lower,lt,
-  lte,match,max,merge,min,neq,nextVal,not,notIn,offset,onConflict,or,orderBy,over,exportedOverlaps as overlaps,rank,exportedRegexIMatch as regexIMatch,exportedRegexMatch as regexMatch,exportedRegexNotIMatch as regexNotIMatch,exportedRegexNotMatch as regexNotMatch,releaseSavepoint,returning,rightJoin,rollback,rollbackTo,rowNumber,savepoint,scalar,exportedSelect as select,transaction,exportedTruncate as truncate,type,union,
-  unionAll,exportedUnnest as unnest,update,upper,upsert,uuidGenerateV4,exportedValues as values,where,with_,
+  lte,match,max,merge,min,neq,nextVal,not,notIn,offset,onConflict,or,orderBy,over,exportedOverlaps as overlaps,rank,exportedRegexIMatch as regexIMatch,exportedRegexMatch as regexMatch,exportedRegexNotIMatch as regexNotIMatch,exportedRegexNotMatch as regexNotMatch,releaseSavepoint,returning,rightJoin,rollback,rollbackTo,rowNumber,savepoint,scalar,select,transaction,exportedTruncate as truncate,type,union,
+  unionAll,unnest,update,upper,upsert,uuidGenerateV4,values,where,with_,
   withRecursive_ as withRecursive
 }

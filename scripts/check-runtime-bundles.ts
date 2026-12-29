@@ -38,7 +38,7 @@ const fixtures: readonly BundleFixture[] = [
   { name: "column", maxBytes: 25000, entry: ".", member: "Column", call: "text", forbidden: constructionOnly },
   { name: "query", maxBytes: 115000, entry: ".", member: "Query", call: "select", args: "{}", forbidden: constructionOnly },
   { name: "standalone select", maxBytes: 55000, entry: "./query", member: "select", args: "{}",
-    forbidden: [...constructionOnly, "/query/analysis.js", "/row-decoder.js", "/projection-model.js"] },
+    forbidden: [...constructionOnly, "/query/analysis.js", "/row-decoder.js", "/projection-model.js", "/runtime/schema.js"] },
   { name: "inspection", maxBytes: 20000, entry: "./inspection", member: "analyze", args: "globalThis.plan", forbidden: constructionOnly },
   { name: "projection", maxBytes: 45000, entry: ".", member: "Projection", call: "compile", args: "globalThis.plan", forbidden: constructionOnly },
   { name: "statement", maxBytes: 10000, entry: "./statement", member: "make", args: "globalThis.params, globalThis.build", forbidden: constructionOnly },

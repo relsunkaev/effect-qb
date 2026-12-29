@@ -15,7 +15,7 @@ type DslPlanRuntimeContext = {
   readonly extractRequiredFromDialectInputRuntime: (value: any) => readonly string[]
   readonly extractRequiredFromDialectNumericInputRuntime: (value: any) => readonly string[]
   readonly sourceDetails: (source: any) => { readonly sourceName: string; readonly sourceBaseName: string }
-  readonly presenceWitnessesOfSourceLike: (source: any) => readonly string[]
+  readonly presenceWitnessesOfSourceLike: typeof import("../implication-runtime.js").presenceWitnessesOfSourceLike
   readonly attachInsertSource: (plan: any, source: any) => any
 }
 
@@ -34,6 +34,9 @@ export const renderMysqlMutationLockMode = (
   return mode === "ignore" ? " ignore" : " quick"
 }
 
+const outstandingSources = (required: unknown, available: object, added: readonly string[]) =>
+  [...new Set([...currentRequiredList(required), ...added])].filter(name => !Object.hasOwn(available, name))
+
 export const makeWhere = (toExpression: (value: Query.PredicateInput) => Expression.Any) =>
   (predicate: Query.PredicateInput) =>
     (plan: any) => {
@@ -44,8 +47,7 @@ export const makeWhere = (toExpression: (value: Query.PredicateInput) => Express
       const predicateRequired = Object.keys(predicateExpression[Expression.TypeId].dependencies)
       return makeRuntimePlan({
         selection: current.selection,
-        required: [...currentRequiredList(current.required), ...predicateRequired].filter((name, index, values) =>
-          !(name in current.available) && values.indexOf(name) === index),
+        required: outstandingSources(current.required, current.available, predicateRequired),
         available: current.available,
         dialect: concreteDialect(current.dialect, predicateExpression[Expression.TypeId].dialect)
       }, {
@@ -55,12 +57,11 @@ export const makeWhere = (toExpression: (value: Query.PredicateInput) => Express
           predicate: predicateExpression
         }]
       }, {
+        ...currentQuery,
         assumptions: assumeFormulaTrue(
           currentQuery.assumptions,
           formulaOfExpressionRuntime(predicateExpression)
-        ),
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
+        )
       })
     }
 
@@ -118,7 +119,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
 
       const sourceLike = source
       const { sourceName, sourceBaseName } = ctx.sourceDetails(sourceLike)
-      const presenceWitnesses = ctx.presenceWitnessesOfSourceLike(sourceLike)
+      const presenceWitnesses = ctx.presenceWitnessesOfSourceLike(sourceLike, current.available, currentQuery.assumptions)
       const sourceRequired = sourceRequiredList(sourceLike)
 
       if (currentQuery.statement === "select") {
@@ -134,8 +135,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
         }
         return makeRuntimePlan({
           selection: current.selection,
-          required: [...currentRequiredList(current.required), ...sourceRequired].filter((name, index, values) =>
-            !(name in nextAvailable) && values.indexOf(name) === index),
+          required: outstandingSources(current.required, nextAvailable, sourceRequired),
           available: nextAvailable,
           dialect: concreteDialect(current.dialect, sourceLike[Plan.TypeId]?.dialect ?? sourceLike.dialect)
         }, {
@@ -146,11 +146,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
             baseTableName: sourceBaseName,
             source: sourceLike
           }
-        }, {
-          assumptions: currentQuery.assumptions,
-          capabilities: currentQuery.capabilities,
-          statement: currentQuery.statement
-        })
+        }, currentQuery)
       }
 
       if (currentQuery.statement === "update") {
@@ -166,8 +162,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
         }
         return makeRuntimePlan({
           selection: current.selection,
-          required: [...currentRequiredList(current.required), ...sourceRequired].filter((name, index, values) =>
-            !(name in nextAvailable) && values.indexOf(name) === index),
+          required: outstandingSources(current.required, nextAvailable, sourceRequired),
           available: nextAvailable,
           dialect: concreteDialect(current.dialect, sourceLike[Plan.TypeId]?.dialect ?? sourceLike.dialect)
         }, {
@@ -181,11 +176,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
               source: sourceLike
             }
           ]
-        }, {
-          assumptions: currentQuery.assumptions,
-          capabilities: currentQuery.capabilities,
-          statement: currentQuery.statement
-        })
+        }, currentQuery)
       }
 
       return plan
@@ -200,8 +191,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const predicateRequired = ctx.extractRequiredFromDialectInputRuntime(predicate)
       return makeRuntimePlan({
         selection: current.selection,
-        required: [...currentRequiredList(current.required), ...predicateRequired].filter((name, index, values) =>
-          !(name in current.available) && values.indexOf(name) === index),
+        required: outstandingSources(current.required, current.available, predicateRequired),
         available: current.available,
         dialect: concreteDialect(current.dialect, predicateExpression[Expression.TypeId].dialect)
       }, {
@@ -211,12 +201,11 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
           predicate: predicateExpression
         }]
       }, {
+        ...currentQuery,
         assumptions: assumeFormulaTrue(
           currentQuery.assumptions,
           formulaOfExpressionRuntime(predicateExpression)
-        ),
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
+        )
       })
     }
 
@@ -226,7 +215,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const currentAst = getAst(plan)
       const currentQuery = getQueryState(plan)
       const { sourceName, sourceBaseName } = ctx.sourceDetails(table)
-      const presenceWitnesses = ctx.presenceWitnessesOfSourceLike(table)
+      const presenceWitnesses = ctx.presenceWitnessesOfSourceLike(table, current.available, currentQuery.assumptions)
       const sourceRequired = sourceRequiredList(table)
       const nextAvailable = {
         ...current.available,
@@ -240,8 +229,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       }
       return makeRuntimePlan({
         selection: current.selection,
-        required: [...currentRequiredList(current.required), ...sourceRequired].filter((name, index, values) =>
-          !(name in nextAvailable) && values.indexOf(name) === index),
+        required: outstandingSources(current.required, nextAvailable, sourceRequired),
         available: nextAvailable,
         dialect: concreteDialect(current.dialect, table[Plan.TypeId]?.dialect ?? table.dialect)
       }, {
@@ -252,11 +240,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
           baseTableName: sourceBaseName,
           source: table
         }]
-      }, {
-        assumptions: currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
-      })
+      }, currentQuery)
     }
 
   const join = (kind: QueryAst.JoinKind, table: any, on: any) =>
@@ -267,7 +251,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const onExpression = ctx.toDialectExpression(on)
       const onFormula = formulaOfExpressionRuntime(onExpression)
       const { sourceName, sourceBaseName } = ctx.sourceDetails(table)
-      const presenceWitnesses = ctx.presenceWitnessesOfSourceLike(table)
+      const presenceWitnesses = ctx.presenceWitnessesOfSourceLike(table, current.available, currentQuery.assumptions)
       const sourceRequired = sourceRequiredList(table)
       const baseAvailable = (kind === "right" || kind === "full"
         ? Object.fromEntries(
@@ -292,8 +276,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       }
       return makeRuntimePlan({
         selection: current.selection,
-        required: [...currentRequiredList(current.required), ...sourceRequired, ...ctx.extractRequiredFromDialectInputRuntime(on)].filter((name, index, values) =>
-          !(name in nextAvailable) && values.indexOf(name) === index),
+        required: outstandingSources(current.required, nextAvailable, [...sourceRequired, ...ctx.extractRequiredFromDialectInputRuntime(on)]),
         available: nextAvailable,
         dialect: concreteDialect(current.dialect, table[Plan.TypeId]?.dialect ?? table.dialect, onExpression[Expression.TypeId].dialect)
       }, {
@@ -306,11 +289,10 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
           on: onExpression
         }]
       }, {
+        ...currentQuery,
         assumptions: kind === "inner"
           ? assumeFormulaTrue(currentQuery.assumptions, onFormula)
-          : currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
+          : currentQuery.assumptions
       })
     }
 
@@ -323,8 +305,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const required = ctx.extractRequiredFromDialectInputRuntime(value)
       return makeRuntimePlan({
         selection: current.selection,
-        required: [...currentRequiredList(current.required), ...required].filter((name, index, values) =>
-          !(name in current.available) && values.indexOf(name) === index),
+        required: outstandingSources(current.required, current.available, required),
         available: current.available,
         dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
       }, {
@@ -334,11 +315,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
           value: expression,
           direction
         }]
-      }, {
-        assumptions: currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
-      })
+      }, currentQuery)
     }
 
   const lock = (mode: LockMode, options: { readonly nowait?: boolean; readonly skipLocked?: boolean } = {}) =>
@@ -359,11 +336,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
           nowait: options.nowait ?? false,
           skipLocked: options.skipLocked ?? false
         }
-      }, {
-        assumptions: currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
-      })
+      }, currentQuery)
     }
 
   const distinct = () =>
@@ -379,11 +352,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       }, {
         ...currentAst,
         distinct: true
-      }, {
-        assumptions: currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
-      })
+      }, currentQuery)
     }
 
   const limit = (value: any) =>
@@ -395,18 +364,13 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const required = ctx.extractRequiredFromDialectNumericInputRuntime(value)
       return makeRuntimePlan({
         selection: current.selection,
-        required: [...currentRequiredList(current.required), ...required].filter((name, index, values) =>
-          !(name in current.available) && values.indexOf(name) === index),
+        required: outstandingSources(current.required, current.available, required),
         available: current.available,
         dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
       }, {
         ...currentAst,
         limit: expression
-      }, {
-        assumptions: currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
-      })
+      }, currentQuery)
     }
 
   const offset = (value: any) =>
@@ -418,18 +382,13 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const required = ctx.extractRequiredFromDialectNumericInputRuntime(value)
       return makeRuntimePlan({
         selection: current.selection,
-        required: [...currentRequiredList(current.required), ...required].filter((name, index, values) =>
-          !(name in current.available) && values.indexOf(name) === index),
+        required: outstandingSources(current.required, current.available, required),
         available: current.available,
         dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
       }, {
         ...currentAst,
         offset: expression
-      }, {
-        assumptions: currentQuery.assumptions,
-        capabilities: currentQuery.capabilities,
-        statement: currentQuery.statement
-      })
+      }, currentQuery)
     }
 
   return {

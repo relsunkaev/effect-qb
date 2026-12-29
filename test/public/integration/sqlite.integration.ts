@@ -1147,3 +1147,43 @@ test("sqlite composes reusable JSON focuses into one database-side expression", 
   expect(rows.main).toEqual<unknown>([{ payload: focusExpected }])
   expect(rows.sparse).toEqual<unknown>(sparseExpected("sqlite"))
 })
+
+test("sqlite keeps the incoming row separate from a case-insensitive excluded table name", async () => {
+  for (const name of ["excluded", "Excluded"] as const) {
+    const target = Table.make(name, { id: C.int().pipe(C.primaryKey), amount: C.int() })
+    const rows = await runSqlite(Effect.gen(function*() {
+      const db = Executor.make()
+      yield* db.execute(Q.createTable(target))
+      yield* db.execute(Q.insert(target, { id: 1, amount: 10 }))
+      const incoming = Q.excluded(target.amount)
+      return yield* db.execute(Q.upsert(target, { id: 1, amount: 22 }, "id", {
+        amount: Q.case().when(Q.gt(incoming, target.amount), incoming).else(target.amount)
+      }).pipe(Q.returning({ amount: target.amount })))
+    }))
+    expect(rows).toEqual([{ amount: 22 }])
+  }
+})
+
+test("sqlite scalar subqueries inherit the incoming row in conflict SET and WHERE", async () => {
+  const target = Table.make("qb_sqlite_nested_action", { id: C.int().pipe(C.primaryKey), amount: C.int() })
+  const incoming = Q.excluded(target.amount)
+  const nested = Q.coalesce(Q.scalar(Q.select({ amount: incoming })), 0)
+  const update = { amount: nested }
+  const returning = Q.returning({ amount: target.amount })
+  const rows = await runSqlite(Effect.gen(function*() {
+    const db = Executor.make()
+    yield* db.execute(Q.createTable(target))
+    yield* db.execute(Q.insert(target, { id: 1, amount: 1 }))
+    const first = yield* db.execute(Q.upsert(target, { id: 1, amount: 8 }, "id", update).pipe(returning))
+    const action = SqQuery.onConflict("id", { update, where: Q.gt(nested, target.amount) })
+    const skipped = yield* db.execute(Q.insert(target, { id: 1, amount: 3 }).pipe(action, returning))
+    const second = yield* db.execute(Q.insert(target, { id: 1, amount: 9 }).pipe(action, returning))
+    return { first, skipped, second }
+  }))
+  expect(rows).toEqual({ first: [{ amount: 8 }], skipped: [], second: [{ amount: 9 }] })
+
+  const shadow = Table.alias(target, "Excluded")
+  const hidden = Q.scalar(Q.select({ amount: incoming }).pipe(Q.from(shadow)))
+  const unsafe = Q.upsert(target, { id: 1, amount: 8 }, "id", { amount: Q.coalesce(hidden, 0) })
+  expect(() => Renderer.make().render(unsafe)).toThrow(/excluded\(\.\.\.\)/)
+})

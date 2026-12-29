@@ -1,6 +1,8 @@
 import * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
 import { toMutationValueExpression, windowInputs } from "./query/dsl-runtime.js"
+import { expressionNode } from "./query/visitor.js"
+import { expressionRuntimeSchema } from "./runtime/schema.js"
 import {
   makeExpression,
   mergeManyDependencies,
@@ -74,7 +76,8 @@ export type WindowResult<
   Spec extends WindowSpec,
   Nullable extends Expression.Nullability,
   Extra extends readonly Expression.Any[] = readonly [],
-  Dialect extends string = WindowInputDialect<Value, Spec, Extra>
+  Dialect extends string = WindowInputDialect<Value, Spec, Extra>,
+  Default = never
 > = Expression.Scalar<
   Expression.RuntimeOf<Value>,
   Expression.DbTypeOf<Value>,
@@ -88,7 +91,7 @@ export type WindowResult<
     Value,
     PartitionExpressions<Spec>,
     readonly ExpressionAst.WindowOrderByNode<OrderExpression<Spec>>[]
-  >
+  > & { readonly _default?: Default }
 }
 
 const normalizeSpec = <Spec extends WindowSpec>(spec: Spec) => {
@@ -161,19 +164,28 @@ const windowExpression = <
 
 export interface OffsetOptions<
   Value extends Expression.AggregateInput,
-  Spec extends WindowOrderSpec
+  Spec extends WindowOrderSpec,
+  Default extends Expression.RuntimeOf<Value> = Expression.RuntimeOf<Value>
 > {
   readonly spec: Spec
   readonly offset?: number
-  readonly default?: Expression.RuntimeOf<Value>
+  readonly default?: Default
 }
 
-const offsetWindow = <
-  Kind extends "lag" | "lead",
+const windowDefault = (value: Expression.Any, fallback: unknown) => {
+  const state = value[Expression.TypeId]
+  // Expressions such as CASE, COALESCE and array_agg derive their codec
+  // from their inputs. Encode defaults with the same codec used to read them.
+  const runtimeSchema = expressionRuntimeSchema(value)
+  return toMutationValueExpression(fallback, runtimeSchema && !state.runtimeSchema
+    ? makeExpression({ ...state, runtimeSchema }, expressionNode(value))
+    : value)
+}
+
+const offsetWindow = <Kind extends "lag" | "lead">(kind: Kind): OffsetFunction<Kind> => <
   Value extends Expression.AggregateInput,
   Spec extends WindowOrderSpec
 >(
-  kind: Kind,
   value: Value,
   options: OffsetOptions<Value, Spec>
 ): WindowResult<Kind, Value, Spec, "maybe"> => {
@@ -186,27 +198,25 @@ const offsetWindow = <
       ? {}
       : { offset: literal(options.offset ?? 1) }),
     // The default occupies the same SQL value slot as the window input.
-    ...(options.default === undefined ? {} : { defaultValue: toMutationValueExpression(options.default, value) })
+    ...(options.default === undefined ? {} : { defaultValue: windowDefault(value, options.default) })
   })
 }
 
+type OffsetFunction<Kind extends "lag" | "lead"> = {
+  <Value extends Expression.AggregateInput, Spec extends WindowOrderSpec>(
+    value: Value, options: OffsetOptions<Value, Spec, never>
+  ): WindowResult<Kind, Value, Spec, "maybe">
+  <Value extends Expression.AggregateInput, Spec extends WindowOrderSpec,
+    const Default extends Expression.RuntimeOf<Value> = Expression.RuntimeOf<Value>>(
+    value: Value, options: OffsetOptions<Value, Spec, Default>
+  ): WindowResult<Kind, Value, Spec, "maybe", readonly [], WindowInputDialect<Value, Spec>, Default>
+}
+
 /** Value from a preceding row in the ordered window. */
-export const lag = <
-  Value extends Expression.AggregateInput,
-  Spec extends WindowOrderSpec
->(
-  value: Value,
-  options: OffsetOptions<Value, Spec>
-): WindowResult<"lag", Value, Spec, "maybe"> => offsetWindow("lag", value, options)
+export const lag = /* @__PURE__ */ offsetWindow("lag")
 
 /** Value from a following row in the ordered window. */
-export const lead = <
-  Value extends Expression.AggregateInput,
-  Spec extends WindowOrderSpec
->(
-  value: Value,
-  options: OffsetOptions<Value, Spec>
-): WindowResult<"lead", Value, Spec, "maybe"> => offsetWindow("lead", value, options)
+export const lead = /* @__PURE__ */ offsetWindow("lead")
 
 /** First value in the portable default window frame. */
 export const firstValue = <

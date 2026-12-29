@@ -471,11 +471,12 @@ type AnalyzeAnyBranches<
 
 type Flip<Direction extends Polarity> = Direction extends "positive" ? "negative" : "positive"
 
+// Start at the first frame without allocating a one-element stack for every join.
 type AnalyzeBranch<
   Ctx extends AnyContext,
   Formula extends PredicateFormula,
   Direction extends Polarity
-> = AnalyzeStack<Ctx, readonly [Frame<Formula, Direction>]>
+> = Ctx["contradiction"] extends true ? Ctx : AnalyzeFrame<Ctx, Formula, Direction, []>
 
 type AnalyzeFrame<
   Ctx extends AnyContext,
@@ -509,7 +510,7 @@ type AnalyzeFrame<
 export type AnalyzeStack<
   Ctx extends AnyContext,
   Stack extends readonly Frame[]
-> = Ctx["contradiction"] extends true
+> = Stack extends readonly [] ? Ctx : Ctx["contradiction"] extends true
   ? Ctx
   : Stack extends readonly [
       infer Head extends Frame,
@@ -519,16 +520,16 @@ export type AnalyzeStack<
     : Ctx
 
 export type AnalyzeFormula<Formula extends PredicateFormula> =
-  AnalyzeStack<EmptyContext, readonly [Frame<Formula, "positive">]>
+  AnalyzeBranch<EmptyContext, Formula, "positive">
 
 export type PredicateContext = AnyContext
 
 export type AssumeFactsTrue<
   Ctx extends PredicateContext,
   Formula extends PredicateFormula
-> = AnalyzeStack<Ctx, readonly [Frame<Formula, "positive">]>
+> = AnalyzeBranch<Ctx, Formula, "positive">
 
 export type AssumeFactsFalse<
   Ctx extends PredicateContext,
   Formula extends PredicateFormula
-> = AnalyzeStack<Ctx, readonly [Frame<Formula, "negative">]>
+> = AnalyzeBranch<Ctx, Formula, "negative">

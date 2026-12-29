@@ -2,8 +2,20 @@ import type * as Brand from "effect/Brand"
 import * as Schema from "effect/Schema"
 
 import type { JsonPrimitive, JsonValue } from "../json/types.js"
+import type { DbType } from "../scalar.js"
 
 export type { JsonPrimitive, JsonValue } from "../json/types.js"
+
+export const runtimeTag = (dbType: DbType.Any): DbType.Any["runtime"] => {
+  if ("variant" in dbType) {
+    if (dbType.variant === "json") return "json"
+    if (dbType.variant === "enum" || dbType.variant === "set") return "string"
+  }
+  return dbType.runtime
+}
+
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
 
 export type LocalDateString = string & Brand.Brand<"LocalDateString">
 export type LocalTimeString = string & Brand.Brand<"LocalTimeString">
@@ -33,33 +45,20 @@ export const isValidLocalDateString = (value: string): boolean => {
 
 export const localTimePattern = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/
 
+// Both patterns capture two unsigned digits for each component.
+const validHourMinute = (match: RegExpExecArray) => Number(match[1]) < 24 && Number(match[2]) < 60
+
 export const isValidLocalTimeString = (value: string): boolean => {
   const match = localTimePattern.exec(value)
-  if (match === null) {
-    return false
-  }
-  const hour = Number(match[1])
-  const minute = Number(match[2])
-  const second = Number(match[3])
-  return hour >= 0 && hour <= 23 &&
-    minute >= 0 && minute <= 59 &&
-    second >= 0 && second <= 59
+  return match !== null && validHourMinute(match) && Number(match[3]) < 60
 }
 
-const offsetPattern = /^(?:Z|[+-](\d{2}):(\d{2}))$/
+const offsetPattern = /^[+-](\d{2}):(\d{2})$/
 
 const isValidOffset = (value: string): boolean => {
+  if (value === "Z") return true
   const match = offsetPattern.exec(value)
-  if (match === null) {
-    return false
-  }
-  if (value === "Z") {
-    return true
-  }
-  const hour = Number(match[1])
-  const minute = Number(match[2])
-  return hour >= 0 && hour <= 23 &&
-    minute >= 0 && minute <= 59
+  return match !== null && validHourMinute(match)
 }
 
 export const offsetTimePattern = /^(\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:\d{2})$/
@@ -90,35 +89,26 @@ export const isValidInstantString = (value: string): boolean => {
     isValidOffset(match[3]!)
 }
 
-export const LocalDateStringSchema = Schema.String.pipe(
-  Schema.check(Schema.isPattern(localDatePattern)),
-  Schema.check(Schema.makeFilter((value) => isValidLocalDateString(value))),
-  Schema.brand("LocalDateString")
-) as unknown as Schema.Schema<LocalDateString>
+// Reuse driver validation while keeping the pattern as a separate schema check.
+const stringSchema = <Name extends string>(
+  name: Parameters<typeof Schema.brand<Name>>[0],
+  validate: (value: string) => boolean,
+  pattern?: RegExp
+): Schema.Schema<string & Brand.Brand<Name>> => {
+  const base = pattern ? Schema.String.check(Schema.isPattern(pattern)) : Schema.String
+  return base.pipe(Schema.check(Schema.makeFilter(validate)), Schema.brand<Name>(name))
+}
 
-export const LocalTimeStringSchema = Schema.String.pipe(
-  Schema.check(Schema.isPattern(localTimePattern)),
-  Schema.check(Schema.makeFilter((value) => isValidLocalTimeString(value))),
-  Schema.brand("LocalTimeString")
-) as unknown as Schema.Schema<LocalTimeString>
-
-export const OffsetTimeStringSchema = Schema.String.pipe(
-  Schema.check(Schema.isPattern(offsetTimePattern)),
-  Schema.check(Schema.makeFilter((value) => isValidOffsetTimeString(value))),
-  Schema.brand("OffsetTimeString")
-) as unknown as Schema.Schema<OffsetTimeString>
-
-export const LocalDateTimeStringSchema = Schema.String.pipe(
-  Schema.check(Schema.isPattern(localDateTimePattern)),
-  Schema.check(Schema.makeFilter((value) => isValidLocalDateTimeString(value))),
-  Schema.brand("LocalDateTimeString")
-) as unknown as Schema.Schema<LocalDateTimeString>
-
-export const InstantStringSchema = Schema.String.pipe(
-  Schema.check(Schema.isPattern(instantPattern)),
-  Schema.check(Schema.makeFilter((value) => isValidInstantString(value))),
-  Schema.brand("InstantString")
-) as unknown as Schema.Schema<InstantString>
+export const LocalDateStringSchema: Schema.Schema<LocalDateString> =
+  /*#__PURE__*/ stringSchema("LocalDateString", isValidLocalDateString, localDatePattern)
+export const LocalTimeStringSchema: Schema.Schema<LocalTimeString> =
+  /*#__PURE__*/ stringSchema("LocalTimeString", isValidLocalTimeString, localTimePattern)
+export const OffsetTimeStringSchema: Schema.Schema<OffsetTimeString> =
+  /*#__PURE__*/ stringSchema("OffsetTimeString", isValidOffsetTimeString, offsetTimePattern)
+export const LocalDateTimeStringSchema: Schema.Schema<LocalDateTimeString> =
+  /*#__PURE__*/ stringSchema("LocalDateTimeString", isValidLocalDateTimeString, localDateTimePattern)
+export const InstantStringSchema: Schema.Schema<InstantString> =
+  /*#__PURE__*/ stringSchema("InstantString", isValidInstantString, instantPattern)
 
 export const YearStringSchema = Schema.String.pipe(
   Schema.check(Schema.isPattern(/^\d{4}$/)),
@@ -167,17 +157,12 @@ export const isCanonicalDecimalString = (value: string): boolean => {
   }
 }
 
-export const BigIntStringSchema = Schema.String.pipe(
-  Schema.check(Schema.makeFilter((value) => isCanonicalBigIntString(value))),
-  Schema.brand("BigIntString")
-) as unknown as Schema.Schema<BigIntString>
+export const BigIntStringSchema: Schema.Schema<BigIntString> =
+  /*#__PURE__*/ stringSchema("BigIntString", isCanonicalBigIntString)
+export const DecimalStringSchema: Schema.Schema<DecimalString> =
+  /*#__PURE__*/ stringSchema("DecimalString", isCanonicalDecimalString)
 
-export const DecimalStringSchema = Schema.String.pipe(
-  Schema.check(Schema.makeFilter((value) => isCanonicalDecimalString(value))),
-  Schema.brand("DecimalString")
-) as unknown as Schema.Schema<DecimalString>
-
-export const JsonValueSchema: Schema.Schema<JsonValue> = Schema.suspend(() =>
+export const JsonValueSchema: Schema.Schema<JsonValue> = /*#__PURE__*/ Schema.suspend(() =>
   Schema.Union([
     Schema.String,
     Schema.Number.check(Schema.isFinite()),
@@ -188,7 +173,7 @@ export const JsonValueSchema: Schema.Schema<JsonValue> = Schema.suspend(() =>
   ])
 )
 
-export const JsonPrimitiveSchema: Schema.Schema<JsonPrimitive> = Schema.Union([
+export const JsonPrimitiveSchema: Schema.Schema<JsonPrimitive> = /*#__PURE__*/ Schema.Union([
   Schema.String,
   Schema.Number.check(Schema.isFinite()),
   Schema.Boolean,

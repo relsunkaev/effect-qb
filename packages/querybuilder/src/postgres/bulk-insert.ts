@@ -3,6 +3,7 @@ import * as SqlClient from "effect/sql/SqlClient"
 import * as Query from "../standard/query.js"
 import * as Table from "../internal/table.js"
 import type * as Plan from "../internal/query/plan.js"
+import { readMutationRow } from "../internal/query/mutations.js"
 import type { IsUnion, RequiredKeys } from "../internal/query/dsl-source-types.js"
 import type { FlatRow } from "../internal/row-decoder.js"
 import { normalizePostgresDriverError, type PostgresDriverError } from "./errors/index.js"
@@ -39,13 +40,28 @@ export type InsertRow<T extends TargetTable> = true extends IsUnion<T>
     : never
   : Table.InsertOf<T>
 
-type ExactInsertRow<Target extends TargetTable, Input> = Input extends unknown
-  ? Input & Record<Exclude<keyof Input, keyof Table.InsertOf<Target>>, never>
-  : never
+// A supplied field, including one called toString, must have a SQL value.
+// A missing field can expose its inherited method instead.
+type SuppliedMethods<Input> = Input extends unknown ? Input & {
+  [K in Extract<keyof Input, keyof Object> as K extends RequiredKeys<Input> ? K : never]: Exclude<Input[K], Object[K]>
+} : never
 
-export type BulkRows<Target extends TargetTable, Input> = readonly (Input & ExactInsertRow<NoInfer<Target>, Input>)[]
+// An optional Object method can add a data-only index signature to the
+// exported row type. Check the declared keys in that case, as for literals.
+type RowKeys<Input, Keys> = Input extends unknown
+  ? [Extract<Keys, keyof Object>] extends [never] ? keyof Input
+    : keyof { [K in keyof Input as string extends K ? never : number extends K ? never : K]: Input[K] }
+  : never
+// Compute the union of keys once. Intersecting every literal row with
+// a mapped type makes checking a long tuple needlessly expensive.
+export type BulkRows<
+  Target extends TargetTable, Input extends readonly unknown[], Keys = keyof Table.InsertOf<NoInfer<Target>>,
+  Extra = Exclude<RowKeys<Input[number], Keys>, Keys>
+> = Input & ([Extra] extends [never] ? unknown : { readonly __effect_qb_extra_columns__: Extra }) &
+  ([Extract<Keys, keyof Object>] extends [never] ? unknown : readonly SuppliedMethods<Input[number]>[])
 
 interface BatchOptions<E> {
+  readonly beforeWrite?: Effect.Effect<void, PostgresDriverError, SqlClient.SqlClient>
   readonly modify?: (plan: Plan.Plan.Any) => Plan.Plan.Any
   readonly receive?: (plan: Plan.Plan.Any, query: RenderedQuery<unknown>, rows: readonly FlatRow[]) => Effect.Effect<void, E>
 }
@@ -82,25 +98,6 @@ const findInvalidRow = (table: TargetTable, rows: readonly Row[], offset: number
   return index === -1 ? undefined : offset + index
 }
 
-// Class accessors and non-enumerable properties supply real column values.
-// Omitting one here could overwrite an existing value with EXCLUDED's default.
-const readRow = (row: Row, declared: object, fields: readonly string[]): Row => {
-  // Preserve input order for enumerable fields, then read the other declared
-  // fields directly. A proxy may expose a value without enumerating its key.
-  const keys = new Set(Object.keys(row))
-  for (const key of fields) {
-    if (!Object.hasOwn(Object.prototype, key) || Object.hasOwn(row, key)) keys.add(key)
-  }
-  const values: Row = Object.create(null)
-  for (const key of keys) {
-    const value = row[key]
-    if (value === undefined) continue
-    if (!Object.hasOwn(declared, key)) throw new TypeError(`Unknown column '${key}'`)
-    values[key] = value
-  }
-  return values
-}
-
 const writeBatch = <E>(
   sql: SqlClient.SqlClient,
   table: TargetTable,
@@ -108,7 +105,7 @@ const writeBatch = <E>(
   offset: number,
   maxParameters: number,
   options: BatchOptions<E>
-): Effect.Effect<void, BulkInsertError | PostgresDriverError | E> =>
+): Effect.Effect<void, BulkInsertError | PostgresDriverError | E, SqlClient.SqlClient> =>
   Effect.gen(function*() {
     const [first, ...rest] = rows
     if (first === undefined) return
@@ -122,6 +119,7 @@ const writeBatch = <E>(
     })
     // Count parameters after rendering, including ON CONFLICT and RETURNING.
     if (query.params.length <= maxParameters) {
+      if (options.beforeWrite) yield* options.beforeWrite
       const result = yield* sql.unsafe<FlatRow>(query.sql, [...query.params]).pipe(
         Effect.mapError((cause) => normalizePostgresDriverError(cause, query))
       )
@@ -154,7 +152,10 @@ export const writeRows = <E = never>(
       }
       let values: Row
       try {
-        values = readRow(row, declared, fields)
+        values = readMutationRow(row, fields, true)
+        for (const key of Object.keys(values)) {
+          if (!Object.hasOwn(declared, key)) throw new TypeError(`Unknown column '${key}'`)
+        }
       } catch (cause) {
         return yield* Effect.fail(bulkError("invalid-row", maxParameters, offset + index, cause))
       }
@@ -175,7 +176,7 @@ export const writeRows = <E = never>(
   })
 
 /** Inserts rows in order within one transaction. Omitted columns use their defaults. */
-export const insertMany = <Target extends TargetTable, Input extends InsertRow<Target>>(
+export const insertMany = <Target extends TargetTable, const Input extends readonly InsertRow<Target>[]>(
   table: Target,
   rows: BulkRows<Target, Input>,
   options: InsertManyOptions = {}

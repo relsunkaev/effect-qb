@@ -55,12 +55,13 @@ type NormalizedIndexKey<Key> = Pick<Key, keyof Key & keyof IndexKeyOptions> & (
       : never
 )
 
-type IndexKeys = readonly [IndexKeyInput, ...IndexKeyInput[]]
+type IndexKeys<Table extends BaseTable.SchemaTableDefinition = BaseTable.SchemaTableDefinition> =
+  readonly [IndexKeyInput<Table>, ...IndexKeyInput<Table>[]]
 type WithKeys<Spec extends IndexSpec, Keys extends IndexKeys> = Extract<Omit<Spec, "columns" | "keys"> & {
   readonly keys: { readonly [I in keyof Keys]: NormalizedIndexKey<Keys[I]> }
 }, IndexSpec>
 
-const normalizeIndexKey = (key: IndexKeyInput): BaseTable.IndexKeySpec =>
+const normalizeIndexKey = (table: BaseTable.SchemaTableDefinition, key: IndexKeyInput): BaseTable.IndexKeySpec =>
   "expression" in key
     ? {
         kind: "expression",
@@ -72,7 +73,7 @@ const normalizeIndexKey = (key: IndexKeyInput): BaseTable.IndexKeySpec =>
       }
     : {
         kind: "column",
-        column: BaseTable.selectedColumnList(key.column)[0]!,
+        column: BaseTable.selectedColumnList(BaseTable.resolveSelection(table, key.column))[0]!,
         order: key.order,
         nulls: key.nulls,
         operatorClass: key.operatorClass,
@@ -147,11 +148,12 @@ export const using = <const Method extends string>(
 
 /** Adds Postgres INCLUDE columns to a standard index option. */
 export const include = <
-  Selection extends BaseTable.AnyColumnSelection
+  TableContext extends BaseTable.SchemaTableDefinition,
+  const Selection extends BaseTable.TableColumnSelection<TableContext>
 >(
-  columns: (table: any) => Selection
+  columns: (table: TableContext) => Selection
 ) =>
-  <Spec extends IndexSpec, TableContext extends BaseTable.SchemaTableDefinition>(
+  <Spec extends IndexSpec>(
     option: BaseTable.TableOption<Spec, TableContext>
   ): BaseTable.TableOption<Spec & { readonly include: BaseTable.SelectedColumns<Selection> }, TableContext> =>
     BaseTable.optionFromTable({
@@ -159,7 +161,7 @@ export const include = <
       include: [] as unknown as BaseTable.SelectedColumns<Selection>
     } as Spec & { readonly include: BaseTable.SelectedColumns<Selection> }, (table) => ({
       ...BaseTable.resolveOption(option, table as TableContext),
-      include: BaseTable.selectedColumnList(columns(table))
+      include: BaseTable.selectedColumnList(BaseTable.resolveSelection(table, columns(table as TableContext)))
     } as Spec & { readonly include: BaseTable.SelectedColumns<Selection> }))
 
 /** Adds a Postgres partial-index predicate to a standard index option. */
@@ -177,7 +179,7 @@ export const indexPredicate = <Predicate extends BaseTable.DdlExpressionLike>(
 /** Replaces standard index columns with a single Postgres index key. */
 export const key = <
   TableContext extends BaseTable.SchemaTableDefinition,
-  Column extends BaseTable.TableColumn<BaseTable.SchemaTableDefinition>,
+  Column extends BaseTable.TableColumn<TableContext>,
   const Options extends IndexKeyOptions = {}
 >(
   column: (table: TableContext) => Column,
@@ -186,7 +188,7 @@ export const key = <
   keys((table: TableContext) => [{ ...options, column: column(table) } as Options & { readonly column: Column }])
 
 /** Replaces standard index columns with Postgres index keys. */
-export const keys = <TableContext extends BaseTable.SchemaTableDefinition, const Keys extends IndexKeys>(
+export const keys = <TableContext extends BaseTable.SchemaTableDefinition, const Keys extends IndexKeys<TableContext>>(
   select: (table: TableContext) => Keys
 ) =>
   <Spec extends IndexSpec>(
@@ -199,7 +201,7 @@ export const keys = <TableContext extends BaseTable.SchemaTableDefinition, const
     } as unknown as WithKeys<Spec, Keys>, (table) => ({
       ...BaseTable.resolveOption(option, table as TableContext),
       columns: undefined,
-      keys: select(table as TableContext).map(normalizeIndexKey)
+      keys: select(table as TableContext).map(key => normalizeIndexKey(table, key))
     } as unknown as WithKeys<Spec, Keys>))
 
 /** Adds Postgres NO INHERIT to a standard check option. */

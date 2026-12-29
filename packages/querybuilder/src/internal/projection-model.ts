@@ -7,7 +7,7 @@ import { jsonMergeOperandNullability } from "./json/merge.js"
 import { isExpression } from "./json/path-operation.js"
 import type { StoredOf } from "./json/storage.js"
 import type { PredicateFormula } from "./predicate/formula.js"
-import { analyzeFormula, assumeFormulaTrue, caseResults, formulaOfExpression, predicateKeyOfExpression, trueFormula, type RuntimeContext } from "./predicate/runtime.js"
+import { analyzeFormula, assumeFormulaTrue, caseResults, formulaOfExpression, hideBindings, predicateKeyOfExpression, trueFormula, type RuntimeContext } from "./predicate/runtime.js"
 import { hasPresence } from "./presence.js"
 import { columnResultSchema } from "./result-schema.js"
 import { flattenSelection, validateProjections, type Projection } from "./projections.js"
@@ -15,6 +15,7 @@ import { inspectExpression } from "./query/inspect-expression.js"
 import * as Query from "./query/plan.js"
 import type { SqlFeature } from "./query/requirements.js"
 import * as RowSet from "./row-set.js"
+import { resultTypes, setOperands } from "./runtime/branch-type.js"
 import { expressionRuntimeSchema, runtimeSchemaForDbType } from "./runtime/schema.js"
 
 /** Logical source of a result column. Column references retain their SQL binding name. */
@@ -54,10 +55,16 @@ const astOf = (expression: Expression.Any): ExpressionAst.Any =>
   (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
 
 export interface ProjectionScope extends ImplicationScope {
+  readonly window?: ProjectionScope | undefined
+  readonly parent?: {
+    readonly scope: ProjectionScope
+    readonly local: Readonly<Record<string, RowSet.Source>>
+  } | undefined
   readonly facts: RuntimeContext
   readonly nullabilityOf: (value: Expression.Any) => Expression.Nullability
   readonly branches: (ast: ExpressionAst.CaseNode) => readonly CaseResult[]
-  readonly scalar: (plan: Query.Plan.Any) => ProjectionColumn
+  readonly source: (value: Expression.Any) => ProjectionColumn | undefined
+  readonly aggregate: (value: Expression.Any) => ProjectionScope
 }
 interface CaseResult {
   readonly expression: Expression.Any
@@ -66,23 +73,72 @@ interface CaseResult {
 
 // A CASE branch has its own join and predicate facts. Use the same reachable
 // branches for the driver codec, effective nullability and decoded row schema.
-const projectionScope = (
+export const projectionScope = (
   available: Readonly<Record<string, RowSet.Source>>,
-  assumptions: PredicateFormula
+  assumptions: PredicateFormula,
+  window?: ProjectionScope,
+  parent?: ProjectionScope["parent"]
 ): ProjectionScope => {
   let facts: RuntimeContext | undefined
   let cases: Map<ExpressionAst.CaseNode, readonly CaseResult[]> | undefined
+  let correlated: Map<Query.Plan.Any, readonly ProjectionColumn[]> | undefined
   const scope: ProjectionScope = {
     ...resolveImplicationScope(available, assumptions),
+    window,
+    parent,
     get facts() { return facts ??= analyzeFormula(scope.assumptions) },
     nullabilityOf: (value) => effectiveNullability(value, scope),
-    scalar: (plan) => projectionColumns(plan)[0]!,
+    source: (value) => {
+      const ast = astOf(value)
+      const source = ast?.kind === "scalarSubquery" ? { plan: ast.plan, index: 0 } : inherited.get(value[Expression.TypeId])
+      if (!source) return
+      const { plan, index } = source
+      const required = Query.currentRequiredList(plan[RowSet.TypeId].required)
+      if (!required.length) return projectionColumns(plan)[index]
+      // Only a local alias shadowing an actual dependency of this LATERAL
+      // forces us to resolve its columns outside the intervening SELECT.
+      if (ast.kind === "column") {
+        for (let p = parent; p && !Object.hasOwn(p.local, ast.tableName); p = p.scope.parent) {
+          const { local } = p
+          if (required.some(name => Object.hasOwn(local, name))) return p.scope.source(value)
+        }
+      }
+      const cached = correlated?.get(plan)
+      if (cached) return cached[index]
+      // Both the outer WHERE and the ON conditions implied by a present row
+      // refer to the original bindings, never to a reused alias.
+      const local = plan[RowSet.TypeId].available
+      const bindings = { ...available, ...local }
+      let outer = scope.assumptions
+      if (Object.keys(local).some(name => Object.hasOwn(available, name))) {
+        outer = hideBindings(outer, local)
+        for (const [name, source] of Object.entries(available)) {
+          if (source._presentFormula && !Object.hasOwn(local, name)) {
+            bindings[name] = { ...source, _presentFormula: hideBindings(source._presentFormula, local) }
+          }
+        }
+      }
+      const combined = assumeFormulaTrue(outer, Query.getQueryState(plan).assumptions)
+      const child = projectionScope(bindings, combined, undefined, { scope, local })
+      const columns = describeColumns(plan, child)
+      correlated ??= new Map()
+      correlated.set(plan, columns)
+      return columns[index]
+    },
+    aggregate: (value) => {
+      // ORDER BY and FILTER references count towards aggregate ownership.
+      if (parent) {
+        const names = Object.keys(value[Expression.TypeId].dependencies)
+        if (names.length && names.every(name => !Object.hasOwn(parent.local, name))) return parent.scope.aggregate(value)
+      }
+      return window ?? scope
+    },
     branches: (ast) => {
       const cached = cases?.get(ast)
       if (cached) return cached
       const results = caseResults(ast, scope.assumptions, scope.nullabilityOf).map((branch) => ({
         expression: branch.expression,
-        context: projectionScope(available, branch.assumptions)
+        context: projectionScope(available, branch.assumptions, window ?? scope, parent)
       }))
       cases ??= new Map()
       cases.set(ast, results)
@@ -92,13 +148,18 @@ const projectionScope = (
   return scope
 }
 
+// An alternative can be chosen per row. Only identical modes give a guarantee.
+const alternativeNullability = (modes: readonly Expression.Nullability[]) =>
+  modes.every(mode => mode === modes[0]) ? modes[0]! : "maybe"
+
 /** Mirrors expression nullability after the join and predicate facts of this scope. */
 const effectiveNullability = (
   expression: Expression.Any,
   scope: ProjectionScope
 ): Expression.Nullability => {
-  const { nullability, dialect, dependencies } = expression[Expression.TypeId]
+  const { nullability: base, dialect, dependencies, dbType } = expression[Expression.TypeId]
   const ast = astOf(expression)
+  let nullability = ast.kind === "column" ? scope.source(expression)?.nullability ?? base : base
   const resolve = scope.nullabilityOf
   if (ast.kind === "customSql" && "resultNullability" in ast && "arguments" in ast && Array.isArray(ast.arguments)) {
     return ast.resultNullability === "propagate"
@@ -136,11 +197,36 @@ const effectiveNullability = (
       }
       if (ast.base) return resolve(ast.base)
       break
-    case "jsonTypeOf":
+    case "jsonToJson":
+    case "jsonToJsonb": {
+      // PostgreSQL converts a missing column to SQL NULL. MySQL and SQLite
+      // produce JSON null. Portable expressions can represent either result.
+      const target = dbType.dialect
+      if (target === "mysql" || target === "sqlite") return "never"
+      const input = jsonMergeOperandNullability("postgres", expression, resolve)
+      return target === "standard" && input === "always" ? "maybe" : input
+    }
+    case "jsonTypeOf": {
+      // A native inspector fixes the engine even for a portable conversion.
+      const input = astOf(ast.value!)
+      if ((dbType.dialect === "mysql" || dbType.dialect === "sqlite") &&
+        (input.kind === "jsonToJson" || input.kind === "jsonToJsonb")) return "never"
+      return resolve(ast.value!)
+    }
+    case "jsonStripNulls":
+      return resolve(ast.value!)
     case "jsonLength":
     case "jsonKeys":
-    case "jsonStripNulls":
-      if (ast.value && resolve(ast.value) === "always") return "always"
+      if (ast.value) nullability = Query.mergeNullabilityRuntime(nullability, resolve(ast.value))
+      break
+    case "jsonSet":
+    case "jsonInsert":
+      // PostgreSQL propagates SQL NULL in both arguments. The renderer
+      // encodes a literal null as a JSON value.
+      if (dbType.dialect === "postgres") {
+        const next = ast.kind === "jsonSet" ? ast.newValue! : ast.insert!
+        return Query.mergeNullabilityRuntime(resolve(ast.base!), jsonMergeOperandNullability("postgres", next, resolve))
+      }
       break
     case "upper":
     case "lower":
@@ -167,11 +253,11 @@ const effectiveNullability = (
       // when another candidate or bound is NULL.
       const inputs = ast.values.map(resolve)
       if (ast.kind !== "and" && ast.kind !== "or" && inputs[0] === "always") return "always"
-      return inputs.every(mode => mode === inputs[0]) ? inputs[0]! : "maybe"
+      return alternativeNullability(inputs)
     }
     case "window":
       if ((ast.function === "firstValue" || ast.function === "lastValue") &&
-        ast.value && nullability === "never" && resolve(ast.value) !== "never") return "maybe"
+        ast.value && nullability === "never" && (scope.window ?? scope).nullabilityOf(ast.value) !== "never") return "maybe"
       return nullability
     case "min":
     case "max":
@@ -186,7 +272,7 @@ const effectiveNullability = (
       return nullability
     case "case": {
       const modes = scope.branches(ast).map(({ expression, context }) => context.nullabilityOf(expression))
-      return modes.every(mode => mode === modes[0]) ? modes[0]! : "maybe"
+      return alternativeNullability(modes)
     }
     default:
       // The remaining binary operators are strict. Division and modulo
@@ -198,8 +284,8 @@ const effectiveNullability = (
           : inputs
       }
   }
+  if ("base" in ast && ast.base) nullability = Query.mergeNullabilityRuntime(nullability, resolve(ast.base))
   if (nullability === "always") return "always"
-  if ("base" in ast && ast.base && resolve(ast.base) === "always") return "always"
   const key = predicateKeyOfExpression(expression)
   if (key !== undefined) {
     if (scope.nullKeys.has(key)) return "always"
@@ -214,23 +300,15 @@ const effectiveNullability = (
 
 // Rebinding preserves the wire codec and the type-side constraints independently.
 // A projection alias reuses its expression state, so look up the state rather than the wrapper.
-const inherited = new WeakMap<object, ProjectionColumn>()
-export const inheritProjection = <A extends Expression.Any>(value: A, column: ProjectionColumn): A => {
-  inherited.set(value[Expression.TypeId], column)
+const inherited = new WeakMap<object, { plan: Query.Plan.Any; index: number }>()
+export const inheritProjection = <A extends Expression.Any>(value: A, plan: Query.Plan.Any, index: number): A => {
+  inherited.set(value[Expression.TypeId], { plan, index })
   return value
 }
 
 const columnsByPlan = new WeakMap<Query.Plan.Any, readonly ProjectionColumn[]>()
 
-/** INTERSECT and EXCEPT filter their left operand. Only UNION contributes additional row shapes. */
-export const resultOperands = (plan: Query.Plan.Any): readonly Query.Plan.Any[] | undefined => {
-  const ast = Query.getAst(plan)
-  if (ast.kind !== "set" || !ast.setBase) return undefined
-  return [
-    ast.setBase as Query.Plan.Any,
-    ...(ast.setOperations ?? []).flatMap((op) => op.kind === "union" ? [op.query as Query.Plan.Any] : [])
-  ]
-}
+export const resultOperands = (plan: Query.Plan.Any) => setOperands(Query.getAst(plan))
 
 export const unionSchema = (schemas: readonly Schema.Top[]): Schema.Top => {
   const options = [...new Set(schemas)]
@@ -250,13 +328,14 @@ export const projectionMetadata = (columns: readonly ProjectionColumn[]): Projec
 // Including its NULLs in the codec union would hide a present JSON null.
 type ScopedColumn = ProjectionColumn & { readonly unreachable?: boolean }
 
-const setColumns = (branches: readonly (readonly ScopedColumn[])[]): readonly ScopedColumn[] => {
+const setColumns = (plan: Query.Plan.Any, branches: readonly (readonly ScopedColumn[])[]): readonly ScopedColumn[] => {
   if (branches.length === 1) return branches[0]!
+  const types = resultTypes(Query.getAst(plan))
   return Object.freeze(branches[0]!.map((first, index) => {
     const members = branches.map((branch) => branch[index]!).filter(column => !column.unreachable)
-    if (members.length <= 1) return members[0] ?? first
-    const nullability = members.every((part) => part.nullability === first.nullability)
-      ? first.nullability : "maybe"
+    if (!members.length) return first
+    const { dbType, driverValueMapping } = types[index]!
+    const nullability = alternativeNullability(members.map(part => part.nullability))
     let schema: Schema.Top | undefined
     let metadata: ProjectionMetadata | undefined
     return Object.freeze({
@@ -265,8 +344,7 @@ const setColumns = (branches: readonly (readonly ScopedColumn[])[]): readonly Sc
       ...(first.presence ? { presence: true as const } : {}),
       codec: unionSchema(members.map((column) => column.codec)),
       get resultSchema() { return schema ??= unionSchema(members.map((column) => column.resultSchema)) },
-      dbType: first.dbType,
-      driverValueMapping: first.driverValueMapping,
+      dbType, driverValueMapping,
       nullability,
       dialect: first.dialect,
       kind: first.kind,
@@ -302,7 +380,7 @@ const describe = <Binding extends object>(
         column,
         ast && predicateKeyOfExpression(expression),
         scope.facts,
-        ast?.kind === "scalarSubquery" ? scope.scalar(ast.plan).resultSchema : inherited.get(state)?.resultSchema
+        scope.source(expression)?.resultSchema
       )
     },
     dbType: state.dbType,
@@ -333,23 +411,23 @@ export function describeExpression(expression: Expression.Any): ExpressionMetada
   return metadata
 }
 
+const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly ProjectionColumn[] => {
+  const projections = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
+  validateProjections(projections)
+  return Object.freeze(projections.map(({ path, expression, ...binding }) =>
+    describe(expression, scope, { ...binding, path: Object.freeze(path) })
+  ))
+}
+
 /** Used by both derived sources and executors. Never retains rendered SQL or invocation params. */
 export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColumn[] => {
   const cached = columnsByPlan.get(plan)
   if (cached) return cached
   const operands = resultOperands(plan)
-  if (operands) {
-    const columns = setColumns(operands.map(projectionColumns))
-    columnsByPlan.set(plan, columns)
-    return columns
-  }
-  const projections = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
-  validateProjections(projections)
-  const scope = projectionScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions)
-  const columns = projections.map(({ path, expression, ...binding }) =>
-    describe(expression, scope, { ...binding, path: Object.freeze(path) })
-  )
-  columnsByPlan.set(plan, Object.freeze(columns))
+  const columns = operands
+    ? setColumns(plan, operands.map(projectionColumns))
+    : describeColumns(plan, projectionScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions))
+  columnsByPlan.set(plan, columns)
   return columns
 }
 
@@ -366,7 +444,7 @@ export const applicationProjection = (plan: Query.Plan.Any): {
   if (operands) {
     const branches = operands.map(applicationProjection)
     return {
-      columns: setColumns(branches.map(branch => branch.columns)),
+      columns: setColumns(plan, branches.map(branch => branch.columns)),
       schema: unionSchema(branches.map(branch => branch.schema))
     }
   }
@@ -386,7 +464,7 @@ export const applicationProjection = (plan: Query.Plan.Any): {
     if (test) {
       scope ??= projectionScope(available, Query.getQueryState(plan).assumptions)
       mode = scope.nullabilityOf(test[ExpressionAst.TypeId].value)
-      scope = projectionScope(available, assumeFormulaTrue(scope.assumptions, formulaOfExpression(test)))
+      scope = projectionScope(available, assumeFormulaTrue(scope.assumptions, formulaOfExpression(test)), scope.window ?? scope)
     }
     const fields = Object.entries(value).flatMap(([key, child]) => {
       if (test && key === "$present") {

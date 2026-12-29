@@ -1,10 +1,11 @@
 import type * as ExpressionAst from "../expression-ast.js"
-import type { JsonPathUsageError } from "../json/errors.js"
-import type { WithJsonPathAccess } from "../json/path-access.js"
+import type { CheckJsonPath } from "../json/errors.js"
+import type { JsonAccessParts, WithJsonPathAccess } from "../json/path-access.js"
 import type * as JsonPath from "../json/path.js"
-import type { StoredOf, WithoutStoredJson } from "../json/storage.js"
+import type { StoredJson, StoredOf, WithoutStoredJson } from "../json/storage.js"
 import type {
   JsonDeleteAtPath,
+  JsonEditRoot,
   JsonInsertAtPath,
   JsonLiteralInput,
   JsonSetAtPath,
@@ -153,30 +154,60 @@ export type JsonInsertOutputOf<
     ? JsonInsertAtPath<Root, JsonPath.Path<[Target]>, Next, InsertAfter, Operation>
     : never
 
+// Distribute the complete root/path pairs first, then collect diagnostics.
+// Checking each branch separately would let a valid branch hide an invalid one.
+type AccessEdit = "json.set" | "json.insert" | "json.remove" | "json.delete"
+type EditOutput<Root, Segments extends readonly JsonPath.CanonicalSegment[], Op extends AccessEdit, Next, Flag extends boolean> =
+  Op extends "json.set"
+    ? JsonSetAtPath<Root, JsonPath.Path<Segments>, Next, Op> | (false extends Flag ? Root : never)
+    : Op extends "json.insert"
+      ? JsonInsertAtPath<Root, JsonPath.Path<Segments>, Next, Flag, Op>
+      : JsonDeleteAtPath<Root, JsonPath.Path<Segments>, Op>
+
+export type JsonAccessEditOutput<Value, Op extends AccessEdit, Parts = JsonAccessParts<Value>> =
+  Parts extends readonly [infer Root extends Expression.Any, infer Segments extends readonly JsonPath.CanonicalSegment[]]
+    ? EditOutput<JsonEditRoot<Root>, Segments, Op, unknown, true>
+    : never
+
+export type JsonAccessEditGuard<Value, Op extends AccessEdit> = CheckJsonPath<JsonAccessEditOutput<Value, Op>>
+
+export type JsonAccessEdit<
+  Value,
+  Op extends AccessEdit,
+  Next = never,
+  Flag extends boolean = true,
+  Parts = JsonAccessParts<Value>
+> = Parts extends readonly [infer Root extends JsonExpressionLike<any>, infer Segments extends readonly JsonPath.CanonicalSegment[]]
+  ? WithJsonPathAccess<Op extends "json.set" | "json.insert"
+      ? JsonMutationResult<
+          Op extends "json.set" ? "jsonSet" : "jsonInsert",
+          EditOutput<JsonEditRoot<Root>, Segments, Op, Next, Flag>, Root, Next, Segments, Flag
+        >
+      : JsonExpression<
+          EditOutput<JsonEditRoot<Root>, Segments, Op, Next, Flag>, JsonDbOfExpression<Root>, Expression.Nullability,
+          CoreQuery.DialectOf<Root>, Expression.KindOf<Root>, Expression.DependenciesOf<Root>,
+          ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Root, Segments>
+        >>
+  : never
+
 export type JsonPathGuard<
   Root,
   Target extends JsonPathInput,
   Operation extends string
-> = JsonPathOutputOf<Root, Target, Operation> extends JsonPathUsageError<any, any, any, any>
-  ? JsonPathOutputOf<Root, Target, Operation>
-  : unknown
+> = CheckJsonPath<JsonPathOutputOf<Root, Target, Operation>>
 
 export type JsonDeleteGuard<
   Root,
   Target extends JsonPathInput,
   Operation extends string
-> = JsonDeleteOutputOf<Root, Target, Operation> extends JsonPathUsageError<any, any, any, any>
-  ? JsonDeleteOutputOf<Root, Target, Operation>
-  : unknown
+> = CheckJsonPath<JsonDeleteOutputOf<Root, Target, Operation>>
 
 export type JsonSetGuard<
   Root,
   Target extends JsonPathInput,
   Next,
   Operation extends string
-> = JsonSetOutputOf<Root, Target, Next, Operation> extends JsonPathUsageError<any, any, any, any>
-  ? JsonSetOutputOf<Root, Target, Next, Operation>
-  : unknown
+> = CheckJsonPath<JsonSetOutputOf<Root, Target, Next, Operation>>
 
 export type JsonInsertGuard<
   Root,
@@ -184,9 +215,7 @@ export type JsonInsertGuard<
   Next,
   InsertAfter extends boolean,
   Operation extends string
-> = JsonInsertOutputOf<Root, Target, Next, InsertAfter, Operation> extends JsonPathUsageError<any, any, any, any>
-  ? JsonInsertOutputOf<Root, Target, Next, InsertAfter, Operation>
-  : unknown
+> = CheckJsonPath<JsonInsertOutputOf<Root, Target, Next, InsertAfter, Operation>>
 
 export type JsonNullabilityOf<Output> =
   null extends Output
@@ -194,7 +223,11 @@ export type JsonNullabilityOf<Output> =
     : "never"
 
 export type JsonOutputOfInput<Value> = Value extends Expression.Any
-  ? JsonRuntime<StoredOf<Value>>
+  ? Expression.DbTypeOf<Value> extends { readonly element: StoredJson<infer Encoded> }
+    ? Expression.RuntimeOf<Value> extends readonly (infer Item)[] | null
+      ? readonly (JsonRuntime<Encoded> | Extract<Item, null>)[] | Extract<Expression.RuntimeOf<Value>, null>
+      : JsonRuntime<StoredOf<Value>>
+    : JsonRuntime<StoredOf<Value>>
   : JsonRuntime<Value>
 
 export type JsonObjectOutput<Shape extends Record<string, JsonValueInput>> = {
@@ -203,7 +236,7 @@ export type JsonObjectOutput<Shape extends Record<string, JsonValueInput>> = {
 
 export type JsonArrayOutput<Values extends readonly JsonValueInput[]> = {
   readonly [K in keyof Values]: JsonOutputOfInput<Values[K]>
-} & readonly unknown[]
+}
 
 export type JsonValueExpression<
   EngineDialect extends string,

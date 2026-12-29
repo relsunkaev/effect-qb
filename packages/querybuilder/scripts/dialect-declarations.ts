@@ -1,6 +1,16 @@
 import { dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 
+// These exports need local aliases because they cannot be variable names
+// in a strict-mode module. All other functions are declared directly.
+const reserved = new Set([
+  "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default",
+  "delete", "do", "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function",
+  "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package",
+  "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true",
+  "try", "typeof", "var", "void", "while", "with", "yield"
+])
+
 /**
  * A consumer writing `export const f = Pg.Query.distinctOn` needs a public
  * name for the callable itself. Otherwise declaration emit expands its
@@ -34,6 +44,7 @@ export const emitDialectDeclarations = async (dist: string) => {
       return name
     }
 
+    const declarations: string[] = []
     for (const [key, value] of Object.entries(exports)) {
       const child = modules.get(key)
       if (child) {
@@ -50,8 +61,11 @@ export const emitDialectDeclarations = async (dist: string) => {
           .filter(([, member]) => typeof member === "function")
           .map(([name]) => `readonly ${name}: ${nameFunction([key, name])};`)
         const name = nameFunction([key], attached)
-        // Some exports are reserved words such as delete and enum.
-        lines.push(`declare const _${key}: ${name}; export { _${key} as ${key} };`)
+        if (reserved.has(key)) {
+          lines.push(`declare const _${key}: ${name};`, `export { _${key} as ${key} };`)
+        } else {
+          declarations.push(`${key}: ${name}`)
+        }
       } else if (value && typeof value === "object" && !Array.isArray(value)) {
         // Plain objects such as Pg.Type contain individual constructors.
         // Preserve readonly modifiers, non-function members and symbol keys.
@@ -65,6 +79,7 @@ export const emitDialectDeclarations = async (dist: string) => {
         )
       }
     }
+    if (declarations.length) lines.push(`export declare const\n  ${declarations.join(",\n  ")};`)
     await Bun.write(target, lines.join("\n") + "\n")
   }
 
