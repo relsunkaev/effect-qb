@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.28.1 - 2026-12-29
+
+### PostgreSQL schema comparisons in `effect-db`
+
+- A fresh push no longer reports drift when PostgreSQL adds an implicit text cast to a `varchar` argument such as `lower(label)`. If you use custom text function overloads, refresh your database snapshot so offline comparisons can distinguish them.
+- Keep partial index predicates when pulling a schema. Pull and push now match renamed tables consistently. Pull a rename before changing the table structure to preserve its existing export.
+- Preserve decimal scale and distinguish quoted column names from SQL keywords when comparing expressions.
+
+### TypeScript inference in `effect-qb`
+
+- Reduce compiler work for joined queries while preserving alias checks, grouping and nullability. The 24-query benchmark uses 15.2% fewer type instantiations than 0.28.0.
+- Export tables with multiple options in a single `.pipe()` from composite TypeScript projects. Generated declarations retain their primary keys, generated columns and dialect restrictions.
+
 ## 0.28.0 - 2026-12-28
 
 ### Query composition and diagnostics
