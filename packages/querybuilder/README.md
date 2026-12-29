@@ -116,3 +116,9 @@ Use `Pg.Executor.insertMany(table, rows)` to split typed rows into statements
 under PostgreSQL's bind parameter limit. Batches execute in order inside one
 transaction. Omitted fields keep their database defaults. Use
 `{ maxParameters: 10000 }` as the third argument for a smaller budget.
+
+Use `Pg.Bulk.insertSink` for Effect streams. For arrays, `Pg.Bulk.insert` and
+`Pg.Bulk.upsert` support a typed `returning` selection. See
+[bulk writes and aggregates](https://github.com/relsunkaev/effect-qb/blob/main/docs/bulk-and-aggregates.md)
+for transaction choices, conflict keys and a report built with `Aggregate.filter`,
+`Aggregate.orderBy` and `Pg.Function.jsonbAgg`.

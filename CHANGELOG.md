@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Stream inserts into PostgreSQL with `Pg.Bulk.insertSink`. Batch inserts and upserts can return a typed selection of the rows written.
+- Filter, deduplicate and order aggregate inputs. PostgreSQL also supports collecting arrays, JSON, objects and text, and computing continuous percentiles.
+- Preserve unique conflict keys in table pipes and reject deferrable constraints and ambiguous composite targets for upserts.
+
 ## 0.28.0 - 2026-12-28
 
 ### Query composition and diagnostics

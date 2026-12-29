@@ -12,6 +12,8 @@ topics; they are not required reading before your first query.
   Effect’s `Struct` functions with a non-nullable presence column.
 - [Database errors](database-errors.md) covers cross-engine predicates and
   opt-in normalization of transaction failures.
+- [Bulk writes and aggregates](bulk-and-aggregates.md) streams PostgreSQL inserts,
+  updates rows on conflict and builds a report with ordered collections.
 - [PostgreSQL JSON Schema checks](postgres-json-schema.md) explains how to review
   generated constraints and handle lossy conversions.
 - [PostgreSQL extensions](postgres-extensions.md) shows how to use and define
