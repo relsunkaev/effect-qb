@@ -465,6 +465,22 @@ test("generated casts that can change resolution, values or precision still requ
   expect(diff(schema("lower(label) || scale(1.0)"), schema("lower(label::text) || scale(1.00)")).manualChanges).toHaveLength(1)
 })
 
+test("numeric comparisons keep quoted column names distinct from SQL keywords", () => {
+  const schema = (sql: string) => {
+    const predicate = SchemaExpression.fromSql(sql)
+    return model(table("items", [
+      { kind: "check", name: "amount_check", predicate },
+      { kind: "index", name: "amount_idx", columns: ["amount"], predicate }
+    ], [col("amount"), col("true", { ddlType: "boolean", dbTypeKind: "bool" })]))
+  }
+  for (const value of ["1.0", "9007199254740993", "1e-300"]) {
+    const observed = schema(`"true" AND amount > ${value}`)
+    expect(diff(schema(`true AND amount > ${value}`), observed).changes.map(c => c.kind).sort())
+      .toEqual(["addConstraint", "createIndex", "dropConstraint", "dropIndex"])
+    expect(diff(schema(`"true" AND "amount" > ${value}`), observed).changes).toEqual([])
+  }
+})
+
 test("checks and partial indexes preserve numeric literals while matching text comparisons", () => {
   const schema = (sql: string) => {
     const predicate = SchemaExpression.fromSql(sql)

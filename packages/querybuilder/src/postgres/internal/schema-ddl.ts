@@ -52,7 +52,9 @@ const normalizeUnparsed = (value: string): string =>
     .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|\s+|\bCOLLATE\b/g, token => {
       if (token === "COLLATE") return "collate"
       if (token.startsWith("'")) return token
-      if (token.startsWith('"')) return token.replace(/^"([a-z_][a-z0-9_]*)"$/, "$1")
+      // Let the SQL printer retain quotes around keywords such as "true".
+      if (token.startsWith('"')) return token.replace(/^"([a-z_][a-z0-9_]*)"$/, (_, name: string) =>
+        toSql.expr({ type: "ref", name }))
       return " "
     })
     .replace(
