@@ -14,9 +14,9 @@ import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 import { Datatypes } from "effect-qb/postgres"
 import type { ColumnModel, EnumModel, TableModel, DdlExpressionLike, IndexKeySpec, TableOptionSpec } from "effect-qb/postgres/metadata"
-import { defaultConstraintName } from "../internal/postgres-schema-sql.js"
+import { defaultConstraintName, indexKeysOf, tryRenderDdlExpressionSql } from "../internal/postgres-schema-sql.js"
 import { parseQualifiedIdentifier } from "../internal/postgres-identifier.js"
-import { tableKey, renderDdlExpressionSql, normalizeDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
+import { tableKey, renderDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
 import type { DiscoveredSourceSchema, SourceBinding, SourceDeclaration } from "../internal/postgres-source-discovery.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "../internal/postgres-type-utils.js"
 import { runNodePath, runNodePlatform } from "../internal/node-platform.js"
@@ -1015,21 +1015,13 @@ const isKnownTableOption = (option: unknown): option is TableOptionSpec => {
   if (typeof option !== "object" || option === null || !("kind" in option)) {
     return false
   }
-  const isRenderableDdlExpression = (value: unknown): boolean => {
-    try {
-      normalizeDdlExpressionSql(value as never)
-      return true
-    } catch {
-      return false
-    }
-  }
   const candidate = option as { readonly kind?: unknown }
   switch (candidate.kind) {
     case "index":
       return true
     case "check":
       return typeof (option as { readonly name?: unknown }).name === "string" &&
-        isRenderableDdlExpression((option as { readonly predicate?: unknown }).predicate)
+        tryRenderDdlExpressionSql((option as { readonly predicate?: unknown }).predicate) !== null
     case "primaryKey":
     case "unique":
       return Array.isArray((option as { readonly columns?: unknown }).columns)
@@ -1059,61 +1051,12 @@ const isKnownTableOption = (option: unknown): option is TableOptionSpec => {
 const normalizedTableOptions = (table: TableModel): readonly TableOptionSpec[] =>
   (table.options as readonly unknown[]).filter(isKnownTableOption)
 
-const isIndexKeySpec = (key: unknown): key is IndexKeySpec => {
-  if (typeof key !== "object" || key === null || !("kind" in key)) {
-    return false
-  }
-  if ((key as { readonly kind?: unknown }).kind === "column") {
-    return typeof (key as { readonly column?: unknown }).column === "string"
-  }
-  if ((key as { readonly kind?: unknown }).kind === "expression") {
-    return "expression" in key
-  }
-  return false
-}
-
-const normalizedIndexKeys = (
-  option: Extract<TableOptionSpec, { readonly kind: "index" }>
-): readonly IndexKeySpec[] => {
-  if (Array.isArray(option.keys)) {
-    return option.keys.filter(isIndexKeySpec)
-  }
-  if (Array.isArray(option.columns)) {
-    return option.columns
-      .filter((column): column is string => typeof column === "string")
-      .map((column) => ({
-        kind: "column" as const,
-        column
-      }))
-  }
-  return []
-}
-
 const normalizedIndexInclude = (
   option: Extract<TableOptionSpec, { readonly kind: "index" }>
 ): readonly string[] =>
   Array.isArray(option.include)
     ? option.include.filter((column): column is string => typeof column === "string")
     : []
-
-const normalizedPredicateSql = (predicate: unknown): string | null => {
-  if (predicate === undefined) {
-    return null
-  }
-  try {
-    return normalizeDdlExpressionSql(predicate as never)
-  } catch {
-    return null
-  }
-}
-
-const normalizedIndexExpressionSql = (expression: unknown): string | null => {
-  try {
-    return normalizeDdlExpressionSql(expression as never)
-  } catch {
-    return null
-  }
-}
 
 const enumShapeSignature = (enumType: EnumModel): string =>
   JSON.stringify({
@@ -1431,11 +1374,11 @@ const renderIndexKey = (
   if (key.kind === "column") {
     return `{ column: ${renderColumnAccess("table", key.column)}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
   }
-  const normalizedExpression = normalizedIndexExpressionSql(key.expression)
-  if (normalizedExpression === null) {
+  const expressionSql = tryRenderDdlExpressionSql(key.expression)
+  if (expressionSql === null) {
     return undefined
   }
-  return `{ expression: ${renderDdlExpressionCode(normalizedExpression, renderExpressionContext(table, context))}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
+  return `{ expression: ${renderDdlExpressionCode(expressionSql, renderExpressionContext(table, context))}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
 }
 
 const renderColumnSelector = (columns: readonly string[]): string =>
@@ -1470,7 +1413,7 @@ const renderIndexOption = (
   option: Extract<TableOptionSpec, { readonly kind: "index" }>,
   context: RenderContext
 ): string => {
-  const normalizedKeys = normalizedIndexKeys(option)
+  const normalizedKeys = indexKeysOf(option)
   const includeColumns = normalizedIndexInclude(option)
   const renderedKeys = normalizedKeys
     .map((key) => renderIndexKey(key, table, context))
@@ -1502,9 +1445,9 @@ const renderIndexOption = (
   } else if (renderedKeys.length > 1) {
     pipes.push(`${POSTGRES_INDEX_ALIAS}.keys((table) => [${renderedKeys.join(", ")}])`)
   }
-  const normalizedPredicate = normalizedPredicateSql(option.predicate)
-  if (normalizedPredicate !== null) {
-    pipes.push(`${POSTGRES_INDEX_ALIAS}.where(${renderDdlExpressionCode(normalizedPredicate, renderExpressionContext(table, context))})`)
+  const predicateSql = tryRenderDdlExpressionSql(option.predicate)
+  if (predicateSql !== null) {
+    pipes.push(`${POSTGRES_INDEX_ALIAS}.where(${renderDdlExpressionCode(predicateSql, renderExpressionContext(table, context))})`)
   }
   return renderPipeChain(base, pipes)
 }
@@ -1546,7 +1489,7 @@ const inlineIndexColumn = (
   readonly operatorClass?: string
   readonly collation?: string
 } | undefined => {
-  const keys = normalizedIndexKeys(option)
+  const keys = indexKeysOf(option)
   if (keys.length !== 1) {
     return undefined
   }

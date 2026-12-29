@@ -1,6 +1,6 @@
-import { normalizeDdlExpressionSql, type ColumnModel, type DdlExpressionLike, type TableModel, type TableOptionSpec } from "effect-qb/postgres/metadata"
+import type { ColumnModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { canonicalizePostgresTypeName, comparableTypeName } from "./postgres-type-utils.js"
-import { indexKeysOf, isKnownConstraintOption, qualify } from "./postgres-schema-sql.js"
+import { indexKeysOf, isKnownConstraintOption, qualify, tryRenderDdlExpressionSql } from "./postgres-schema-sql.js"
 import { parseQualifiedNameLiteral } from "./postgres-catalog-refs.js"
 import { comparableDefault, tableExpressions, type TableExpressions } from "./postgres-default.js"
 
@@ -30,16 +30,6 @@ export const columnSignature = (column: ColumnModel, keys: TableExpressions): st
     generatedSql: keys.generated(column) ?? null,
     identity: column.identity ?? null
   })
-
-const isIndexExpression = (expression: DdlExpressionLike | undefined): boolean => {
-  if (expression === undefined) return false
-  try {
-    normalizeDdlExpressionSql(expression)
-    return true
-  } catch {
-    return false
-  }
-}
 
 const normalizeReferentialAction = (action: string | null | undefined): string | null =>
   action === undefined || action === null || action === "noAction" ? null : action
@@ -125,12 +115,12 @@ export const comparableOptions = (table: TableModel) =>
   table.options.flatMap((option): TableOptionSpec[] => {
     if (option?.kind !== "index") return isKnownConstraintOption(option) ? [option] : []
     const keys = indexKeysOf(option).filter(key =>
-      key.kind === "column" || isIndexExpression(key.expression))
+      key.kind === "column" || tryRenderDdlExpressionSql(key.expression) !== null)
     if (keys.length === 0) return []
     return [{
       ...option,
       keys: [keys[0]!, ...keys.slice(1)],
       include: Array.isArray(option.include) ? option.include.filter(c => typeof c === "string") : [],
-      predicate: isIndexExpression(option.predicate) ? option.predicate : undefined
+      predicate: tryRenderDdlExpressionSql(option.predicate) !== null ? option.predicate : undefined
     }]
   })

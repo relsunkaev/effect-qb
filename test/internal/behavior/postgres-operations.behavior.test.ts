@@ -465,6 +465,29 @@ test("generated casts that can change resolution, values or precision still requ
   expect(diff(schema("lower(label) || scale(1.0)"), schema("lower(label::text) || scale(1.00)")).manualChanges).toHaveLength(1)
 })
 
+test("checks and partial indexes preserve numeric literals while matching text comparisons", () => {
+  const schema = (sql: string) => {
+    const predicate = SchemaExpression.fromSql(sql)
+    return model(table("items", [
+      { kind: "check", name: "label_check", predicate },
+      { kind: "index", name: "label_idx", columns: ["label"], predicate }
+    ], [col("label", { ddlType: "varchar(40)", dbTypeKind: "varchar" })]))
+  }
+  for (const [before, after] of [
+    ["scale(1.0)", "scale(1.00)"], ["9007199254740992", "9007199254740993"],
+    ["1e-300", "1e-301"]
+  ]) {
+    const plan = diff(schema(`lower(label) = ${after}::text`), schema(`lower(label::text) = ${before}::text`))
+    expect(plan.changes.map(c => c.kind).sort()).toEqual(["addConstraint", "createIndex", "dropConstraint", "dropIndex"])
+    expect(plan.changes.find(c => c.kind === "createIndex")?.sql).toContain(after)
+  }
+  expect(diff(schema("lower(label) = 'x'"), schema("lower(label::text) = 'x'::text")).changes).toEqual([])
+  expect(diff(schema("'x' <> upper(label)"), schema("'x'::text <> upper(label::text)")).changes).toEqual([])
+  for (const fn of ["app.lower", "length", "custom_fn", '"Lower"']) {
+    expect(diff(schema(`${fn}(label) = '1'`), schema(`${fn}(label) = '1'::text`)).changes).toHaveLength(4)
+  }
+})
+
 test("generated columns block changes to their inputs until explicitly dropped", () => {
   const label = col("Label", { ddlType: "varchar(10)", dbTypeKind: "varchar" })
   const extra = { ...label, name: "extra" }

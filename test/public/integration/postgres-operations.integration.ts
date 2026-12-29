@@ -116,10 +116,14 @@ test("visible varchar overloads keep explicit text casts significant, including 
     const sql = yield* SqlClient.SqlClient
     yield* sql.unsafe(`create schema "${schema}"`)
     yield* sql.unsafe(`set local search_path = "${schema}", public`)
-    yield* sql.unsafe(`create function lower(varchar) returns text immutable language sql as $$ select 'custom'::text $$`)
+    yield* sql.unsafe(`create function lower() returns text immutable language sql as $$ select 'other'::text $$`)
+    yield* sql.unsafe(`create function lower(integer) returns text immutable language sql as $$ select 'other'::text $$`)
     yield* sql.unsafe(`create table items (
       label varchar(40), folded text generated always as (lower(label::text)) stored
     )`)
+    const ordinary = yield* introspectPostgresSchema({ schemas: [schema] })
+    expect(ordinary.textFunctionOverloads ?? []).not.toContain("lower")
+    yield* sql.unsafe(`create function lower(varchar) returns text immutable language sql as $$ select 'custom'::text $$`)
     expect(yield* sql.unsafe(`insert into items (label) values ('ABC') returning folded, lower(label) as other`))
       .toEqual([{ folded: "abc", other: "custom" }])
     const stored = yield* introspectPostgresSchema({ schemas: [schema] })
@@ -129,6 +133,7 @@ test("visible varchar overloads keep explicit text casts significant, including 
       }))
     }
     const offline = Catalog.toModel(Catalog.decode(Catalog.encode(Catalog.fromModel(stored))))
+    expect(diff(desired, ordinary).changes).toEqual([])
     for (const observed of [stored, offline]) {
       expect(diff(desired, observed).manualChanges.map(c => c.member)).toEqual(["folded"])
     }

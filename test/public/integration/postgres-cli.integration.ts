@@ -1369,16 +1369,20 @@ import { Check, Column, Index, Query, Type } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 
 const label = Query.column("label", Type.text())
+const category = Query.column("category", Type.text())
 const lower = Pg.Function.lower(label)
 export const items = Pg.Schema.make("__SCHEMA__").table("items", {
   label: Column.varchar(40),
+  category: Column.text(),
   folded: Column.text().pipe(Column.generated(lower))
 }).pipe(
   Check.make("label_check", Query.isNotNull(Pg.Function.upper(label))),
+  Check.make("label_allowed", Query.neq(Pg.Function.lower(label), "blocked")),
+  Check.make("category_allowed", Query.neq(Pg.Function.upper(category), "HIDDEN")),
   Index.make(t => t.label).pipe(
     Index.named("label_idx"),
     Pg.Index.keys(() => [{ expression: lower }]),
-    Pg.Index.where(Query.isNotNull(lower))
+    Pg.Index.where(Query.eq(lower, "active"))
   )
 )
 `)
@@ -1410,6 +1414,17 @@ export const items = Pg.Schema.make("__SCHEMA__").table("items", {
     expect(Pg.Metadata.toTableModel(pulled.items).name).toBe("inventory")
     const after = await runCli("check", ...args)
     expect(after.exitCode, after.stdout + after.stderr).toBe(0)
+
+    await execPostgres(`
+      create index precise_idx on "${schemaName}".inventory ((scale(1.00) + length(label)))
+      where char_length(label) > scale(1.0)
+    `)
+    const pulledIndex = await runCli("pull", "--config", configFile(workspace))
+    expect(pulledIndex.exitCode, pulledIndex.stdout + pulledIndex.stderr).toBe(0)
+    const withIndex = await readSchema(workspace)
+    expect(withIndex).toContain("scale(1.00)")
+    expect(withIndex).toContain("scale(1.0)")
+    await assertIdempotentPullPush(configFile(workspace))
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })

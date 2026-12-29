@@ -66,8 +66,9 @@ export const normalizeDdlExpressionSql = (
   state?: Partial<RenderState>
 ): string => {
   const rendered = renderDdlExpressionSql(expression, state)
-  // Parsing through JS numbers can conflate distinct PostgreSQL predicates.
-  if (/\d(?:\.?\d){15}|\d[eE][+-]?\d/.test(rendered.replace(quoted, " "))) return normalizeUnparsed(rendered)
+  // JS numbers lose precision and decimal scale. Even 1.0 and 1.00 can
+  // produce different predicates when passed to scale() or cast to text.
+  if (/\d{16}|\.\d|\d[eE][+-]?\d/.test(rendered.replace(quoted, " "))) return normalizeUnparsed(rendered)
   try {
     const ast = parse(rendered, "expr")
     if (ast.type === "call" && ast.function.schema === "public" && (

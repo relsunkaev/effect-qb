@@ -45,7 +45,7 @@ const comparable = (sql: string | undefined, { baseType, domainCheck, mapper }: 
   // The parser converts numbers to JS values, losing precision and trailing
   // zeroes. PostgreSQL can observe decimal scale via scale() or a text cast.
   const tokens = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, " ")
-  if (/\d(?:\.?\d){15}/.test(tokens)) return sql.trim()
+  if (/\d(?:\.?\d){15}|\d[eE][+-]?\d/.test(tokens)) return sql.trim()
   const scales = tokens.match(/\.\d+/g)?.map(fraction => fraction.length - 1)
   const key = (value: string) => scales ? JSON.stringify([value, scales]) : value
   const kind = baseType === undefined ? undefined : assignmentType(baseType)
@@ -72,32 +72,47 @@ export const comparableDomainCheck = (sql: string | undefined, baseType: string)
 
 // pg_get_expr exposes the varchar -> text relabel inside these calls.
 // Other functions can distinguish the argument type (e.g. pg_typeof).
+const returningText = ["lower", "upper", "initcap", "reverse"]
 export const textFunctions: readonly string[] = [
-  "lower", "upper", "initcap", "length", "char_length", "character_length", "octet_length", "bit_length", "reverse"
+  ...returningText, "length", "char_length", "character_length", "octet_length", "bit_length"
 ]
 
-const varcharReference = (arg: Expr, table: TableModel) => {
-  if (arg.type !== "cast" || arg.operand.type !== "ref" || arg.operand.table) return
-  const { to, operand } = arg
-  if (to.kind === "array" || to.name !== "text" || to.config || to.doubleQuoted ||
-    (to.schema && to.schema !== "pg_catalog")) return
-  const name = catalogName(operand.name)
-  const column = table.columns.find(c => c.name === name)
-  if (column && (!column.typeKind || column.typeKind === "b") &&
-    (!column.typeSchema || column.typeSchema === "pg_catalog") &&
-    assignmentType(column.ddlType) === "varchar") return operand
+const textCast = (arg: Expr) => {
+  if (arg.type !== "cast") return
+  const { to } = arg
+  if (to.kind !== "array" && to.name === "text" && !to.config && !to.doubleQuoted &&
+    (!to.schema || to.schema === "pg_catalog")) return arg.operand
 }
 
 export const tableExpressions = (table: TableModel, overloads: ReadonlySet<string>) => {
+  const textColumns = new Set(table.columns.filter(column =>
+    (!column.typeKind || column.typeKind === "b") && (!column.typeSchema || column.typeSchema === "pg_catalog") &&
+    ["varchar", "text"].includes(assignmentType(column.ddlType))
+  ).map(column => column.name))
+  const textColumn = (arg: Expr | undefined) =>
+    arg?.type === "ref" && !arg.table && textColumns.has(catalogName(arg.name))
+  const builtIn = (expr: Expr, names: readonly string[]) => expr.type === "call" && expr.args.length === 1 &&
+    names.includes(expr.function.name) && (expr.function.schema === "pg_catalog" ||
+      (!expr.function.schema && !overloads.has(expr.function.name)))
+  // A comparison against known text resolves an untyped string as text.
+  // Keep casts for unknown return types and non-string operands.
+  const comparisonOperand = (value: Expr, other: Expr) => {
+    const literal = textCast(value)
+    return literal?.type === "string" && other.type === "call" && builtIn(other, returningText) && textColumn(other.args[0])
+      ? literal : value
+  }
   const mapper = astMapper(base => ({
     call(call) {
-      const { name, schema } = call.function
-      if (call.args.length === 1 && textFunctions.includes(name) &&
-        (schema === "pg_catalog" || (!schema && !overloads.has(name)))) {
-        const ref = varcharReference(call.args[0]!, table)
-        if (ref) return { ...call, args: [ref] }
+      if (builtIn(call, textFunctions)) {
+        const ref = textCast(call.args[0]!)
+        if (ref && textColumn(ref)) return { ...call, args: [ref] }
       }
       return base.super().call(call)
+    },
+    binary(binary) {
+      const value = base.super().binary(binary)
+      if (value?.type !== "binary" || value.opSchema || !["=", "!=", "<", ">", "<=", ">="].includes(value.op)) return value
+      return { ...value, left: comparisonOperand(value.left, value.right), right: comparisonOperand(value.right, value.left) }
     }
   }))
   return {
