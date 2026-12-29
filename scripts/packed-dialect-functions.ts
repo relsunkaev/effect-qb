@@ -18,7 +18,7 @@ export const writeDialectFixtures = async (dir: string) => {
   const { exports } = await Bun.file(join(pkg, "package.json")).json()
   const fixtures: string[] = []
   for (const [path, entry] of Object.entries(exports as Record<string, { import: string }>)) {
-    if (!/^\.\/(postgres|mysql|sqlite)(\/|$)/.test(path)) continue
+    if (path !== "./aggregate" && !/^\.\/(postgres|mysql|sqlite)(\/|$)/.test(path)) continue
     const api = await import(pathToFileURL(join(pkg, entry.import)).href)
     const name = path.replace("./", "dialect-").replaceAll("/", "-")
     const source = `import * as D from "effect-qb${path.slice(1)}"`

@@ -14,8 +14,18 @@ interface BundleFixture {
 }
 
 const constructionOnly = ["/dialect-renderers/", "/errors/", "pgsql-ast-parser"]
-const optionalModules = ["/dist/selection.js", "/dist/errors.js", "/json-schema-diagnostics.js"]
+const optionalModules = ["/dist/selection.js", "/dist/errors.js", "/json-schema-diagnostics.js",
+  "/dist/aggregate.js", "/postgres/bulk.js", "/function/collections.js", "/function/ordered-set.js"]
 const fixtures: readonly BundleFixture[] = [
+  { name: "aggregate filter", maxBytes: 9000, entry: "./aggregate", member: "filter",
+    args: "globalThis.predicate", forbidden: [...constructionOnly, "/row-decoder.js", "/projection-model.js"],
+    required: ["/dist/aggregate.js"] },
+  { name: "postgres bulk sink", maxBytes: 195000, entry: "./postgres/bulk", member: "insertSink",
+    args: "globalThis.table", forbidden: ["pgsql-ast-parser", "/mysql/errors/", "/sqlite/errors/"],
+    required: ["/postgres/bulk.js"] },
+  { name: "postgres collection", maxBytes: 14000, entry: "./postgres/aggregate", member: "arrayAgg",
+    args: "globalThis.column", forbidden: [...constructionOnly, "/row-decoder.js", "/postgres/bulk.js"],
+    required: ["/function/collections.js"] },
   { name: "optional selection", maxBytes: 8000, entry: "./selection", member: "optional",
     args: "globalThis.id, globalThis.fields", forbidden: [...constructionOnly, "/row-decoder.js", "/projection-model.js"] },
   { name: "error guards", maxBytes: 5000, entry: "./errors", member: "isTransactionConflict",
@@ -70,9 +80,8 @@ export const verifyRuntimeBundles = async (packageDir: string) => {
     const contributing = Object.values(result.metafile.outputs).flatMap((output) =>
       Object.entries(output.inputs).filter(([, input]) => input.bytesInOutput > 0).map(([path]) => path.replaceAll("\\", "/"))
     )
-    const forbidden = fixture.entry === "./selection" || fixture.entry === "./errors" || fixture.entry === "./postgres/json-schema"
-      ? fixture.forbidden
-      : [...fixture.forbidden, ...optionalModules]
+    const forbidden = [...fixture.forbidden, ...optionalModules.filter(part =>
+      !fixture.required?.includes(part) && !entry.endsWith(part))]
     const unexpected = contributing.filter((path) => forbidden.some((part) => path.includes(part)))
     if (unexpected.length > 0) {
       throw new Error(`${fixture.name} includes unused runtime dependencies:\n${unexpected.join("\n")}`)
