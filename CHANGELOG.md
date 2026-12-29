@@ -6,32 +6,16 @@ All notable changes to this project are documented here.
 
 ## 0.28.1 - 2026-12-29
 
-### Fixes
+### PostgreSQL schema comparisons in `effect-db`
 
-- fix(db): compare implicit varchar casts without hiding overloaded calls
-- fix(db): retain partial index predicates when pulling schemas
-- fix(db): match renamed tables consistently across pull and push
-- fix(db): retain numeric scale and resolve text literal comparisons safely
-- fix(db): distinguish quoted column names from keywords in numeric predicates
-- fix(querybuilder): preserve multi-option table types in consumer declarations
+- A fresh push no longer reports drift when PostgreSQL adds an implicit text cast to a `varchar` argument such as `lower(label)`. If you use custom text function overloads, refresh your database snapshot so offline comparisons can distinguish them.
+- Keep partial index predicates when pulling a schema. Pull and push now match renamed tables consistently. Pull a rename before changing the table structure to preserve its existing export.
+- Preserve decimal scale and distinguish quoted column names from SQL keywords when comparing expressions.
 
-### Docs
+### TypeScript inference in `effect-qb`
 
-- docs(db): explain how to pull a table rename before structural changes
-
-### Chores
-
-- chore(beads): record 0.28.0 publication and consumer verification
-- chore(beads): track schema drift and join inference regressions
-- chore(beads): record drift, inference and declaration verification
-- chore(beads): track the 0.28.1 package release
-
-### Performance
-
-- perf(querybuilder): defer joined plans and reuse branch grouping keys
-- perf(querybuilder): bind each query input once during pipe inference
-- perf(querybuilder): reuse selection keys and avoid empty literal lookups
-- perf(querybuilder): resolve table option tuples before computing primary keys
+- Reduce compiler work for joined queries while preserving alias checks, grouping and nullability. The 24-query benchmark uses 15.2% fewer type instantiations than 0.28.0.
+- Export tables with multiple options in a single `.pipe()` from composite TypeScript projects. Generated declarations retain their primary keys, generated columns and dialect restrictions.
 
 ## 0.28.0 - 2026-12-28
 
