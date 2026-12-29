@@ -461,7 +461,14 @@ export type MergeAggregationTuple<
   Current extends Expression.ScalarKind = "scalar"
 > = Values extends readonly [infer Head extends Expression.Any, ...infer Tail extends readonly Expression.Any[]]
   ? MergeAggregationTuple<Tail, CoreQuery.MergeAggregation<Current, CoreQuery.KindOf<Head>>>
-  : Current
+  // JSON builders map their inputs to an array, losing tuple positions but
+  // preserving the union of kinds. Apply the same precedence as the runtime.
+  : number extends Values["length"]
+    ? Expression.Any extends Values[number] ? Current
+      : "window" extends CoreQuery.KindOf<Values[number]> ? "window"
+      : "aggregate" extends CoreQuery.KindOf<Values[number]> ? CoreQuery.MergeAggregation<Current, "aggregate">
+      : Current
+    : Current
 
 /** Result nullability for binary `coalesce(...)`. */
 export type CoalesceNullability<

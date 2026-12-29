@@ -28,12 +28,17 @@ export const changeCase = <
   }, { kind, value })
 }
 
-export const extremum = <Kind extends "min" | "max", Value extends Scalar.Any>(
+export const assertAggregateInput = (input: Scalar.Any): void => {
+  if (input[Scalar.TypeId].kind === "window") throw new TypeError("An aggregate cannot contain a window function")
+}
+
+export const extremum = <Kind extends "min" | "max", Value extends Scalar.AggregateInput>(
   kind: Kind, value: Value
 ): AstBackedExpression<
   Scalar.RuntimeOf<Value>, Scalar.DbTypeOf<Value>, "maybe", DialectOf<Value>, "aggregate",
   Scalar.DependenciesOf<Value>, UnaryNode<Kind, Value>
 > => {
+  assertAggregateInput(value)
   const source = value[Scalar.TypeId]
   return makeExpression({
     runtime: undefined as Scalar.RuntimeOf<Value>, dbType: source.dbType, nullability: "maybe",

@@ -18,11 +18,13 @@
     "paths": {
       "effect-qb": ["./packages/querybuilder/src/index.ts"],
       "effect-qb/query": ["./packages/querybuilder/src/standard/query.ts"],
+      "effect-qb/aggregate": ["./packages/querybuilder/src/aggregate.ts"],
       "effect-qb/selection": ["./packages/querybuilder/src/selection.ts"],
       "effect-qb/errors": ["./packages/querybuilder/src/errors.ts"],
       "effect-qb/inspection": ["./packages/querybuilder/src/inspection.ts"],
       "effect-qb/statement": ["./packages/querybuilder/src/statement.ts"],
       "effect-qb/postgres": ["./packages/querybuilder/src/postgres.ts"],
+      "effect-qb/postgres/aggregate": ["./packages/querybuilder/src/postgres/function/aggregate.ts"],
       "effect-qb/postgres/bulk": ["./packages/querybuilder/src/postgres/bulk.ts"],
       "effect-qb/postgres/trigram": ["./packages/querybuilder/src/postgres/trigram.ts"],
       "effect-qb/postgres/json-schema": ["./packages/querybuilder/src/postgres/json-schema.ts"],

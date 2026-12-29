@@ -68,7 +68,7 @@ export const emitDialectDeclarations = async (dist: string) => {
     await Bun.write(target, lines.join("\n") + "\n")
   }
 
-  for (const entry of ["postgres.js", "mysql.js", "sqlite.js", "postgres/trigram.js"]) {
+  for (const entry of ["postgres.js", "mysql.js", "sqlite.js", "postgres/trigram.js", "aggregate.js"]) {
     await emit(entry, await import(pathToFileURL(join(dist, entry)).href))
   }
 }

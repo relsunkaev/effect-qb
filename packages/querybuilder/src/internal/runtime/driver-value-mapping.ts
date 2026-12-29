@@ -14,7 +14,7 @@ export interface DriverValueContext {
   readonly nullable?: boolean | undefined
   readonly runtimeSchema?: Schema.Top
   readonly driverValueMapping?: DriverValueMapping
-  readonly valueMappings?: DriverValueMappings
+  readonly valueMappings?: DriverValueMappings | undefined
 }
 
 type MappingKey =
@@ -202,6 +202,11 @@ export const fromDriverValue = (
   const custom = findMapping(context, "fromDriver")
   if (custom !== undefined && dbType !== undefined) {
     return custom(value, dbType)
+  }
+  // PostgreSQL decodes each array element using the scalar's wire representation.
+  if (context.dialect === "postgres" && dbType && isArray(dbType) && Array.isArray(value)) {
+    const item = { dialect: "postgres", dbType: dbType.element, valueMappings: context.valueMappings }
+    return value.map(entry => fromDriverValue(entry, item))
   }
   if (isJsonDbType(dbType)) {
     if (context.dialect === "sqlite") {

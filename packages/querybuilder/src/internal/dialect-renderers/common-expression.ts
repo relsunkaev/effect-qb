@@ -47,6 +47,27 @@ export const renderSubqueryExpressionPlan = (
   return renderNestedQuery(plan, state, dialect).sql
 }
 
+/** Render in SQL order so positional parameters follow the call, ordering, then FILTER. */
+export const renderAggregate = (
+  name: string,
+  args: readonly string[],
+  modifiers: ExpressionAst.AggregateModifiers | undefined,
+  state: RenderState,
+  dialect: SqlDialect
+) => {
+  let sql = `${name}(${modifiers?.distinct ? "distinct " : ""}${args.join(", ")}`
+  if (modifiers?.orderBy) {
+    sql += " order by " + modifiers.orderBy.map(({ value, direction, argument }) =>
+      `${argument === undefined ? dialect.renderExpression(value, state, dialect) : args[argument]} ${direction}`
+    ).join(", ")
+  }
+  return sql + ")" + renderFilter(modifiers, state, dialect)
+}
+
+export const renderFilter = (
+  modifiers: ExpressionAst.AggregateModifiers | undefined, state: RenderState, dialect: SqlDialect
+) => modifiers?.filter ? ` filter (where ${dialect.renderExpression(modifiers.filter, state, dialect)})` : ""
+
 /** Shared AST traversal; nested expressions retain the selected dialect owner. */
 export const renderCommonExpression = (
   expression: Expression.Any,
@@ -75,6 +96,13 @@ export const renderCommonExpression = (
       }
       return dialect.renderLiteral(ast.value, state, expressionDriverContext(expression, state, dialect))
     case "customSql":
+      if (ast.aggregateCall && ast.modifiers) {
+        const [name, ...args] = ast.values
+        if (!name || Expression.TypeId in name) throw new TypeError("Missing aggregate identifier")
+        return renderAggregate(name.parts.map(part => dialect.quoteIdentifier(part)).join("."),
+          args.length ? args.map(arg => dialect.renderExpression(arg as Expression.Any, state, dialect)) : ["*"],
+          ast.modifiers, state, dialect)
+      }
       return renderCustomSql(ast, state, dialect, dialect.renderExpression)
     case "eq":
       return renderBinaryExpression("eq", "=", ast.left, ast.right, state, dialect)
@@ -101,11 +129,9 @@ export const renderCommonExpression = (
     case "lower":
       return `lower(${dialect.renderExpression(expectValueExpression("lower", ast.value), state, dialect)})`
     case "count":
-      return `count(${dialect.renderExpression(expectValueExpression("count", ast.value), state, dialect)})`
     case "max":
-      return `max(${dialect.renderExpression(expectValueExpression("max", ast.value), state, dialect)})`
     case "min":
-      return `min(${dialect.renderExpression(expectValueExpression("min", ast.value), state, dialect)})`
+      return renderAggregate(ast.kind, [dialect.renderExpression(ast.value, state, dialect)], ast.modifiers, state, dialect)
     case "and":
       return `(${ast.values.map((value: Expression.Any) => dialect.renderExpression(value, state, dialect)).join(" and ")})`
     case "or":

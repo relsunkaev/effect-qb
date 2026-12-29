@@ -1403,8 +1403,13 @@ type NodeRequirements<Node> =
         ? Node extends { readonly readOnly: true } ? never : "opaque"
       : Node extends { readonly kind: "function" }
         ? (Node extends { readonly name: "nextval" } ? "write" : never)
+          | (Node extends { readonly withinGroup: string } ? "orderedSet" : never)
           | (Node extends { readonly readOnly: false } ? "opaque" : never)
       : never)
+    | (Node extends { readonly modifiers: infer M }
+        ? (M extends { readonly filter: infer P } ? "aggregateFilter" | ExpressionRequirements<P> : never)
+          | (M extends { readonly orderBy: infer Terms } ? "aggregateOrder" | ExpressionRequirements<Fields<ArrayMember<Terms>, "value">> : never)
+        : never)
     | (Node extends { readonly plan: infer Nested extends Plan.Any } ? NestedRequirements<Nested> : never)
     | ExpressionRequirements<ExpressionChildren<Node>>
 
@@ -1414,11 +1419,13 @@ type SimpleExpression = {
   readonly [ExpressionAst.TypeId]:
     | LeafNode
     | { readonly kind: "eq" | "neq" | "gt" | "gte" | "lt" | "lte"; readonly left: Leaf; readonly right: Leaf }
-    | { readonly kind: ExpressionAst.UnaryKind; readonly value: Leaf }
+    | { readonly kind: ExpressionAst.UnaryKind; readonly value: Leaf; readonly modifiers?: ExpressionAst.AggregateModifiers }
 }
 
 // Most join predicates compare two columns. Avoid recursively inspecting their full metadata.
-export type ExpressionRequirements<Value> = Value extends SimpleExpression ? never
+export type ExpressionRequirements<Value> = Value extends SimpleExpression
+  ? Value extends { readonly [ExpressionAst.TypeId]: infer Node extends { readonly modifiers: unknown } }
+    ? NodeRequirements<Node> : never
   : 0 extends (1 & Value) ? never
   : Value extends { readonly [ExpressionAst.TypeId]: infer Node extends { readonly kind: string } }
     ? ExpressionAst.Any["kind"] extends Node["kind"] ? never : NodeRequirements<Node>
@@ -1606,14 +1613,6 @@ export type MergeAggregation<
       : Right extends "aggregate"
         ? "aggregate"
         : "scalar"
-
-/** Folds aggregation kinds across a tuple of expressions. */
-type MergeAggregationTuple<
-  Values extends readonly Expression.Any[],
-  Current extends Expression.ScalarKind = "scalar"
-> = Values extends readonly [infer Head extends Expression.Any, ...infer Tail extends readonly Expression.Any[]]
-  ? MergeAggregationTuple<Tail, MergeAggregation<Current, KindOf<Head>>>
-  : Current
 
 /** Merges two nullability states for null-propagating scalar operators. */
 type MergeNullability<
@@ -2274,6 +2273,10 @@ type InputNullabilityOfJsonConversion<
 > = [JsonConversionInput<Value>] extends [never] ? "never"
   : EffectiveNullability<JsonConversionInput<Value>, Available, Assumptions, Facts>
 
+type CollectionCall = Expression.Any & {
+  readonly [ExpressionAst.TypeId]: { readonly kind: "function"; readonly aggregateCall: true }
+}
+
 /** A missing joined field becomes JSON null within a constructed value. */
 type JsonFieldOutput<
   Value,
@@ -2282,7 +2285,15 @@ type JsonFieldOutput<
   Facts extends PredicateContext
 > = Value extends Expression.Any
   ? AstOf<Value> extends { readonly kind: "jsonBuildObject" | "jsonBuildArray" }
+      | { readonly aggregateCall: true; readonly name: "json_agg" | "jsonb_agg" | "json_object_agg" | "jsonb_object_agg" }
     ? ExpressionOutput<Value, Available, Assumptions, Facts>
+    : AstOf<Value> extends { readonly aggregateCall: true; readonly name: "array_agg"; readonly args: readonly [infer Item extends Expression.Any] }
+    ? readonly JsonFieldOutput<Item, Available, Assumptions, Facts>[] | null
+    : AstOf<Value> extends ExpressionAst.WindowNode<"over", infer Item extends CollectionCall>
+    ? JsonFieldOutput<Item, Available, Assumptions, Facts>
+    : AstOf<Value> extends ExpressionAst.VariadicNode<"coalesce", infer Args>
+    ? ExpressionOutputWithNullability<Value, CoalesceEffectiveNullability<Args, Available, Assumptions, Facts>,
+        Exclude<JsonFieldOutput<Args[number], Available, Assumptions, Facts>, null>>
     : ExpressionOutputWithNullability<
         Value,
         EffectiveNullability<Value, Available, Assumptions, Facts>,
@@ -2298,6 +2309,15 @@ type JsonBuilderOutput<
 > = {
   readonly [K in keyof Inputs]: JsonFieldOutput<Inputs[K], Available, Assumptions, Facts>
 }
+
+// Distribute over inputs before reading their ASTs so wrapped collections keep
+// their element nullability while a non-null fallback removes only SQL NULL.
+type CoalesceOperandOutput<
+  Value extends Expression.Any,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext
+> = Value extends Expression.Any ? ExpressionOutput<Value, Available, Assumptions, Facts> : never
 
 /** Result runtime type of an expression after effective nullability is resolved. */
 export type ExpressionOutput<
@@ -2316,7 +2336,18 @@ export type ExpressionOutput<
       ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts>
       : Ast extends { readonly kind: "jsonBuildObject"; readonly entries: { readonly _inputs?: infer Inputs } }
         | { readonly kind: "jsonBuildArray"; readonly values: { readonly _inputs?: infer Inputs } }
-        ? JsonBuilderOutput<Inputs, Available, Assumptions, Facts>
+        ? JsonBuilderOutput<NonNullable<Inputs>, Available, Assumptions, Facts>
+      : Ast extends { readonly aggregateCall: true; readonly name: "array_agg"; readonly args: readonly [infer Item extends Expression.Any] }
+        ? readonly ExpressionOutput<Item, Available, Assumptions, Facts>[] | null
+      : Ast extends { readonly aggregateCall: true; readonly name: "json_agg" | "jsonb_agg"; readonly args: readonly [infer Item extends Expression.Any] }
+        ? readonly JsonFieldOutput<Item, Available, Assumptions, Facts>[] | null
+      : Ast extends { readonly aggregateCall: true; readonly name: "json_object_agg" | "jsonb_object_agg"; readonly args: readonly [unknown, infer Item extends Expression.Any] }
+        ? Readonly<Record<string, JsonFieldOutput<Item, Available, Assumptions, Facts>>> | null
+      : Ast extends ExpressionAst.WindowNode<"over", infer Item extends CollectionCall>
+        ? ExpressionOutput<Item, Available, Assumptions, Facts>
+      : Ast extends ExpressionAst.VariadicNode<"coalesce", infer Args extends readonly Expression.Any[]>
+        ? ExpressionOutputWithNullability<Value, CoalesceEffectiveNullability<Args, Available, Assumptions, Facts>,
+            Exclude<CoalesceOperandOutput<Args[number], Available, Assumptions, Facts>, null>>
       : Ast extends JsonMergeNode<infer Dialect, infer Left, infer Right>
         ? EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts> extends infer Nullability
           ? Nullability extends "always" ? null
@@ -2493,10 +2524,12 @@ type ClauseValue<Clause> = Fields<Clause, "having" | "orderBy" | "distinctOn">
 type GroupedOperand<Value, Grouped extends string, Local extends string = string> =
   0 extends (1 & Value) ? true
   : Value extends Expression.Any
-    ? [DependenciesOf<Value> & Local] extends [never] ? true
+    ? Value extends { readonly [ExpressionAst.TypeId]: { readonly kind: "count" | "sum" | "min" | "max" | "avg"; readonly value: infer Input extends Expression.Any } }
+      ? KindOf<Input> extends "scalar" ? true : false
+      : [DependenciesOf<Value> & Local] extends [never] ? true
       : AstOf<Value> extends infer Node extends ExpressionAst.Any
         ? ExpressionAst.Any["kind"] extends Node["kind"] ? true
-          : Node extends { readonly kind: "count" | "sum" | "min" | "max" | "avg" } ? true
+          : Node extends { readonly aggregateCall: true } ? true
           : Node extends { readonly kind: "customSql" }
             ? KindOf<Value> extends "aggregate" ? true : GroupedOperand<ExpressionChildren<Node>, Grouped, Local>
           : Node extends { readonly plan: infer Inner extends Plan.Any }

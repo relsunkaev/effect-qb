@@ -194,6 +194,9 @@ export type BooleanExpression<Kind extends ScalarKind = ScalarKind> =
 
 /** Convenience alias for any expression-like value. */
 export type Any = Scalar<any, DbType.Any, Nullability, string, ScalarKind, BindingId, string>
+/** An aggregate argument may already be grouped when the outer call is windowed. */
+export type AggregateInput<Kind extends "scalar" | "aggregate" = "scalar" | "aggregate"> =
+  Scalar<unknown, DbType.Any, Nullability, string, Kind, BindingId>
 /** Extracts an expression's decoded runtime type. */
 export type RuntimeOf<Value extends Any> = Value[typeof TypeId]["runtime"]
 /** Extracts an expression's database-type descriptor. */

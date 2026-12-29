@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { Column, Function, Query, Statement, Table } from "effect-qb"
+import { Aggregate, Column, Function, Query, Statement, Table } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 
 // Keep the oracle independent of the implementation's capability and codec tables.
@@ -135,6 +135,34 @@ const named = <const Name extends string>(name: Name, cases: Contexts) =>
   }
 
 const direct = {
+  aggregateFilter: {
+    plan: Query.select({
+      id: Query.max(checks.id).pipe(Aggregate.filter(Query.lt(checks.id, 5)))
+    }).pipe(Query.from(checks)),
+    supported: exceptMysql,
+    requirements: ["aggregateFilter"],
+    sql: 'select max("qb_checks"."id") filter (where ("qb_checks"."id" < ?)) as "id" from "qb_checks"',
+    params: [5],
+    rows: [{ id: 1 }]
+  },
+  aggregateOrder: {
+    plan: Query.select({
+      id: Query.min(checks.id).pipe(Aggregate.distinct, Aggregate.orderBy(checks.id, "desc"))
+    }).pipe(Query.from(checks)),
+    supported: exceptMysql,
+    requirements: ["aggregateOrder"],
+    sql: 'select min(distinct "qb_checks"."id" order by "qb_checks"."id" desc) as "id" from "qb_checks"',
+    params: [],
+    rows: [{ id: 1 }]
+  },
+  orderedSet: {
+    plan: Query.select({ median: Pg.Function.percentileCont(0.5, checks.id) }).pipe(Query.from(checks)),
+    supported: postgres,
+    requirements: ["orderedSet"],
+    sql: 'select percentile_cont(cast(? as float8)) within group (order by "qb_checks"."id" asc) as "median" from "qb_checks"',
+    params: [0.5],
+    rows: [{ median: 3.5 }]
+  },
   nestedCodec: {
     plan: Query.select({ id: checks.id, info: { label: checks.label, data: checks.data } }).pipe(
       Query.from(checks),

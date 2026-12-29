@@ -105,9 +105,16 @@ export const mergeWindowExpressions = (
   value: Expression.Any | undefined,
   partitionBy: readonly Expression.Any[],
   orderBy: readonly { readonly value: Expression.Any }[]
-): readonly Expression.Any[] => value === undefined
-  ? [...partitionBy, ...orderBy.map((term) => term.value)]
-  : [value, ...partitionBy, ...orderBy.map((term) => term.value)]
+): readonly Expression.Any[] => {
+  if (value) {
+    const node = (value as { readonly [ExpressionAst.TypeId]?: ExpressionAst.Any })[ExpressionAst.TypeId]
+    if (node && ("withinGroup" in node && node.withinGroup ||
+      "modifiers" in node && (node.modifiers?.distinct || node.modifiers?.orderBy))) {
+      throw new TypeError("OVER does not support DISTINCT, local ordering or WITHIN GROUP")
+    }
+  }
+  return [...(value ? [value] : []), ...partitionBy, ...orderBy.map((term) => term.value)]
+}
 
 export const driverValueMapping = <Db extends Expression.DbType.Any>(
   dbType: Db,

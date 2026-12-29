@@ -175,7 +175,7 @@ import { standardDatatypes } from "../datatypes/index.js"
 
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
 import { makeCteSource,makeDerivedSource,makeLateralSource,recursiveCte,type RecursiveCteApi } from "../../internal/derived-table.js"
-import { changeCase, extremum, nullTest } from "../../internal/query/unary.js"
+import { assertAggregateInput, changeCase, extremum, nullTest } from "../../internal/query/unary.js"
 import * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
 import { presenceWitnessesOfSourceLike } from "../../internal/implication-runtime.js"
@@ -1610,7 +1610,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     ...values: Values
   ): ReturnType<typeof or<[...Values]>> => or(...values)
 
-  const count = <Value extends CoreQuery.ExpressionInput>(
+  const count = <Value extends Expression.AggregateInput | CoreQuery.LiteralValue>(
     value: Value
   ): AstBackedExpression<
     RuntimeOfDbType<ReturnType<typeof standardDatatypes.bigint>>,
@@ -1622,6 +1622,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     ExpressionAst.UnaryNode<"count", DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   > => {
     const expression = toDialectExpression(value)
+    assertAggregateInput(expression)
     return CoreQuery.makeExpression({
       runtime: undefined as unknown as RuntimeOfDbType<ReturnType<typeof standardDatatypes.bigint>>,
       dbType: standardDatatypes.bigint(),
@@ -1656,7 +1657,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     PartitionBy extends readonly WindowPartitionInput[] = [],
     OrderBy extends readonly WindowOrderTermInput[] = []
   >(
-    value: Value,
+    value: Value & ExpressionAst.Windowable<NoInfer<Value>>,
     spec: WindowSpecInput<PartitionBy, OrderBy> = {}
   ): WindowedExpression<Value, PartitionBy, OrderBy> => {
     const normalized = normalizeWindowSpec(spec)
@@ -1730,7 +1731,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
   ): NumberWindowExpression<"denseRank", PartitionBy, OrderBy> =>
     buildNumberWindow("denseRank", spec)
 
-  const max = <Value extends Expression.Any>(
+  const max = <Value extends Expression.AggregateInput>(
     value: Value & FunctionConstraint.OrderedInput<NoInfer<Value>, Dialect, "max">
   ): AstBackedExpression<
     Expression.RuntimeOf<Value>,
@@ -1742,7 +1743,7 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     ExpressionAst.UnaryNode<"max", Value>
   > => extremum("max", value)
 
-  const min = <Value extends Expression.Any>(
+  const min = <Value extends Expression.AggregateInput>(
     value: Value & FunctionConstraint.OrderedInput<NoInfer<Value>, Dialect, "min">
   ): AstBackedExpression<
     Expression.RuntimeOf<Value>,

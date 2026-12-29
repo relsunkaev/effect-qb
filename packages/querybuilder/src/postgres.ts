@@ -8,6 +8,7 @@ export * as Errors from "./postgres/errors/index.js"
 export type { PostgresDriverError, PostgresErrorFields, PostgresErrorLike, PostgresQueryContext } from "./postgres/errors/index.js"
 /** Postgres-specific SQL function expressions. Portable functions are exported from the root package. */
 export * as Function from "./postgres/function/index.js"
+export type { CollectionExpression, Percentile } from "./postgres/function/aggregate.js"
 /** Build typed PostgreSQL operators without registering them globally. */
 export * as Operator from "./postgres/operator.js"
 export type { Routine, RoutineExpression } from "./postgres/internal/routine.js"

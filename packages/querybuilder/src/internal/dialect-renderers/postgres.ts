@@ -1,7 +1,7 @@
 import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
 import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
 import { renderNestedQuery, scopedQuery } from "./query-scope.js"
-import { isJsonb, expressionDriverContext, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
+import { isJsonb, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isDomain, isArray, hasSubtype } from "../datatypes/guards.js"
 
@@ -1342,6 +1342,28 @@ const renderExpressionSql = (
     case "collate":
       return `(${renderExpression(expectValueExpression("collate", ast.value), state, dialect)} collate ${renderCollation(ast.collation)})`
     case "function":
+      if (ast.aggregateCall) {
+        const name = renderFunctionName(ast.name)
+        if (ast.withinGroup) {
+          const fraction = renderNumericExpression(ast.args[0]!, state, dialect)
+          const value = renderNumericExpression(ast.args[1]!, state, dialect)
+          return `${name}(${fraction}) within group (order by ${value} ${ast.withinGroup})${renderFilter(ast.modifiers, state, dialect)}`
+        }
+        // JSON constructors and aggregates use the same stored representation.
+        // PostgreSQL's polymorphic array_agg and object keys need typed literals.
+        const args = ast.args.map((arg, index) => {
+          if (!name.startsWith("json") || index !== ast.args.length - 1) return renderNumericExpression(arg, state, dialect)
+          const json = renderJsonInputExpression(arg, state, dialect)
+          // DISTINCT requires an exact argument match. A JSON cast or a custom
+          // value mapping can change the comparison semantics of a sort key.
+          if (ast.modifiers?.distinct && ast.modifiers.orderBy?.some(term => term.argument === index) &&
+            json !== renderExpression(arg, state, dialect)) {
+            throw new TypeError("DISTINCT cannot order by a converted JSON aggregate argument")
+          }
+          return json
+        })
+        return renderAggregate(name, args, ast.modifiers, state, dialect)
+      }
       return renderFunctionCall(ast.name, ast.args, state, dialect)
     case "add":
       return renderNumericBinaryExpression("add", "+", ast.left, ast.right, state, dialect)
@@ -1459,9 +1481,8 @@ const renderExpressionSql = (
       throw new Error("Unsupported container operator for SQL rendering")
     }
     case "sum":
-      return `sum(${renderNumericExpression(expectValueExpression("sum", ast.value), state, dialect)})`
     case "avg":
-      return `avg(${renderNumericExpression(expectValueExpression("avg", ast.value), state, dialect)})`
+      return renderAggregate(ast.kind, [renderNumericExpression(ast.value, state, dialect)], ast.modifiers, state, dialect)
     case "abs":
       return `abs(${renderNumericExpression(expectValueExpression("abs", ast.value), state, dialect)})`
     case "round":

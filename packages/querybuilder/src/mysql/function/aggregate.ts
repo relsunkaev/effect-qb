@@ -70,7 +70,7 @@ const resultDb = (value: Numeric.Input): MyDecimal | MyDouble => {
     : mysqlDatatypes.decimal()
 }
 
-export const sum = <Value extends Numeric.Input>(
+export const sum = <Value extends Expression.AggregateInput | number>(
   value: Value & MyAggregateConstraint<NoInfer<Value>, "sum">
 ): Numeric.AggregateResult<"sum", Value, MyDouble, MyAggregateResultDb<Value>, "mysql"> =>
   (Numeric.aggregate as any)("sum", value, {
@@ -79,7 +79,7 @@ export const sum = <Value extends Numeric.Input>(
     resultDb: resultDb(value)
   })
 
-export const avg = <Value extends Numeric.Input>(
+export const avg = <Value extends Expression.AggregateInput | number>(
   value: Value & MyAggregateConstraint<NoInfer<Value>, "avg">
 ): Numeric.AggregateResult<"avg", Value, MyDouble, MyAggregateResultDb<Value>, "mysql"> =>
   (Numeric.aggregate as any)("avg", value, {
