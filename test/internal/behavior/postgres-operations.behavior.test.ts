@@ -427,6 +427,83 @@ test("deleting generated columns precedes deleting columns they may read", () =>
   expect(diff(desired, db).changes.map(c => c.member)).toEqual(["z", "a"])
 })
 
+test("generated text functions compare varchar references without PostgreSQL's implicit casts", () => {
+  const input = col('a"b', { ddlType: "character varying(40)", dbTypeKind: "varchar" })
+  const schema = (generatedSql: string, name = "folded", owner = "items") => model(table(owner, [], [
+    input, col(name, { ddlType: "text", dbTypeKind: "text", generated: true, generatedSql })
+  ]))
+  const stored = schema('upper(lower(("a""b")::text))')
+  const source = 'upper(lower("a""b"))'
+  expect(diff(schema(source), stored).changes).toEqual([])
+  expect(diff(schema(source + ' COLLATE "C"'), schema('upper(lower("a""b"::text)) COLLATE "C"')).changes).toEqual([])
+  expect(diff(schema(source, "new_name"), stored).changes.map(c => c.kind)).toEqual(["renameColumn"])
+  expect(diff(schema(source, "folded", "renamed"), stored).changes.map(c => c.kind)).toEqual(["renameTable"])
+  const changed = diff(schema('upper("a""b")'), stored).manualChanges
+  expect(changed).toMatchObject([{ kind: "manual", before: { generatedSql: 'upper(lower(("a""b")::text))' } }])
+})
+
+test("generated casts that can change resolution, values or precision still require review", () => {
+  const label = col("label", { ddlType: "varchar(40)", dbTypeKind: "varchar" })
+  const schema = (generatedSql: string, input = label) => model(table("items", [], [
+    input, col("folded", { ddlType: "text", dbTypeKind: "text", generated: true, generatedSql })
+  ]))
+  for (const expression of [
+    "lower(label::varchar(3)::text)", "lower(label::custom.text)", "lower(other::text)",
+    "lower(label::text) COLLATE \"C\"", "upper(label::text)"
+  ]) {
+    expect(diff(schema(expression), schema("lower(label)")).manualChanges).toHaveLength(1)
+  }
+  for (const fn of ["app.lower", "pg_typeof", "custom_fn", '"Lower"']) {
+    expect(diff(schema(`${fn}(label::text)`), schema(`${fn}(label)`)).manualChanges).toHaveLength(1)
+  }
+  for (const input of [
+    col("label"), { ...label, typeKind: "d" }, { ...label, typeSchema: "custom" },
+    { ...label, ddlType: "varchar[]", dbTypeKind: "varchar[]" }
+  ]) {
+    expect(diff(schema("lower(label::text)", input), schema("lower(label)", input)).manualChanges).toHaveLength(1)
+  }
+  expect(diff(schema("lower(label) || scale(1.0)"), schema("lower(label::text) || scale(1.00)")).manualChanges).toHaveLength(1)
+})
+
+test("numeric comparisons keep quoted column names distinct from SQL keywords", () => {
+  const schema = (sql: string) => {
+    const predicate = SchemaExpression.fromSql(sql)
+    return model(table("items", [
+      { kind: "check", name: "amount_check", predicate },
+      { kind: "index", name: "amount_idx", columns: ["amount"], predicate }
+    ], [col("amount"), col("true", { ddlType: "boolean", dbTypeKind: "bool" })]))
+  }
+  for (const value of ["1.0", "9007199254740993", "1e-300"]) {
+    const observed = schema(`"true" AND amount > ${value}`)
+    expect(diff(schema(`true AND amount > ${value}`), observed).changes.map(c => c.kind).sort())
+      .toEqual(["addConstraint", "createIndex", "dropConstraint", "dropIndex"])
+    expect(diff(schema(`"true" AND "amount" > ${value}`), observed).changes).toEqual([])
+  }
+})
+
+test("checks and partial indexes preserve numeric literals while matching text comparisons", () => {
+  const schema = (sql: string) => {
+    const predicate = SchemaExpression.fromSql(sql)
+    return model(table("items", [
+      { kind: "check", name: "label_check", predicate },
+      { kind: "index", name: "label_idx", columns: ["label"], predicate }
+    ], [col("label", { ddlType: "varchar(40)", dbTypeKind: "varchar" })]))
+  }
+  for (const [before, after] of [
+    ["scale(1.0)", "scale(1.00)"], ["9007199254740992", "9007199254740993"],
+    ["1e-300", "1e-301"]
+  ]) {
+    const plan = diff(schema(`lower(label) = ${after}::text`), schema(`lower(label::text) = ${before}::text`))
+    expect(plan.changes.map(c => c.kind).sort()).toEqual(["addConstraint", "createIndex", "dropConstraint", "dropIndex"])
+    expect(plan.changes.find(c => c.kind === "createIndex")?.sql).toContain(after)
+  }
+  expect(diff(schema("lower(label) = 'x'"), schema("lower(label::text) = 'x'::text")).changes).toEqual([])
+  expect(diff(schema("'x' <> upper(label)"), schema("'x'::text <> upper(label::text)")).changes).toEqual([])
+  for (const fn of ["app.lower", "length", "custom_fn", '"Lower"']) {
+    expect(diff(schema(`${fn}(label) = '1'`), schema(`${fn}(label) = '1'::text`)).changes).toHaveLength(4)
+  }
+})
+
 test("generated columns block changes to their inputs until explicitly dropped", () => {
   const label = col("Label", { ddlType: "varchar(10)", dbTypeKind: "varchar" })
   const extra = { ...label, name: "extra" }

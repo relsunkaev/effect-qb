@@ -79,7 +79,7 @@ const increment = (map: Map<string, number>, key: string) =>
   map.set(key, (map.get(key) ?? 0) + 1)
 
 // pgsql-ast-parser removes surrounding quotes but retains escaped quotes.
-const catalogName = (identifier: string) => identifier.replaceAll('""', '"')
+export const catalogName = (identifier: string) => identifier.replaceAll('""', '"')
 
 /** Unknown syntax may reference any base column. */
 export const generatedColumnInputs = (sql: string): ReadonlySet<string> | undefined => {

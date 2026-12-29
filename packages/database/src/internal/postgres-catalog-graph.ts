@@ -82,6 +82,8 @@ export interface Extension {
 
 export type CatalogModel = SchemaModel & {
   readonly schemas?: readonly string[]
+  /** Visible user functions that can change how PostgreSQL resolves a text argument. */
+  readonly textFunctionOverloads?: readonly string[]
   /** Absent on declarations and older snapshots where installed extensions are unknown. */
   readonly extensions?: readonly Extension[]
 }

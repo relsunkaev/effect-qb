@@ -4,7 +4,8 @@ import type { DomainModel, ViewModel, SequenceModel } from "effect-qb/postgres/m
 import { renderDomain } from "../internal/postgres-domain.js"
 import { renderSequenceExpression as renderManagedSequence } from "../internal/postgres-sequences.js"
 import { sameView, renderView } from "../internal/postgres-view.js"
-import { tableDependencyGraph, cyclicComponents, dependencies } from "../internal/postgres-catalog-graph.js"
+import { comparableOptions, tableShapeSignature } from "../internal/postgres-table-signature.js"
+import { tableDependencyGraph, cyclicComponents, dependencies, type CatalogModel } from "../internal/postgres-catalog-graph.js"
 import { countTableReferences, extractSequenceReference, inferTypeNameFromDdl, objectKey as schemaObjectKey, parseQualifiedNameLiteral } from "../internal/postgres-catalog-refs.js"
 import * as Effect from "effect/Effect"
 import * as Graph from "effect/Graph"
@@ -12,10 +13,10 @@ import * as Option from "effect/Option"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 import { Datatypes } from "effect-qb/postgres"
-import type { ColumnModel, EnumModel, SchemaModel, TableModel, DdlExpressionLike, IndexKeySpec, TableOptionSpec } from "effect-qb/postgres/metadata"
-import { defaultConstraintName } from "../internal/postgres-schema-sql.js"
+import type { ColumnModel, EnumModel, TableModel, DdlExpressionLike, IndexKeySpec, TableOptionSpec } from "effect-qb/postgres/metadata"
+import { defaultConstraintName, indexKeysOf, tryRenderDdlExpressionSql } from "../internal/postgres-schema-sql.js"
 import { parseQualifiedIdentifier } from "../internal/postgres-identifier.js"
-import { tableKey, renderDdlExpressionSql, normalizeDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
+import { tableKey, renderDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
 import type { DiscoveredSourceSchema, SourceBinding, SourceDeclaration } from "../internal/postgres-source-discovery.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "../internal/postgres-type-utils.js"
 import { runNodePath, runNodePlatform } from "../internal/node-platform.js"
@@ -39,7 +40,6 @@ const POSTGRES_FOREIGN_KEY_ALIAS = `${PG_ALIAS}.ForeignKey`
 const POSTGRES_CHECK_ALIAS = `${PG_ALIAS}.Check`
 const POSTGRES_COLUMN_ALIAS = `${PG_ALIAS}.Column`
 const SCHEMA_ALIAS = "Schema"
-const TABLE_COLUMNS_ALIAS = "t"
 
 export interface PullFileUpdate {
   readonly filePath: string
@@ -68,7 +68,6 @@ type ExpressionRenderContext = {
   readonly enumKeys: ReadonlySet<string>
   readonly enumExpressionByKey?: ReadonlyMap<string, string>
   readonly sequenceExpressionByKey?: ReadonlyMap<string, string>
-  readonly tableColumnsAlias?: string
 }
 
 const isIdentifier = (value: string): boolean =>
@@ -392,9 +391,6 @@ const renderQueryColumnReference = (
   const column = context.columnByName.get(name)
   if (column === undefined) {
     throw new Error(`Unsupported PostgreSQL expression: unknown column reference '${name}'`)
-  }
-  if (context.tableColumnsAlias !== undefined) {
-    return renderColumnAccess(context.tableColumnsAlias, name)
   }
   return `${STD_ROOT_ALIAS}.Query.column(${renderStringLiteral(name)}, ${renderQueryTypeExpression(column, context)}${column.nullable ? ", true" : ""})`
 }
@@ -1015,78 +1011,9 @@ const tryRenderDdlExpressionCode = (sql: string, context: ExpressionRenderContex
 const renderDdlExpressionCode = (sql: string, context: ExpressionRenderContext): string =>
   tryRenderDdlExpressionCode(sql, context) ?? `${PG_ALIAS}.SchemaExpression.fromSql(${renderStringLiteral(sql)})`
 
-const renderTableScopedDdlExpressionCode = (
-  table: TableModel,
-  sql: string,
-  context: RenderContext
-): string =>
-  `(${TABLE_COLUMNS_ALIAS}) => ${renderDdlExpressionCode(sql, renderExpressionContext(table, context, TABLE_COLUMNS_ALIAS))}`
-
-const columnShapeSignature = (column: ColumnModel): string =>
-  JSON.stringify({
-    ddlType: canonicalDdlType(column.ddlType),
-    dbTypeKind: canonicalDdlType(column.dbTypeKind),
-    typeSchema: column.typeSchema ?? null,
-    typeKind: column.typeKind ?? null,
-    nullable: column.nullable,
-    hasDefault: column.hasDefault,
-    generated: column.generated,
-    defaultSql: column.defaultSql ?? null,
-    generatedSql: column.generatedSql ?? null,
-    identity: column.identity ?? null
-  })
-
-const constraintShapeSignature = (option: Exclude<TableOptionSpec, { readonly kind: "index" }>): string => {
-  switch (option.kind) {
-    case "primaryKey":
-      return JSON.stringify({
-        kind: option.kind,
-        columns: option.columns,
-        deferrable: option.deferrable ?? false,
-        initiallyDeferred: option.initiallyDeferred ?? false
-      })
-    case "unique":
-      return JSON.stringify({
-        kind: option.kind,
-        columns: option.columns,
-        nullsNotDistinct: option.nullsNotDistinct ?? false,
-        deferrable: option.deferrable ?? false,
-        initiallyDeferred: option.initiallyDeferred ?? false
-      })
-    case "foreignKey": {
-      const reference = option.references()
-      return JSON.stringify({
-        kind: option.kind,
-        columns: option.columns,
-        referencedSchemaName: reference.schemaName ?? "public",
-        referencedTableName: reference.tableName,
-        referencedColumns: reference.columns,
-        onUpdate: option.onUpdate ?? null,
-        onDelete: option.onDelete ?? null,
-        deferrable: option.deferrable ?? false,
-        initiallyDeferred: option.initiallyDeferred ?? false
-      })
-    }
-    case "check":
-      return JSON.stringify({
-        kind: option.kind,
-        predicate: normalizeDdlExpressionSql(option.predicate),
-        noInherit: option.noInherit ?? false
-      })
-  }
-}
-
 const isKnownTableOption = (option: unknown): option is TableOptionSpec => {
   if (typeof option !== "object" || option === null || !("kind" in option)) {
     return false
-  }
-  const isRenderableDdlExpression = (value: unknown): boolean => {
-    try {
-      normalizeDdlExpressionSql(value as never)
-      return true
-    } catch {
-      return false
-    }
   }
   const candidate = option as { readonly kind?: unknown }
   switch (candidate.kind) {
@@ -1094,7 +1021,7 @@ const isKnownTableOption = (option: unknown): option is TableOptionSpec => {
       return true
     case "check":
       return typeof (option as { readonly name?: unknown }).name === "string" &&
-        isRenderableDdlExpression((option as { readonly predicate?: unknown }).predicate)
+        tryRenderDdlExpressionSql((option as { readonly predicate?: unknown }).predicate) !== null
     case "primaryKey":
     case "unique":
       return Array.isArray((option as { readonly columns?: unknown }).columns)
@@ -1124,109 +1051,12 @@ const isKnownTableOption = (option: unknown): option is TableOptionSpec => {
 const normalizedTableOptions = (table: TableModel): readonly TableOptionSpec[] =>
   (table.options as readonly unknown[]).filter(isKnownTableOption)
 
-const isIndexKeySpec = (key: unknown): key is IndexKeySpec => {
-  if (typeof key !== "object" || key === null || !("kind" in key)) {
-    return false
-  }
-  if ((key as { readonly kind?: unknown }).kind === "column") {
-    return typeof (key as { readonly column?: unknown }).column === "string"
-  }
-  if ((key as { readonly kind?: unknown }).kind === "expression") {
-    return "expression" in key
-  }
-  return false
-}
-
-const normalizedIndexKeys = (
-  option: Extract<TableOptionSpec, { readonly kind: "index" }>
-): readonly IndexKeySpec[] => {
-  if (Array.isArray(option.keys)) {
-    return option.keys.filter(isIndexKeySpec)
-  }
-  if (Array.isArray(option.columns)) {
-    return option.columns
-      .filter((column): column is string => typeof column === "string")
-      .map((column) => ({
-        kind: "column" as const,
-        column
-      }))
-  }
-  return []
-}
-
 const normalizedIndexInclude = (
   option: Extract<TableOptionSpec, { readonly kind: "index" }>
 ): readonly string[] =>
   Array.isArray(option.include)
     ? option.include.filter((column): column is string => typeof column === "string")
     : []
-
-const normalizedPredicateSql = (predicate: unknown): string | null => {
-  if (predicate === undefined) {
-    return null
-  }
-  try {
-    return normalizeDdlExpressionSql(predicate as never)
-  } catch {
-    return null
-  }
-}
-
-const normalizedIndexExpressionSql = (expression: unknown): string | null => {
-  try {
-    return normalizeDdlExpressionSql(expression as never)
-  } catch {
-    return null
-  }
-}
-
-const indexShapeSignature = (option: Extract<TableOptionSpec, { readonly kind: "index" }>): string => {
-  const keys = normalizedIndexKeys(option)
-  return JSON.stringify({
-    kind: option.kind,
-    unique: option.unique ?? false,
-    method: option.method ?? null,
-    include: normalizedIndexInclude(option),
-    predicate: normalizedPredicateSql(option.predicate),
-    keys: keys
-      .map((key) => {
-        if (key.kind === "column") {
-          return {
-            kind: key.kind,
-            column: key.column,
-            order: key.order ?? null,
-            nulls: key.nulls ?? null,
-            operatorClass: key.operatorClass ?? null,
-            collation: key.collation ?? null
-          }
-        }
-        const expression = normalizedIndexExpressionSql(key.expression)
-        if (expression === null) {
-          return null
-        }
-        return {
-          kind: key.kind,
-          expression,
-          order: key.order ?? null,
-          nulls: key.nulls ?? null,
-          operatorClass: key.operatorClass ?? null,
-          collation: key.collation ?? null
-        }
-      })
-      .filter((key): key is NonNullable<typeof key> => key !== null)
-  })
-}
-
-const tableShapeSignature = (table: TableModel): string =>
-  JSON.stringify({
-    schemaName: table.schemaName ?? "public",
-    columns: table.columns.map((column) => columnShapeSignature(column)),
-    options: normalizedTableOptions(table).map((option) =>
-      option.kind === "index"
-        ? indexShapeSignature(option)
-        : constraintShapeSignature(option))
-      .sort()
-  })
 
 const enumShapeSignature = (enumType: EnumModel): string =>
   JSON.stringify({
@@ -1491,14 +1321,12 @@ const renderColumnBase = (
 
 const renderExpressionContext = (
   table: TableModel,
-  context: RenderContext,
-  tableColumnsAlias?: string
+  context: RenderContext
 ): ExpressionRenderContext => ({
   columnByName: new Map(table.columns.map((column) => [column.name, column])),
   enumKeys: context.enumKeys,
   enumExpressionByKey: context.enumExpressionByKey,
-  sequenceExpressionByKey: context.sequenceExpressionByKey,
-  tableColumnsAlias
+  sequenceExpressionByKey: context.sequenceExpressionByKey
 })
 
 const renderColumnDefinition = (
@@ -1546,11 +1374,11 @@ const renderIndexKey = (
   if (key.kind === "column") {
     return `{ column: ${renderColumnAccess("table", key.column)}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
   }
-  const normalizedExpression = normalizedIndexExpressionSql(key.expression)
-  if (normalizedExpression === null) {
+  const expressionSql = tryRenderDdlExpressionSql(key.expression)
+  if (expressionSql === null) {
     return undefined
   }
-  return `{ expression: ${renderDdlExpressionCode(normalizedExpression, renderExpressionContext(table, context))}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
+  return `{ expression: ${renderDdlExpressionCode(expressionSql, renderExpressionContext(table, context))}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
 }
 
 const renderColumnSelector = (columns: readonly string[]): string =>
@@ -1585,7 +1413,7 @@ const renderIndexOption = (
   option: Extract<TableOptionSpec, { readonly kind: "index" }>,
   context: RenderContext
 ): string => {
-  const normalizedKeys = normalizedIndexKeys(option)
+  const normalizedKeys = indexKeysOf(option)
   const includeColumns = normalizedIndexInclude(option)
   const renderedKeys = normalizedKeys
     .map((key) => renderIndexKey(key, table, context))
@@ -1617,9 +1445,9 @@ const renderIndexOption = (
   } else if (renderedKeys.length > 1) {
     pipes.push(`${POSTGRES_INDEX_ALIAS}.keys((table) => [${renderedKeys.join(", ")}])`)
   }
-  const normalizedPredicate = normalizedPredicateSql(option.predicate)
-  if (normalizedPredicate !== null) {
-    pipes.push(`${POSTGRES_INDEX_ALIAS}.where(${renderTableScopedDdlExpressionCode(table, normalizedPredicate, context)})`)
+  const predicateSql = tryRenderDdlExpressionSql(option.predicate)
+  if (predicateSql !== null) {
+    pipes.push(`${POSTGRES_INDEX_ALIAS}.where(${renderDdlExpressionCode(predicateSql, renderExpressionContext(table, context))})`)
   }
   return renderPipeChain(base, pipes)
 }
@@ -1661,7 +1489,7 @@ const inlineIndexColumn = (
   readonly operatorClass?: string
   readonly collation?: string
 } | undefined => {
-  const keys = normalizedIndexKeys(option)
+  const keys = indexKeysOf(option)
   if (keys.length !== 1) {
     return undefined
   }
@@ -2407,7 +2235,7 @@ export const planPostgresPullEffect = (
     readonly exclude?: readonly string[]
   },
   discovered: DiscoveredSourceSchema,
-  database: SchemaModel,
+  database: CatalogModel,
   filter?: FilterConfig
 ): Effect.Effect<PullPlan, unknown, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
@@ -2526,11 +2354,14 @@ export const planPostgresPullEffect = (
     }
   }
 
+  const overloads = new Set(database.textFunctionOverloads)
+  const tableShape = (table: TableModel) =>
+    tableShapeSignature({ ...table, options: comparableOptions(table) }, overloads)
   const renameTablePairs = pairUniqueBySignature(
     discovered.bindings.filter((binding) => binding.kind === "table" && !matchedSourceBindings.has(binding)),
     database.tables.filter((table) => !matchedDbTableKeys.has(schemaObjectKey(table.schemaName, table.name))),
-    (binding) => tableShapeSignature(toTableModel(binding.value as any)),
-    (table) => tableShapeSignature(table)
+    (binding) => tableShape(toTableModel(binding.value as any)),
+    tableShape
   )
   for (const { source: binding, db: table } of renameTablePairs) {
     matchedSourceBindings.add(binding)
@@ -2831,7 +2662,7 @@ export const planPostgresPull = (
     readonly exclude?: readonly string[]
   },
   discovered: DiscoveredSourceSchema,
-  database: SchemaModel,
+  database: CatalogModel,
   filter?: FilterConfig
 ): Promise<PullPlan> =>
   runNodePlatform(planPostgresPullEffect(cwd, source, discovered, database, filter))

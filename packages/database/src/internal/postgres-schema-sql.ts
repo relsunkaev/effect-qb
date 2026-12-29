@@ -143,7 +143,7 @@ export const isKnownConstraintOption = (
       }
     }
     case "check":
-      return hasValidName && isRenderableDdlExpression((option as { readonly predicate?: unknown }).predicate)
+      return hasValidName && tryRenderDdlExpressionSql((option as { readonly predicate?: unknown }).predicate) !== null
     default:
       return false
   }
@@ -197,32 +197,18 @@ const renderIndexNulls = (nulls: unknown): string => {
   return ` nulls ${nulls}`
 }
 
-const isRenderableDdlExpression = (value: unknown): boolean => {
+export const tryRenderDdlExpressionSql = (value: unknown): string | null => {
+  if (value === undefined) return null
   try {
-    SchemaExpression.renderDdlExpressionSql(value as never)
-    return true
-  } catch {
-    return false
-  }
-}
-
-const normalizedIndexExpressionSql = (expression: unknown): string | null => {
-  try {
-    return SchemaExpression.renderDdlExpressionSql(expression as never)
+    return SchemaExpression.renderDdlExpressionSql(value as never)
   } catch {
     return null
   }
 }
 
 const renderOptionalIndexPredicate = (predicate: unknown): string => {
-  if (predicate === undefined) {
-    return ""
-  }
-  try {
-    return ` where ${SchemaExpression.renderDdlExpressionSql(predicate as never)}`
-  } catch {
-    return ""
-  }
+  const sql = tryRenderDdlExpressionSql(predicate)
+  return sql === null ? "" : ` where ${sql}`
 }
 
 export const renderIndexDefinition = (
@@ -243,7 +229,7 @@ export const renderIndexDefinition = (
       const base = key.kind === "column"
         ? quote(key.column)
         : (() => {
-            const normalizedExpression = normalizedIndexExpressionSql(key.expression)
+            const normalizedExpression = tryRenderDdlExpressionSql(key.expression)
             return normalizedExpression === null
               ? undefined
               : `(${normalizedExpression})`

@@ -42,8 +42,8 @@ export type InsertSourceState = "ready" | "missing"
 
 // A wider projection is structurally assignable to a narrower one. Preserve
 // both branches of condition ? { id } : { id, extra } for arity and INSERT checks.
-type SelectionKeys<Selection> = { readonly selectionKeys?: keyof Selection }
-type SourceInputs<Selection, Inputs> = SelectionKeys<Selection> & { readonly inputs: Inputs }
+type SelectionKeys<Keys extends PropertyKey> = { readonly selectionKeys?: Keys }
+type SourceInputs<Selection, Inputs> = SelectionKeys<keyof Selection> & { readonly inputs: Inputs }
 
 /** Internal phantom state tracked on query plans. */
 export interface QueryState<
@@ -55,8 +55,9 @@ export interface QueryState<
   Statement extends QueryAst.QueryStatement,
   Target,
   InsertState extends InsertSourceState,
-  Facts extends PredicateContext
-> {
+  Facts extends PredicateContext,
+  Keys extends PropertyKey = PropertyKey
+> extends SelectionKeys<Keys> {
   readonly required: Outstanding
   readonly availableNames: AvailableNames
   readonly grouped: Grouped
@@ -99,8 +100,9 @@ export interface QueryPlan<
     Statement,
     Target,
     InsertState,
-    Facts
-  > & SelectionKeys<Selection>
+    Facts,
+    keyof Selection
+  >
   readonly [QueryAst.TypeId]: QueryAst.Ast<Selection, Grouped, Statement>
 }
 
@@ -1279,7 +1281,7 @@ export type TableNameOf<T extends TableLike> = T[typeof Table.TypeId]["name"]
 export type TableDialectOf<T extends TableLike> = T[typeof RowSet.TypeId]["dialect"]
 
 /** Names of sources already available to a plan. */
-type AvailableNames<Available extends Record<string, RowSet.AnySource>> = Extract<keyof Available, string>
+export type AvailableNames<Available extends Record<string, RowSet.AnySource>> = keyof Available & string
 
 /** Availability mode of a named source within the current plan scope. */
 type SourceModeOf<
@@ -1319,14 +1321,17 @@ export type PlanDialectOf<
   PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
 > = NormalizeDialect<QueryPlanParts<PlanValue>["dialect"]>
 
+/** After distributing a modifier over the plan, the branch already has its exact keys. */
+export type GroupedOfBranch<P extends Plan.Any> = QueryPlanState<P>["grouped"]
+
 /** A conditional GROUP BY covers an aggregate selection only when every branch groups the key. */
 type GroupedBranches<P extends Plan.Any> = P extends unknown
-  ? QueryPlanState<P>["grouped"] extends never
+  ? GroupedOfBranch<P> extends never
     ? SelectionHasAggregate<SelectionOfPlan<P>> extends true ? (key: never) => void : never
-    : (key: QueryPlanState<P>["grouped"]) => void
+    : (key: GroupedOfBranch<P>) => void
   : never
 
-export type GroupedOfPlan<P extends Plan.Any> = [QueryPlanState<P>["grouped"]] extends [never]
+export type GroupedOfPlan<P extends Plan.Any> = [GroupedOfBranch<P>] extends [never]
   ? never
   : GroupedBranches<P> extends (key: infer Common extends string) => void
     // No common key is different from no GROUP BY. No expression has an empty key.
@@ -1797,11 +1802,11 @@ type ImpliedSourceNamesFromRequired<
   Available extends Record<string, RowSet.AnySource>,
   Required extends string
 > = Extract<{
-  readonly [K in Extract<keyof Available, string>]:
+  readonly [K in AvailableNames<Available>]:
     K extends Required
       ? PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Available[K]>>>>
       : never
-}[Extract<keyof Available, string>], string>
+}[AvailableNames<Available>], string>
 
 type ExpandRequiredSourceNames<
   Available extends Record<string, RowSet.AnySource>,
@@ -1825,7 +1830,7 @@ type DirectlyAbsentSourceNames<
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = Extract<{
-  readonly [K in Extract<keyof Available, string>]:
+  readonly [K in AvailableNames<Available>]:
     Available[K]["mode"] extends "required"
       ? never
       : PresenceWitnessesOfSource<Available[K]> extends infer Witnesses extends string
@@ -1836,17 +1841,17 @@ type DirectlyAbsentSourceNames<
             : never
           : K
         : never
-}[Extract<keyof Available, string>], string>
+}[AvailableNames<Available>], string>
 
 type ImpliedAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
   Absent extends string
 > = Extract<{
-  readonly [K in Extract<keyof Available, string>]:
+  readonly [K in AvailableNames<Available>]:
     Extract<PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Available[K]>>>>, Absent> extends never
       ? never
       : K
-}[Extract<keyof Available, string>], string>
+}[AvailableNames<Available>], string>
 
 type ExpandAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
@@ -1916,8 +1921,8 @@ type HasAbsentSource<
 type OptionalSourceNamesInScope<
   Available extends Record<string, RowSet.AnySource>
 > = Extract<{
-  [K in keyof Available & string]: SourceModeOf<Available, K> extends "optional" ? K : never
-}[keyof Available & string], string>
+  [K in AvailableNames<Available>]: SourceModeOf<Available, K> extends "optional" ? K : never
+}[AvailableNames<Available>], string>
 
 type EffectiveNullabilityFromBase<
   Value extends Expression.Any,
@@ -2517,7 +2522,7 @@ type GroupedQueryValid<Selection, Grouped extends string, Clauses, Local extends
     : false
 
 type BranchAggregationValid<P extends Plan.Any> = P extends unknown
-  ? GroupedClausesValid<SelectionOfPlan<P>, QueryPlanState<P>["grouped"], Extract<PlanRequirements<P>, GroupClause>, ScopedNamesOfPlan<P>>
+  ? GroupedClausesValid<SelectionOfPlan<P>, GroupedOfBranch<P>, Extract<PlanRequirements<P>, GroupClause>, ScopedNamesOfPlan<P>>
   : never
 
 /** Narrows a query plan to aggregate-compatible selections. */

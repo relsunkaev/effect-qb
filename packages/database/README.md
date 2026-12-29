@@ -89,6 +89,11 @@ sequences explicitly in `filter.tables` to include them in pull. A pulled
 `Pg.View.fromSql` describes SQL and dependencies. Use a typed query to make
 it a selectable source. Pull preserves existing typed view declarations.
 
+Pull can keep a table's existing export after a rename when exactly one
+source table and one database table share the same definition. If you also
+plan to change the columns, constraints or indexes, pull the rename first.
+Otherwise pull can keep the old declaration and add a new one.
+
 ## Review a change
 
 ```sh
@@ -141,6 +146,12 @@ versioned schema metadata, including SQL expressions and view definitions.
 It omits table data, current sequence counters and the configured migration
 ledger. Treat snapshots as trusted project inputs. Omit `--out` for stdout.
 Existing files are never overwritten.
+
+PostgreSQL can report `lower(label)` as `lower(label::text)` for a
+`varchar` column. The planner treats these forms as equivalent for built-in
+text functions. If your search path exposes a custom overload such as
+`lower(varchar)`, take a fresh database snapshot. It records the overload
+so the offline comparison keeps the cast significant.
 
 `diff` plans the transition from the first snapshot to the second.
 `migrate generate --from` compares the saved baseline with **current local

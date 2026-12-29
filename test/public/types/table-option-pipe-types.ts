@@ -1,5 +1,6 @@
 import { Check, Column, ForeignKey, Index, PrimaryKey, Query, Table, Unique } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
+import * as Sq from "effect-qb/sqlite"
 
 type Assert<T extends true> = T
 type IsExact<A, B> =
@@ -40,6 +41,16 @@ const chainedMemberships = membershipsBase
 
 // One pipe call with several options types the same as one call per option.
 type _MultiOptionPipeMatchesChainedPipe = Assert<IsExact<typeof memberships, typeof chainedMemberships>>
+
+const schemaTable = Pg.Schema.make("company").table("memberships", fields)
+const localCheck = Check.make("local", Query.literal(true)).pipe(Pg.Check.noInherit)
+const checked = schemaTable.pipe(localCheck, Index.make(t => t.role))
+const chained = schemaTable.pipe(localCheck).pipe(Index.make(t => t.role))
+type _SameCheckRequirements = Assert<IsExact<typeof checked, typeof chained>>
+Pg.Renderer.make().render(Query.createTable(checked))
+// @ts-expect-error a second option cannot erase the PostgreSQL-only check
+Sq.Renderer.make().render(Query.createTable(checked))
+Sq.Renderer.make().render(Query.select({ role: checked.role }).pipe(Query.from(checked)))
 
 // Columns stay bound to the table instead of widening to `BoundColumn<any, ...> | undefined`.
 const roleColumn: typeof chainedMemberships.role = memberships.role

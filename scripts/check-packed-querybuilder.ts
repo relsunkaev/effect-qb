@@ -75,8 +75,8 @@ const verifyDeclarations = async (consumerDir: string, includeDatabase = false) 
 }
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
-  const producers = ["schema", "writes", "statement", "query", "optins", "optins-standalone"]
-  const consumers = ["schema", "statement", "query", "optins", "dialect-calls"]
+  const producers = ["schema", "table-options", "writes", "statement", "query", "optins", "optins-standalone"]
+  const consumers = ["schema", "table-options", "statement", "query", "optins", "dialect-calls"]
   for (const name of producers) {
     await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
   }

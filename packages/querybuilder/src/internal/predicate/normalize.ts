@@ -236,10 +236,7 @@ type FormulaOfAst<
         ? FormulaOfBinary<Kind, Left, Right>
         : UnknownTag<`expr:${Ast["kind"]}`>
 
-export type FormulaOfExpression<Value extends Expression.Any> =
-  [AstOf<Value>] extends [infer Ast extends ExpressionAst.Any]
-    ? FormulaOfAst<Ast>
-    : UnknownTag<"missing-ast">
+export type FormulaOfExpression<Value extends Expression.Any> = FormulaOfAst<AstOf<Value>>
 
 export type FormulaOfPredicate<Value> =
   Value extends true ? True :

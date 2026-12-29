@@ -46,19 +46,26 @@ type Frame<
   readonly polarity: Direction
 }
 
-type SourceNameOfKey<
+// Only escaped keys require scanning for the first unescaped dot.
+type SourceNameOfKey<Key extends string> = string extends Key
+  ? string
+  : Key extends `${string}\\${string}`
+    ? EscapedSourceName<Key>
+    : Key extends `${infer Name}.${string}` ? Name : never
+
+type EscapedSourceName<
   Key extends string,
   Current extends string = ""
 > = string extends Key
   ? string
   : Key extends `\\.${infer Rest}`
-    ? SourceNameOfKey<Rest, `${Current}.`>
+    ? EscapedSourceName<Rest, `${Current}.`>
     : Key extends `\\\\${infer Rest}`
-      ? SourceNameOfKey<Rest, `${Current}\\`>
+      ? EscapedSourceName<Rest, `${Current}\\`>
       : Key extends `.${string}`
         ? Current
         : Key extends `${infer Character}${infer Rest}`
-          ? SourceNameOfKey<Rest, `${Current}${Character}`>
+          ? EscapedSourceName<Rest, `${Current}${Character}`>
           : never
 
 type EqLiteralValueOf<
@@ -291,7 +298,19 @@ type AddNeqLiteral<
   Ctx["unknown"]
 >
 
+// A join usually compares columns before any literals are known. Inspect
+// each alternative because a union of nonempty maps can have no shared keys.
+type LiteralKeys<Map> = Map extends unknown ? keyof Map : never
+
 type ApplyEqColumn<
+  Ctx extends AnyContext,
+  Left extends string,
+  Right extends string
+> = [LiteralKeys<Ctx["eqLiterals"]>] extends [never]
+  ? AddNonNull<AddNonNull<Ctx, Left>, Right>
+  : ApplyEqColumnWithLiterals<Ctx, Left, Right>
+
+type ApplyEqColumnWithLiterals<
   Ctx extends AnyContext,
   Left extends string,
   Right extends string

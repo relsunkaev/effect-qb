@@ -15,6 +15,7 @@ import { readExtensions } from "./postgres-extensions.js"
 import { introspectSequences } from "./postgres-sequences.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "./postgres-type-utils.js"
 import { readViews } from "./postgres-view.js"
+import { textFunctions } from "./postgres-default.js"
 
 type TableRow = {
   readonly schema_name: string
@@ -95,6 +96,7 @@ type CollationRow = {
 }
 
 const EmptyRequest = Schema.Struct({})
+const textCall = new RegExp(`\\b(${textFunctions.join("|")})\\b`, "i")
 
 const textArray = (values: readonly string[] | null) =>
   Result.getOrThrow(PgTypes.array(values, PgTypes.OID.text))
@@ -578,6 +580,31 @@ export const introspectPostgresSchema = (
           `, [oidArray(request.indexOids)])
           })({ indexOids })
 
+      // A visible lower(varchar) can change the meaning of lower(label::text).
+      // Look up overloads once, only for catalogs with a relevant expression.
+      const usesTextFunction = columns.some(c => c.generated_sql && textCall.test(c.generated_sql)) ||
+        constraints.some(c => c.check_sql && textCall.test(c.check_sql)) ||
+        indexes.some(i => i.predicate_sql && textCall.test(i.predicate_sql)) ||
+        indexKeys.some(k => textCall.test(k.key_sql))
+      const overloads = usesTextFunction
+        ? yield* SqlSchema.findAll({
+            Request: EmptyRequest,
+            Result: Schema.Struct({ name: Schema.String }),
+            execute: () => sql.unsafe(`
+            select distinct p.proname::text as name
+            from pg_catalog.pg_proc p
+            where p.proname = any($1::text[])
+              and p.pronamespace <> 'pg_catalog'::regnamespace
+              and p.pronargs >= 1
+              and p.pronargs - p.pronargdefaults <= case when p.provariadic = 0 then 1 else 2 end
+              and (case when p.pronargs = 1 and p.provariadic <> 0 then p.provariadic else p.proargtypes[0] end)
+                in ('pg_catalog.varchar'::regtype, 'pg_catalog.text'::regtype)
+              and pg_catalog.pg_function_is_visible(p.oid)
+            order by name
+          `, [textArray(textFunctions)])
+          })({})
+        : []
+
       const opclassOids = indexes.flatMap((index) => parseVector(index.indclass))
       const opclassRows = opclassOids.length === 0
         ? []
@@ -793,6 +820,7 @@ export const introspectPostgresSchema = (
       return {
         dialect: "postgres",
         ...objects,
+        ...(overloads.length ? { textFunctionOverloads: overloads.map(row => row.name) } : {}),
         enums,
         tables: tableModels.map(withExtensions)
       } satisfies CatalogModel

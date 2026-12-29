@@ -71,6 +71,7 @@ const catalog = Schema.Struct({
   version: Schema.Literal(1),
   dialect: Schema.Literal("postgres"),
   schemas: Schema.Array(text),
+  textFunctionOverloads: optional(Schema.Array(text)),
   extensions: optional(Schema.Array(Schema.Struct({ kind: Schema.Literal("extension"), ...qualified, version: text }))),
   enums: Schema.Array(Schema.Struct({
     kind: Schema.Literal("enum"), ...qualified, values: Schema.Array(Schema.String.check(Schema.isPattern(/^[^\0]*$/)))
@@ -242,6 +243,7 @@ export const fromModel = (model: CatalogModel): Catalog => validate({
   version: 1,
   dialect: model.dialect,
   schemas: schemasOf(model),
+  ...(model.textFunctionOverloads?.length ? { textFunctionOverloads: [...model.textFunctionOverloads].sort() } : {}),
   ...(model.extensions ? { extensions: model.extensions } : {}),
   tables: model.tables.map(toTableSnapshot),
   enums: model.enums.map(qualify),

@@ -1,4 +1,5 @@
 import * as StdRoot from "effect-qb"
+import * as Pg from "effect-qb/postgres"
 import { expect, test } from "bun:test"
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -1362,6 +1363,74 @@ export const audits = db.table("audits", {
   }
 }, 30000)
 
+test("postgres cli ignores implicit text casts on varchar inputs after push", async () => {
+  const { workspace, schemaName } = await makeSourceWorkspace(`
+import { Check, Column, Index, Query, Type } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+
+const label = Query.column("label", Type.text())
+const category = Query.column("category", Type.text())
+const lower = Pg.Function.lower(label)
+export const items = Pg.Schema.make("__SCHEMA__").table("items", {
+  label: Column.varchar(40),
+  category: Column.text(),
+  folded: Column.text().pipe(Column.generated(lower))
+}).pipe(
+  Check.make("label_check", Query.isNotNull(Pg.Function.upper(label))),
+  Check.make("label_allowed", Query.neq(Pg.Function.lower(label), "blocked")),
+  Check.make("category_allowed", Query.neq(Pg.Function.upper(category), "HIDDEN")),
+  Index.make(t => t.label).pipe(
+    Index.named("label_idx"),
+    Pg.Index.keys(() => [{ expression: lower }]),
+    Pg.Index.where(Query.eq(lower, "active"))
+  )
+)
+`)
+  try {
+    const args = ["--config", configFile(workspace), "--format", "json"] as const
+    const push = await runCli("push", ...args)
+    expect(push.exitCode, push.stdout + push.stderr).toBe(0)
+    const check = await runCli("check", ...args)
+    expect(check.exitCode, check.stdout + check.stderr).toBe(0)
+    expect(JSON.parse(check.stdout)).toMatchObject({ drift: false, changes: [] })
+    const dry = await runCli("push", "--dry-run", ...args)
+    expect(dry.exitCode, dry.stdout + dry.stderr).toBe(0)
+    expect(JSON.parse(dry.stdout).changes).toEqual([])
+
+    const source = await readSchema(workspace)
+    await writeFile(schemaFile(workspace), source.replace("generated(lower)", "generated(Pg.Function.upper(label))"))
+    const changed = await runCli("check", ...args)
+    expect(changed.exitCode, changed.stdout + changed.stderr).toBe(2)
+    expect(JSON.parse(changed.stdout)).toMatchObject({
+      drift: true, changes: [{ kind: "manual", member: "folded" }]
+    })
+
+    await writeFile(schemaFile(workspace), source)
+    await execPostgres(`alter table "${schemaName}".items rename to inventory`)
+    const pull = await runCli("pull", "--config", configFile(workspace))
+    expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
+    const pulled = await import(schemaFile(workspace))
+    expect(Object.keys(pulled)).toEqual(["items"])
+    expect(Pg.Metadata.toTableModel(pulled.items).name).toBe("inventory")
+    const after = await runCli("check", ...args)
+    expect(after.exitCode, after.stdout + after.stderr).toBe(0)
+
+    await execPostgres(`
+      create index precise_idx on "${schemaName}".inventory ((scale(1.00) + length(label)))
+      where char_length(label) > scale(1.0)
+    `)
+    const pulledIndex = await runCli("pull", "--config", configFile(workspace))
+    expect(pulledIndex.exitCode, pulledIndex.stdout + pulledIndex.stderr).toBe(0)
+    const withIndex = await readSchema(workspace)
+    expect(withIndex).toContain("scale(1.00)")
+    expect(withIndex).toContain("scale(1.0)")
+    await assertIdempotentPullPush(configFile(workspace))
+  } finally {
+    await dropSchema(schemaName).catch(() => undefined)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
 test("postgres cli round-trips enum, foreign-key, generated, identity, and rich index metadata", async () => {
   const { workspace, schemaName } = await makeSourceWorkspace(`
 import * as Schema from "effect/Schema"
@@ -1478,9 +1547,7 @@ export { status, orgs, users }
     expect(pulledSchema).toContain(`emailLower`)
     expect(pulledSchema).toContain(`Column.generated(`)
 
-    const secondPullDryRun = await runCli("pull", "--config", config, "--dry-run")
-    expect(secondPullDryRun).toMatchObject({ exitCode: 0 })
-    expect(secondPullDryRun.stderr).toContain("schema definitions are already up to date")
+    await assertIdempotentPullPush(config)
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })

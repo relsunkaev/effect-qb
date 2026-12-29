@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import * as Effect from "effect/Effect"
+import * as SqlClient from "effect/sql/SqlClient"
+import * as Catalog from "effect-db/postgres/catalog"
 import { Column, Query } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import type { ColumnModel, SchemaModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
@@ -106,6 +109,37 @@ test("postgres preserves decimal scale and collated enum dependencies during in-
     await execPostgres(`drop schema if exists "${schema}" cascade`)
   }
 }, 30000)
+
+test("visible varchar overloads keep explicit text casts significant, including offline", async () => {
+  const schema = namespace()
+  await runPostgres(Pg.Executor.withTransaction(Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql.unsafe(`create schema "${schema}"`)
+    yield* sql.unsafe(`set local search_path = "${schema}", public`)
+    yield* sql.unsafe(`create function lower() returns text immutable language sql as $$ select 'other'::text $$`)
+    yield* sql.unsafe(`create function lower(integer) returns text immutable language sql as $$ select 'other'::text $$`)
+    yield* sql.unsafe(`create table items (
+      label varchar(40), folded text generated always as (lower(label::text)) stored
+    )`)
+    const ordinary = yield* introspectPostgresSchema({ schemas: [schema] })
+    expect(ordinary.textFunctionOverloads ?? []).not.toContain("lower")
+    yield* sql.unsafe(`create function lower(varchar) returns text immutable language sql as $$ select 'custom'::text $$`)
+    expect(yield* sql.unsafe(`insert into items (label) values ('ABC') returning folded, lower(label) as other`))
+      .toEqual([{ folded: "abc", other: "custom" }])
+    const stored = yield* introspectPostgresSchema({ schemas: [schema] })
+    const desired = {
+      dialect: "postgres" as const, enums: [], tables: stored.tables.map(t => ({
+        ...t, columns: t.columns.map(c => c.generated ? { ...c, generatedSql: "lower(label)" } : c)
+      }))
+    }
+    const offline = Catalog.toModel(Catalog.decode(Catalog.encode(Catalog.fromModel(stored))))
+    expect(diff(desired, ordinary).changes).toEqual([])
+    for (const observed of [stored, offline]) {
+      expect(diff(desired, observed).manualChanges.map(c => c.member)).toEqual(["folded"])
+    }
+    yield* sql.unsafe(`drop schema "${schema}" cascade`)
+  })))
+})
 
 test("postgres widens a generated column's input only after its dependent is explicitly removed", async () => {
   const schema = namespace()

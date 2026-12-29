@@ -247,10 +247,11 @@ type OptionRequirements<Spec> =
         : Spec extends { readonly kind: "foreignKey"; readonly deferrable: true } ? "deferrableForeignKey"
           : never
 
+// A broad default must not swallow a requirement introduced by an option.
+type KnownCheckDialects<Checks> = string extends Checks ? never : NonNullable<Checks>
+
 type TableCheckDialects<Table extends AnyTable> =
-  string extends Table[typeof TypeId][typeof CheckDialectsTypeId]
-    ? never
-    : NonNullable<Table[typeof TypeId][typeof CheckDialectsTypeId]>
+  KnownCheckDialects<Table[typeof TypeId][typeof CheckDialectsTypeId]>
 
 type ApplyOption<
   Table extends TableDefinition<any, any, any, "schema", any, any>,
@@ -380,9 +381,9 @@ type TableOptionPipe<
   : {}
 
 /**
- * A schema table after several options piped at once, computed from the
- * table's own parameters rather than by applying one option at a time, so
- * relating tables never has to unfold nested option applications.
+ * Resolve the multi-option tuple once. The conditional gives declaration
+ * emit a public TableDefinition to name without expanding the pipe overloads
+ * or distributing over the individual columns of a composite key.
  */
 type ApplyTableOptions<
   Name extends string,
@@ -391,16 +392,18 @@ type ApplyTableOptions<
   SchemaName extends string | undefined,
   ConflictArbiters extends ConflictArbiter,
   CheckDialects extends string,
-  Specs extends readonly TableOptionSpec[]
-> = TableDefinition<
-  Name,
-  Fields,
-  PrimaryKeyAfterOptions<Fields, PrimaryKeyColumns, Specs>,
-  "schema",
-  SchemaName,
-  ConflictArbiters | ConflictArbitersFromOptions<Specs>,
-  CheckDialects | OptionRequirements<Specs[number]>
->
+  Specs
+> = Specs extends readonly [TableOptionSpec, TableOptionSpec, ...TableOptionSpec[]]
+  ? TableDefinition<
+      Name,
+      Fields,
+      PrimaryKeyAfterOptions<Fields, PrimaryKeyColumns, Specs>,
+      "schema",
+      SchemaName,
+      ConflictArbiters | ConflictArbitersFromOptions<Specs>,
+      KnownCheckDialects<CheckDialects> | OptionRequirements<Specs[number]>
+    >
+  : never
 
 /** The primary key after `Specs`: the last primary-key option's columns, or the table's own. */
 type PrimaryKeyAfterOptions<
