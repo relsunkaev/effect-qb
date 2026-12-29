@@ -63,6 +63,24 @@ const dest = Table.make("dest", { id: Column.int().pipe(Pg.Column.identityAlways
 Stream.make({ code: "x" }).pipe(Stream.run(Pg.Bulk.insertSink(dest)))
 Stream.fromIterable(rows).pipe(Stream.run(Pg.Bulk.insertSink(target)))
 const ingest = Pg.Bulk.insertStream(target)
+ingest(Stream.empty)
+declare const typedRows: Stream.Stream<Pg.Bulk.SinkRow<typeof target>, "read", { readonly source: true }>
+const streamed = typedRows.pipe(ingest)
+const withSource: Effect.Effect<void, Pg.Bulk.InsertSinkError | "read", SqlClient.SqlClient | { readonly source: true }> = streamed
+// @ts-expect-error upstream services must still be provided
+const missingSource: Effect.Effect<void, Pg.Bulk.InsertSinkError | "read", SqlClient.SqlClient> = streamed
+const unknownField = { ...row, typo: "not a column" }
+// @ts-expect-error a named row cannot introduce a column absent from the target
+ingest(Stream.make(unknownField))
+// @ts-expect-error a piped source must retain its own keys through the operator
+Stream.make({ ...row, typo: true }).pipe(Pg.Bulk.insertStream(target))
+// @ts-expect-error an extra column on just one member of the row union is invalid
+Stream.make(row).pipe(Stream.concat(Stream.make(unknownField)), ingest)
+// @ts-expect-error a mixed iterable must not hide the final row's extra key
+Stream.fromIterable([{ id: 1, amount: 1 }, { id: 2, amount: 2, typo: true }]).pipe(ingest)
+declare const optionalExtra: Stream.Stream<typeof row & { readonly typo?: string }>
+// @ts-expect-error even an optional unknown column can be supplied at runtime
+optionalExtra.pipe(ingest)
 const saved = Stream.fromIterable(rows).pipe(Stream.concat(Stream.fail("source" as const)), ingest)
 const kept: Effect.Effect<void, Pg.Bulk.InsertSinkError | "source", SqlClient.SqlClient> = saved
 // @ts-expect-error the upstream failure remains in the typed error channel

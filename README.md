@@ -1616,8 +1616,8 @@ Query.insert(draftUsers, {
 
 #### PostgreSQL Bulk Writes
 
-Stream a large import in batches, then apply corrections by primary key and
-return just the fields you need. Both operations use the table's insert type.
+Stream a large import in batches, then apply corrections by primary key.
+Pipe the source directly into the writer so TypeScript can flag unknown columns.
 
 ```ts
 import * as Stream from "effect/Stream"
@@ -1631,8 +1631,8 @@ const readings = Table.make("readings", {
 })
 type Reading = Table.InsertOf<typeof readings>
 
-const ingest = (source: Stream.Stream<Reading>) =>
-  source.pipe(Pg.Bulk.insertStream(readings, { batchSize: 1_000 }))
+const ingest = Pg.Bulk.insertStream(readings, { batchSize: 1_000 })
+const write = Stream.make({ id: 1, sensor: "north", value: 7 }).pipe(ingest)
 
 const correct = (rows: readonly Reading[]) =>
   Pg.Bulk.upsert(readings, rows, {

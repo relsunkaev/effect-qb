@@ -4,7 +4,7 @@ import type * as SqlClient from "effect/sql/SqlClient"
 import { type BigIntString, Query } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import * as My from "effect-qb/mysql"
-import { base, byAmount, deferred, descending, distinctOne, grouped, indexed, ingest, merge, primary, readings, report, summary, update } from "./dist/bulk-report.js"
+import { base, byAmount, deferred, descending, distinctOne, grouped, indexed, ingest, insertStream, merge, primary, readings, report, summary, update } from "./dist/bulk-report.js"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
 type Expect<T extends true> = T
@@ -13,6 +13,13 @@ const write = merge([{ id: 1, payload: { value: 10 } }])
 type Write = Expect<Equal<Effect.Success<typeof write>, readonly Reading[]>>
 const stream = ingest(Stream.make({ id: 1, payload: { value: 10 } }))
 type Context = Expect<Equal<Effect.Services<typeof stream>, SqlClient.SqlClient>>
+const batch = Stream.make({ id: 1, payload: { value: 10 } })
+batch.pipe(insertStream)
+const unknownColumn = Stream.make({ id: 2, payload: { value: 20 }, extra: true })
+// @ts-expect-error the exported stream writer still checks each union member's columns
+batch.pipe(Stream.concat(unknownColumn), insertStream)
+// @ts-expect-error the public namespace must reject unknown columns on direct calls
+Pg.Bulk.insertStream(readings)(unknownColumn)
 // @ts-expect-error the input is decoded even though PostgreSQL stores a string
 ingest(Stream.make({ id: 1, payload: { value: "10" } }))
 // @ts-expect-error the emitted declaration must retain the primary key requirement

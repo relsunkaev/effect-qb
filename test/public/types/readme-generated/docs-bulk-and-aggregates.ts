@@ -13,8 +13,12 @@ const readings = Table.make("readings", {
 })
 type Reading = Table.InsertOf<typeof readings>
 
-const ingest = (source: Stream.Stream<Reading>) =>
-  source.pipe(Stream.run(Bulk.insertSink(readings, { batchSize: 1_000 })))
+const ingest = Bulk.insertStream(readings, { batchSize: 1_000 })
+const source = Stream.make({ id: 1, sensor: "north", value: 7 })
+const write = source.pipe(ingest)
+
+const sink = Bulk.insertSink(readings, { batchSize: 1_000 })
+const writeWithSink = source.pipe(Stream.run(sink))
 
 const correct = (rows: readonly Reading[]) =>
   Bulk.upsert(readings, rows, {

@@ -26,9 +26,24 @@ The same functions are available through `Aggregate` from `effect-qb`,
 
 ## Stream inserts
 
+Pass the stream directly to `Bulk.insertStream` so TypeScript can check
+the column names in every row, even when only one row has a typo.
+
 ```ts
-const ingest = (source: Stream.Stream<Reading>) =>
-  source.pipe(Stream.run(Bulk.insertSink(readings, { batchSize: 1_000 })))
+const ingest = Bulk.insertStream(readings, { batchSize: 1_000 })
+const source = Stream.make({ id: 1, sensor: "north", value: 7 })
+const write = source.pipe(ingest)
+```
+
+Keep the inferred row type. Widening it to `Stream.Stream<Reading>` first
+can hide extra keys. The runtime still rejects unknown columns.
+
+If you need to compose a sink, use `Bulk.insertSink` directly. Effect's
+`Stream.run` checks the required row shape but allows extra keys.
+
+```ts
+const sink = Bulk.insertSink(readings, { batchSize: 1_000 })
+const writeWithSink = source.pipe(Stream.run(sink))
 ```
 
 The sink waits for each batch to finish before writing the next. Normally it buffers

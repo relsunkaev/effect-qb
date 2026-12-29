@@ -269,6 +269,11 @@ Query.upsert(methodEntries, { id: 1, label: "a" }, "id", { label: Query.excluded
 Stream.make({ id: 1, label: "a", toString: () => "wrong" }).pipe(Stream.run(Pg.Bulk.insertSink(methodEntries)))
 Stream.make({ id: 1, label: "a", toString: "right" }).pipe(Stream.run(Pg.Bulk.insertSink(methodEntries)))
 Stream.make(omitted).pipe(Stream.run(Pg.Bulk.insertSink(methodEntries)))
+const writeEntries = Pg.Bulk.insertStream(methodEntries)
+Stream.make(omitted).pipe(writeEntries)
+Stream.make({ id: 1, label: "a", toString: "value" }).pipe(writeEntries)
+// @ts-expect-error an optional Object method must not hide unrelated extra columns
+Stream.make({ id: 1, label: "a", extra: "oops" }).pipe(writeEntries)
 Pg.Bulk.insert(methodEntries, [omitted])
 // @ts-expect-error the public insert payload rejects the explicit function too
 const wrongPayload: Table.InsertOf<typeof methodEntries> = { id: 1, label: "a", toString: () => "not data" }
