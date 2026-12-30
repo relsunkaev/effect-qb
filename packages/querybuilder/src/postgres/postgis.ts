@@ -1,12 +1,13 @@
 import * as Schema from "effect/Schema"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
+import { qualify, type Qualified } from "./internal/schema-identifier.js"
 import { type as Type } from "../standard/type.js"
 import { define, type PgType, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
 import { type as Pg, type DefinedType } from "./type.js"
 
 type Spatial<S extends string, K extends "geometry" | "geography"> = DefinedType<
-  S extends "" ? K : `${S}.${K}`, typeof Schema.String
+  Qualified<S, K>, typeof Schema.String
 > & { readonly exactStringEquality: false }
 type GeometryType<S extends string> = Spatial<S, "geometry">
 type GeographyType<S extends string> = Spatial<S, "geography">
@@ -55,13 +56,13 @@ export interface Postgis<S extends string> {
 /** PostGIS 3.2+ types and functions in an installation schema or on the search path. */
 export function make(): Postgis<"">
 export function make<S extends string>(schema: NonEmptyStringInput<S>): Postgis<S>
-export function make(schema?: string) {
+export function make<S extends string = "">(schema?: S) {
   const common = {
     extension: "postgis", readOnly: true, nullability: "propagate",
     ...(schema === undefined ? {} : { schema })
   } as const
   const spatial = (kind: string) => Object.assign(Pg.define({
-    name: schema === undefined ? kind : `${schema}.${kind}`,
+    name: qualify(schema, kind),
     schema: Schema.String,
     extension: "postgis",
     // PostGIS installs a geometry-to-JSON cast. Keep the driver's HEXEWKB

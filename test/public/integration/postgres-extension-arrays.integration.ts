@@ -11,12 +11,13 @@ import * as Postgis from "effect-qb/postgres/postgis"
 import * as Vector from "effect-qb/postgres/vector"
 import { runPostgres, withPostgresLock } from "./helpers.ts"
 
-test("PostgreSQL writes and reads arrays of extension scalars outside the search path", () =>
+test.each(["qb_ext_arrays", "App.Data (É)"])("PostgreSQL writes and reads extension arrays outside the search path in %s", (name) =>
   withPostgresLock(() => runPostgres(Pg.Executor.withTransaction(Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
-    yield* sql.unsafe("create schema qb_ext_arrays")
-    for (const name of ["ltree", "hstore", "postgis", "vector", "citext"]) {
-      yield* sql.unsafe(`create extension if not exists ${name} with schema qb_ext_arrays`)
+    const identifier = `"${name.replaceAll('"', '""')}"`
+    yield* sql.unsafe(`create schema ${identifier}`)
+    for (const extension of ["ltree", "hstore", "postgis", "vector", "citext"]) {
+      yield* sql.unsafe(`create extension if not exists ${extension} with schema ${identifier}`)
     }
     const installed = yield* sql.unsafe<{ extname: string, nspname: string }>(
       "select extname, nspname from pg_extension join pg_namespace on extnamespace = pg_namespace.oid"
@@ -25,7 +26,7 @@ test("PostgreSQL writes and reads arrays of extension scalars outside the search
     yield* sql.unsafe("set local search_path = pg_catalog")
     const nullableItems = Pg.Column.array({ nullableElements: true })
     const hs = Hstore.make(schema("hstore"))
-    const docs = Pg.Schema.make("qb_ext_arrays").table("docs", {
+    const docs = Pg.Schema.make(name).table("docs", {
       paths: Tree.make(schema("ltree")).column().pipe(Pg.Column.array()),
       names: Citext.make(schema("citext")).column().pipe(nullableItems),
       labels: hs.column().pipe(nullableItems, Column.nullable),
@@ -63,5 +64,5 @@ test("PostgreSQL writes and reads arrays of extension scalars outside the search
       const patch = { labels, matrix: [[null, escaped], [escaped, null]] }
       expect(yield* update.execute(patch)).toEqual([patch])
     }
-    yield* sql.unsafe("drop schema qb_ext_arrays cascade")
+    yield* sql.unsafe(`drop schema ${identifier} cascade`)
   })))))

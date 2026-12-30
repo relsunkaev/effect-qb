@@ -1,6 +1,7 @@
 import type { ColumnModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { canonicalizePostgresTypeName, comparableTypeName } from "./postgres-type-utils.js"
 import { indexKeysOf, isKnownConstraintOption, qualify, tryRenderDdlExpressionSql } from "./postgres-schema-sql.js"
+import { parseQualifiedIdentifier } from "./postgres-identifier.js"
 import { parseQualifiedNameLiteral } from "./postgres-catalog-refs.js"
 import type { CatalogModel } from "./postgres-catalog-graph.js"
 import { comparableDefault, tableExpressions, type TableExpressions } from "./postgres-default.js"
@@ -104,9 +105,11 @@ const indexShapeSignature = (
   })
 
 const resolveClass = (visible: VisibleClasses, method: string, name?: string) => {
-  if (!name || name.includes(".")) return name ?? null
-  const found = visible?.find(entry => entry.method === method && entry.name === name)
-  return found ? `${found.schemaName}.${name}` : name
+  if (!name) return null
+  const parts = parseQualifiedIdentifier(name)
+  if (!parts || parts.length !== 1) return parts ?? name
+  const found = visible?.find(entry => entry.method === method && entry.name === parts[0])
+  return found ? [found.schemaName, parts[0]] : parts
 }
 
 export const optionSignature = (option: TableOptionSpec, keys: TableExpressions, visible?: VisibleClasses) =>

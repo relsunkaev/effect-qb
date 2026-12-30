@@ -7,7 +7,17 @@ import * as Pg from "effect-qb/postgres"
 import * as Vector from "effect-qb/postgres/vector"
 import { introspectPostgresSchema } from "../../../packages/database/src/internal/postgres-introspector.js"
 import { planPostgresSchemaDiff } from "../../../packages/database/src/internal/postgres-schema-diff.js"
-import { runPostgres, withPostgresLock } from "./helpers.ts"
+import { execPostgres, runPostgres, withPostgresLock } from "./helpers.ts"
+
+test("extension schema quoting matches PostgreSQL for every keyword", async () => {
+  const keywords = await execPostgres<{ word: string, quoted: string }>(
+    "select word, quote_ident(word) as quoted from pg_get_keywords()"
+  )
+  expect(keywords.length).toBeGreaterThan(0)
+  for (const { word, quoted } of keywords) {
+    expect(Vector.make(word).type().kind).toBe(`${quoted}.vector`)
+  }
+})
 
 test("pgvector round-trips embeddings and orders neighbors with qualified distance operators", () =>
   withPostgresLock(() => runPostgres(Pg.Executor.withTransaction(Effect.gen(function*() {
@@ -69,22 +79,24 @@ test("pgvector round-trips embeddings and orders neighbors with qualified distan
     yield* sql.unsafe("drop schema qb_vector cascade")
   })))))
 
-test("vector dimensions and index classes survive catalog qualification and snapshots", () =>
+test.each(["qb_vector_types", 'My.Tools "Box"', "select"])(
+  "vector dimensions and index classes survive catalog qualification and snapshots in %s", (schema) =>
   withPostgresLock(() => runPostgres(Pg.Executor.withTransaction(Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
-    yield* sql.unsafe("create schema qb_vector_types")
-    yield* sql.unsafe("create extension vector with schema qb_vector_types")
+    const identifier = `"${schema.replaceAll('"', '""')}"`
+    yield* sql.unsafe(`create schema ${identifier}`)
+    yield* sql.unsafe(`create extension vector with schema ${identifier}`)
     const app = Pg.Schema.make("qb_vector_catalog")
     const catalog = <S extends string>(vec: Vector.Vector<S>, dimensions = 3, op: string = vec.operatorClass.cosine) =>
       Pg.Metadata.fromDiscoveredValues([app.table("documents", {
         value: vec.column(dimensions).pipe(Pg.Column.index({ method: "hnsw", operatorClass: op })),
         other: vec.column()
       })])
-    const vector = Vector.make("qb_vector_types")
+    const vector = Vector.make(schema)
     const desired = catalog(vector)
     const inspect = introspectPostgresSchema({ schemas: [app.schemaName] })
     for (const change of planPostgresSchemaDiff(desired, yield* inspect).safeChanges) yield* sql.unsafe(change.sql!)
-    yield* sql.unsafe("set local search_path = pg_catalog, qb_vector_types")
+    yield* sql.unsafe(`set local search_path = pg_catalog, ${identifier}`)
     const snapshot = Catalog.fromModel(yield* inspect)
     const visible = Catalog.toModel(Catalog.decode(Catalog.encode(snapshot)))
     expect(planPostgresSchemaDiff(desired, visible).changes).toEqual([])
@@ -102,5 +114,5 @@ test("vector dimensions and index classes survive catalog qualification and snap
     expect(planPostgresSchemaDiff(catalog(Vector.make()), hidden).changes.map(c => c.kind).sort())
       .toEqual(changedTypeAndIndex)
     yield* sql.unsafe("drop schema qb_vector_catalog cascade")
-    yield* sql.unsafe("drop schema qb_vector_types cascade")
+    yield* sql.unsafe(`drop schema ${identifier} cascade`)
   })))))

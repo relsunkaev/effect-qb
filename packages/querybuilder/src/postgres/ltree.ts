@@ -1,12 +1,13 @@
 import * as Schema from "effect/Schema"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
+import { qualify, type Qualified } from "./internal/schema-identifier.js"
 import { define, type PgType, type Routine } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
 import { binary } from "./operator.js"
 import { type as Pg, type DefinedType } from "./type.js"
 
-type Path<S extends string> = DefinedType<S extends "" ? "ltree" : `${S}.ltree`, typeof Schema.String>
-type Pattern<S extends string> = DefinedType<S extends "" ? "lquery" : `${S}.lquery`, typeof Schema.String>
+type Path<S extends string> = DefinedType<Qualified<S, "ltree">, typeof Schema.String>
+type Pattern<S extends string> = DefinedType<Qualified<S, "lquery">, typeof Schema.String>
 type Bool = ReturnType<typeof Pg.bool>
 type Int = ReturnType<typeof Pg.int4>
 type Call<S extends string, Name extends string, Args extends readonly PgType[], Result extends PgType> =
@@ -31,7 +32,7 @@ export interface Ltree<S extends string> {
 /** Qualify ltree types, functions and operators with their installation schema. */
 export function make(): Ltree<"">
 export function make<S extends string>(schema: NonEmptyStringInput<S>): Ltree<S>
-export function make(schema?: string) {
+export function make<S extends string = "">(schema?: S) {
   const common = {
     ...(schema === undefined ? {} : { schema }),
     extension: "ltree",
@@ -44,8 +45,8 @@ export function make(schema?: string) {
     schema: Schema.String,
     driverValueMapping: { selectSql: projectText }
   }
-  const path = Pg.define({ ...text, name: schema === undefined ? "ltree" : `${schema}.ltree` })
-  const pattern = Pg.define({ ...text, name: schema === undefined ? "lquery" : `${schema}.lquery` })
+  const path = Pg.define({ ...text, name: qualify(schema, "ltree") })
+  const pattern = Pg.define({ ...text, name: qualify(schema, "lquery") })
   const predicate = { ...common, left: path, right: path, result: Pg.bool() }
   const int = Pg.int4()
   const slice = { ...common, name: "subpath", returns: path } as const

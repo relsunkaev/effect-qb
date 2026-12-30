@@ -11,7 +11,8 @@ import {
 } from "../internal/datatypes/matrix.js"
 import { postgresDatatypes } from "./datatypes/index.js"
 import type { PgType } from "./internal/routine.js"
-import { checkIdentifierLength, validateIdentifier } from "./internal/schema-identifier.js"
+import { typeIdentifier } from "../internal/datatypes/postgres-type.js"
+import { validateIdentifier } from "./internal/schema-identifier.js"
 
 type PostgresSpecificDatatypes = Pick<typeof postgresDatatypes, PostgresSpecificDatatypeKey>
 
@@ -103,17 +104,20 @@ export interface DefinedType<Name extends string, Codec extends Schema.Codec<unk
   >
 }
 
-/** Use an unquoted type name, optionally qualified by its PostgreSQL schema. */
+const typeName = new RegExp(String.raw`^(${typeIdentifier})(?:\.(${typeIdentifier}))?$`)
+
+/** Use a PostgreSQL type name, optionally schema-qualified, with SQL quoting as needed. */
 const define = <const Name extends string, Codec extends Schema.Codec<unknown, unknown>>(options: {
   readonly name: NonEmptyStringInput<Name>
   readonly schema: Codec
   readonly extension?: string
   readonly driverValueMapping?: Expression.DriverValueMapping
 }): DefinedType<Name, Codec> => {
-  if (typeof options.name !== "string" || !/^[a-z_][a-z0-9_$]*(?:\.[a-z_][a-z0-9_$]*)?$/.test(options.name)) {
-    throw new TypeError("Expected a PostgreSQL type name or schema.type")
+  const parts = typeof options.name === "string" && typeName.exec(options.name)
+  if (!parts) throw new TypeError("Expected a PostgreSQL type name or schema.type")
+  for (const part of parts.slice(1)) {
+    if (part !== undefined) validateIdentifier(part.startsWith('"') ? part.slice(1, -1).replaceAll('""', '"') : part)
   }
-  for (const part of options.name.split(".")) checkIdentifierLength(part)
   if (options.extension !== undefined) validateIdentifier(options.extension)
   if (!Schema.isSchema(options.schema)) throw new TypeError("Expected a type codec")
   // The stored shape is a phantom on the witness so columns, casts and

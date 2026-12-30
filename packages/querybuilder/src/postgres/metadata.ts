@@ -1,3 +1,5 @@
+export { renderIdentifier } from "./internal/schema-identifier.js"
+
 export {
   fromDiscoveredValues,
   isTableDefinition,

@@ -92,9 +92,10 @@ it a selectable source. Pull preserves existing typed view declarations.
 For PostgreSQL text search, pgvector, PostGIS, ltree, hstore and citext,
 `pull` imports only the modules used in each generated file. For example,
 an embedding stored as `tools.vector(3)` becomes `Vector.make("tools").column(3)`
-with an import from `effect-qb/postgres/vector`. Pull checks type ownership in
-the database and leaves extension installation to your migrations. Unknown
-types and extension schemas that require quoted names use custom columns.
+with an import from `effect-qb/postgres/vector`. A quoted schema like
+`"My.Tools".vector(3)` becomes `Vector.make("My.Tools").column(3)`. The dot
+belongs to the schema name. Pull checks type ownership in the database,
+uses custom columns for unknown types and leaves installation to your migrations.
 
 Run `effectdb push --dry-run` after a pull. An unchanged schema should report
 `planned changes: none`.

@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
+import { qualify, type Qualified } from "./internal/schema-identifier.js"
 import { type as Type } from "../standard/type.js"
 import type { PgType, Routine } from "./internal/routine.js"
 import { binary } from "./operator.js"
@@ -34,7 +35,7 @@ const mapping = {
   selectSql: (sql: string) => `(${sql})::pg_catalog.jsonb`
 }
 
-type Store<S extends string> = DefinedType<S extends "" ? "hstore" : `${S}.hstore`, typeof entries>
+type Store<S extends string> = DefinedType<Qualified<S, "hstore">, typeof entries>
 type Text = ReturnType<typeof Type.text>
 type Bool = ReturnType<typeof Pg.bool>
 type Operator<S extends string, Op extends string, Right extends PgType, Result extends PgType> =
@@ -56,9 +57,9 @@ export interface Hstore<S extends string> {
 /** Qualify the type and all operators for an hstore installation outside the search path. */
 export function make(): Hstore<"">
 export function make<S extends string>(schema: NonEmptyStringInput<S>): Hstore<S>
-export function make(schema?: string) {
+export function make<S extends string = "">(schema?: S) {
   const store = Pg.define({
-    name: schema === undefined ? "hstore" : `${schema}.hstore`,
+    name: qualify(schema, "hstore"),
     extension: "hstore",
     schema: entries,
     driverValueMapping: mapping

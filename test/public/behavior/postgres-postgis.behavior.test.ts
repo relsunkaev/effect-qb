@@ -48,7 +48,8 @@ test("PostGIS preserves spatial types in SQL and returns strings for standalone 
 })
 
 test("PostGIS rejects invalid schemas, coordinates and mixed spatial operands before rendering", () => {
-  for (const name of ["", "two.schemas", 'my"schema', "a".repeat(64)]) {
+  expect(Postgis.make("My GIS").geometry.type().kind).toBe('"My GIS".geometry')
+  for (const name of ["", "a\0b", "a".repeat(64), "é".repeat(32)]) {
     expect(() => Postgis.make(name)).toThrow(TypeError)
   }
   for (const value of [Infinity, NaN, 181, -181]) expect(() => geography.point(value, 0)).toThrow(RangeError)

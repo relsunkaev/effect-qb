@@ -49,7 +49,8 @@ test("ltree keeps native SQL types up to the driver boundary", () => {
 })
 
 test("ltree validates the schema, operand types and both subpath arities", () => {
-  for (const name of ["", "two.schemas", 'my"schema', "a".repeat(64)]) {
+  expect(Ltree.make("two.schemas").patternType().kind).toBe('"two.schemas".lquery')
+  for (const name of ["", "a\0b", "a".repeat(64), "é".repeat(32)]) {
     expect(() => Ltree.make(name)).toThrow(TypeError)
   }
   expect(() => tree.matches(sections.path, sections.path as never)).toThrow("extensions.lquery")

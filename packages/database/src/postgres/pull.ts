@@ -6,7 +6,7 @@ import { renderSequenceExpression as renderManagedSequence } from "../internal/p
 import { sameView, renderView } from "../internal/postgres-view.js"
 import { columnType, comparableOptions, tableShapeSignature } from "../internal/postgres-table-signature.js"
 import { tableDependencyGraph, cyclicComponents, dependencies, type CatalogModel } from "../internal/postgres-catalog-graph.js"
-import { countTableReferences, extractSequenceReference, inferTypeNameFromDdl, objectKey as schemaObjectKey, parseQualifiedNameLiteral } from "../internal/postgres-catalog-refs.js"
+import { catalogName, countTableReferences, extractSequenceReference, inferTypeNameFromDdl, objectKey as schemaObjectKey } from "../internal/postgres-catalog-refs.js"
 import * as Effect from "effect/Effect"
 import * as Graph from "effect/Graph"
 import * as Option from "effect/Option"
@@ -16,7 +16,7 @@ import { Datatypes } from "effect-qb/postgres"
 import type { ColumnModel, EnumModel, TableModel, DdlExpressionLike, IndexKeySpec, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { defaultConstraintName, indexKeysOf, tryRenderDdlExpressionSql } from "../internal/postgres-schema-sql.js"
 import { parseQualifiedIdentifier } from "../internal/postgres-identifier.js"
-import { tableKey, renderDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
+import { tableKey, renderIdentifier as renderSqlIdentifier, renderDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
 import type { DiscoveredSourceSchema, SourceBinding, SourceDeclaration } from "../internal/postgres-source-discovery.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "../internal/postgres-type-utils.js"
 import { runNodePath, runNodePlatform } from "../internal/node-platform.js"
@@ -80,13 +80,6 @@ const indent = (value: string, spaces = 2): string =>
 
 const renderStringLiteral = (value: string): string =>
   JSON.stringify(value)
-
-const safeUnquotedSqlIdentifier = /^[a-z_][a-z0-9_$]*$/
-
-const renderSqlIdentifier = (value: string): string =>
-  safeUnquotedSqlIdentifier.test(value)
-    ? value
-    : `"${value.replaceAll("\"", "\"\"")}"`
 
 const renderQualifiedDdlType = (
   schemaName: string | undefined,
@@ -252,9 +245,7 @@ const renderQueryTypeName = (
     if (expression !== undefined) {
       return `${expression}.type()`
     }
-    const qualified = schemaName === undefined || schemaName === "public"
-      ? kind
-      : `${schemaName}.${kind}`
+    const qualified = renderQualifiedDdlType(schemaName, kind)
     return `${PG_ALIAS}.Type.enum(${renderStringLiteral(qualified)})`
   }
   if (normalized.endsWith("[]")) {
@@ -342,7 +333,7 @@ const renderCastTarget = (
       return `${PG_ALIAS}.Type.array(${renderCastTarget(record.arrayOf, context)})`
     }
     if (typeof record.schema === "string" && typeof record.name === "string") {
-      const qualified = `${record.schema}.${record.name}`
+      const qualified = `${renderSqlIdentifier(catalogName(record.schema))}.${renderSqlIdentifier(catalogName(record.name))}`
       if (Array.isArray(record.config) && record.config.length > 0) {
         return `${PG_ALIAS}.Type.custom(${renderStringLiteral(`${qualified}(${record.config.join(", ")})`)})`
       }
@@ -365,9 +356,9 @@ const renderQueryTypeExpression = (
   column: ColumnModel,
   context: RenderContext | ExpressionRenderContext
 ): string => {
-  const normalized = normalizeType(column.ddlType)
-  if (normalized.endsWith("[]")) {
-    const elementType = normalized.slice(0, -2)
+  const ddlType = column.ddlType.trim()
+  if (ddlType.endsWith("[]")) {
+    const elementType = ddlType.slice(0, -2)
     const elementColumn = {
       ...column,
       ddlType: elementType,
@@ -378,12 +369,10 @@ const renderQueryTypeExpression = (
     return `${PG_ALIAS}.Type.array(${renderQueryTypeExpression(elementColumn, context)})`
   }
   if (column.typeKind === "e" || ("enumKeys" in context && context.enumKeys.has(schemaObjectKey(column.typeSchema, column.dbTypeKind)))) {
-    const typeName = column.typeSchema === undefined || column.typeSchema === "public"
-      ? column.dbTypeKind
-      : `${column.typeSchema}.${column.dbTypeKind}`
+    const typeName = renderQualifiedDdlType(column.typeSchema, column.dbTypeKind)
     return `${PG_ALIAS}.Type.enum(${renderStringLiteral(typeName)})`
   }
-  return renderQueryTypeName(normalized)
+  return renderQueryTypeName(ddlType)
 }
 
 const renderQueryColumnReference = (
@@ -1072,11 +1061,6 @@ const schemaNameOfTable = (table: TableModel): string =>
 const schemaNameOfEnum = (enumType: EnumModel): string =>
   enumType.schemaName ?? "public"
 
-const inferSchemaNameFromDdl = (ddlType: string): string | undefined => {
-  const withoutParams = ddlType.trim().replace(/\(.+\)$/, "").replace(/\[\]$/, "")
-  return parseQualifiedNameLiteral(withoutParams)?.schemaName
-}
-
 const runtimeTagOfColumn = (column: ColumnModel): string | undefined => {
   if (normalizeType(column.ddlType).endsWith("[]")) {
     return "array"
@@ -1113,7 +1097,7 @@ const makeDerivedColumn = (
   context: RenderContext,
   ddlType: string
 ): ColumnModel => {
-  const schemaName = inferSchemaNameFromDdl(ddlType) ?? column.typeSchema
+  const schemaName = inferTypeNameFromDdl(ddlType).schemaName ?? column.typeSchema
   const dbTypeKind = inferPostgresTypeKind(ddlType)
   return {
     ...column,
@@ -1164,11 +1148,9 @@ const renderExtensionColumn = (column: ColumnModel, { extensions, useModule }: R
     const search = useModule("full-text")
     return { code: `${search}.${kind === "tsvector" ? "vectorColumn" : "queryColumn"}()`, defaultDdlType: kind }
   }
-  // Pg.Type.define accepts unquoted PostgreSQL identifiers.
-  if (!safeUnquotedSqlIdentifier.test(schema)) return
   const owner = extensions?.find(ext => ext.schemaName === schema && ext.types?.includes(kind))?.name
   const make = (path: keyof typeof extensionModules) => `${useModule(path)}.make(${renderStringLiteral(schema)})`
-  const defaultDdlType = `${schema}.${kind}`
+  const defaultDdlType = `${renderSqlIdentifier(schema)}.${kind}`
   if (owner === "vector" && kind === "vector") {
     const size = /\((\d+)\)$/.exec(column.ddlType)?.[1]
     return {

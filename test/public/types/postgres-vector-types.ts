@@ -4,6 +4,18 @@ import * as Vector from "effect-qb/postgres/vector"
 import * as My from "effect-qb/mysql"
 import * as Sq from "effect-qb/sqlite"
 
+const quoted = Vector.make('My.Tools "Box"')
+const quotedType: '"My.Tools ""Box""".vector' = quoted.type().kind
+const quotedClass: '"My.Tools ""Box""".vector_cosine_ops' = quoted.operatorClass.cosine
+const keyword: '"select".vector' = Vector.make("select").type().kind
+declare const tenant: `tenant_${string}`
+const tenantType = Vector.make(tenant).type()
+const tenantTypes: (typeof tenantType.kind)[] = ["tenant_1.vector", '"tenant_A".vector']
+const plain = Table.make("other", { value: Vector.make('my.tools "Box"').column(3) })
+// @ts-expect-error Quoted installation schemas preserve case.
+quoted.l2Distance(plain.value, [1, 2, 3])
+void [quotedType, quotedClass, keyword, tenantTypes]
+
 const vec = Vector.make("search")
 const docs = Table.make("documents", {
   id: Column.int(),

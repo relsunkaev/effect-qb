@@ -51,7 +51,8 @@ test("hstore transports records only at the result boundary and validates decode
 })
 
 test("hstore rejects invalid identifiers, operands and text that cannot round-trip", () => {
-  for (const schema of ["", "a.b", "a".repeat(64)]) expect(() => Hstore.make(schema)).toThrow()
+  expect(Hstore.make("a.b").type().kind).toBe('"a.b".hstore')
+  for (const schema of ["", "a\0b", "a".repeat(64), "é".repeat(32)]) expect(() => Hstore.make(schema)).toThrow()
   expect(() => hs.get(items.name as never, "color")).toThrow("extensions.hstore argument")
   for (const invalid of [
     [], new Date(), "a=>b", { a: 1 }, { a: undefined }, { a: "bad\0text" }, { ["\ud800"]: "bad" }

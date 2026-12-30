@@ -12,7 +12,7 @@ export const postgresColumnType = (dbType: Expression.DbType.Any, ddlType?: stri
 
 // Column-derived casts can include schema-qualified names, quoted enum or
 // domain identifiers, numeric modifiers and array dimensions.
-const typeIdentifier = String.raw`(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")`
+export const typeIdentifier = String.raw`(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")`
 const parameterTypeName = new RegExp(
   String.raw`^(?:${typeIdentifier}(?:\.${typeIdentifier})?|double precision|(?:character|bit) varying|time(?:stamp)? (?:with|without) time zone)(?:\(\d+(?:,\s*-?\d+)?\))?(?:\[\])*$`,
   "i"

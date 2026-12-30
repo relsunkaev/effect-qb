@@ -47,9 +47,11 @@ test("pull requires evidence that the exact type belongs to the extension, inclu
   const typed = (await planFor(model.tables, model.extensions)).updates[0]!.after
   expect(typed).toContain('import * as Vector_2 from "effect-qb/postgres/vector"')
   expect(typed).toContain('Vector_2.make("tools").column(3)')
+  const quoted = (await planFor([embedding("Mixed Case")], [{ ...vector, schemaName: "Mixed Case" }])).updates[0]!.after
+  expect(quoted).toContain('Vector_2.make("Mixed Case").column(3)')
   for (const [schema, ext] of [
     ["other", vector], ["tools", installed], ["tools", { ...installed, types: ["halfvec"] }],
-    ["tools", { ...vector, name: "unrelated" }], ["Mixed Case", { ...vector, schemaName: "Mixed Case" }]
+    ["tools", { ...vector, name: "unrelated" }], ["mixed case", { ...vector, schemaName: "Mixed Case" }]
   ] as const) {
     const generic = (await planFor([embedding(schema)], [ext])).updates[0]!.after
     expect(generic).not.toContain("effect-qb/postgres/vector")

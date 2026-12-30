@@ -53,7 +53,8 @@ test("citext columns, casts and literal comparisons report the installation requ
 })
 
 test("citext rejects invalid type qualifiers and mismatched SQL operands", () => {
-  for (const name of ["", "two.schemas", 'my"schema', "a".repeat(64)]) {
+  expect(Citext.make('my"schema').type().kind).toBe('"my""schema".citext')
+  for (const name of ["", "a\0b", "a".repeat(64), "é".repeat(32)]) {
     expect(() => Citext.make(name)).toThrow(TypeError)
   }
   const ordinary = Table.make("ordinary", { display: Column.text() })

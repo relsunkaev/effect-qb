@@ -56,11 +56,14 @@ test("vector uses the same dimension and coordinate checks for inserts, targets 
 })
 
 test("vector guards untyped dimensions, installation schemas and SQL operands", () => {
+  expect(Vector.make("schema;select").type().kind).toBe('"schema;select".vector')
+  expect(Vector.make("select").type().kind).toBe('"select".vector')
+  expect(Vector.make('a.b"c').operatorClass.cosine).toBe('"a.b""c".vector_cosine_ops')
   for (const size of [0, -1, 16001, 1.5, Infinity, NaN, "3)"]) {
     expect(() => Vector.column(size as number)).toThrow(RangeError)
   }
   expect(() => Vector.column(16000)).not.toThrow()
-  for (const schema of ["", "two.schemas", "schema;select", "a".repeat(64)]) {
+  for (const schema of ["", "a\0b", "a".repeat(64), "é".repeat(32)]) {
     expect(() => Vector.make(schema)).toThrow(TypeError)
   }
   expect(() => vec.innerProduct(docs.id as unknown as typeof docs.embedding, [1, 2, 3])).toThrow(TypeError)

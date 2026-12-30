@@ -26,9 +26,15 @@ For PostGIS, the generated column keeps the shape and coordinate system
 through `Pg.Column.ddlType`. Extension arrays retain their declared dimensions
 and allow null elements. PostgreSQL does not enforce the declared array rank.
 
-Pull checks the type's extension membership before choosing a codec. It uses
-a custom column for unknown types and for extension schemas that require
-quoted names. A trigram index on ordinary text needs no special column import.
+Pass the schema name to `make` exactly as it appears in the PostgreSQL catalog.
+For example, `Vector.make('My.Tools "Box"').column(3)` renders
+`"My.Tools ""Box""".vector(3)`. Pull generates the same call and keeps the
+schema on vector index operator classes. PostgreSQL also requires quotes
+around keywords such as `select`, which `make` adds automatically.
+
+Pull checks the type's extension membership before choosing a codec. Unknown
+types use custom columns. A trigram index on ordinary text needs no special
+column import.
 
 Preview the file changes, apply them, then check for drift against the same
 database with these commands.
@@ -172,7 +178,8 @@ const read = Query.select({ id: keys.id, other: Cast.to("13", key) }).pipe(
 type Row = Query.ResultRow<typeof read> // { readonly id: number, readonly other: number }
 ```
 
-Use an unquoted lowercase name such as `token` or `search.token`. For
-extension-provided types, set `extension` on the definition. The codec
+The `name` in `Pg.Type.define` is a SQL type name. Use `token`, `search.token`
+or SQL quoting such as `'"My.Tools"."Token"'`. For extension-provided
+types, set `extension` on the definition. The codec
 decodes the value returned by the driver and encodes application values on
 write. Use `driverValueMapping` for driver-specific transport conversions.

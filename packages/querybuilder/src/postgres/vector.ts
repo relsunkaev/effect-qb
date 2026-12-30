@@ -4,12 +4,12 @@ import type { StoredJson } from "../internal/json/storage.js"
 import { normalizeDbValue } from "../internal/runtime/normalize.js"
 import * as Scalar from "../internal/scalar.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
+import { qualify, type Qualified } from "./internal/schema-identifier.js"
 import { define, type Inputs, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
 import { binary } from "./operator.js"
 import { type as Pg, type DefinedType } from "./type.js"
 
-type Qualified<S extends string, Name extends string> = S extends "" ? Name : `${S}.${Name}`
 export interface Embedding<S extends string, N extends number | undefined = number | undefined>
   extends DefinedType<Qualified<S, "vector">, Schema.Codec<readonly number[], string>> {
   readonly dimensions: N
@@ -95,10 +95,8 @@ const checked = <S extends string, Name extends string>(
 export function make(): Vector<"">
 export function make<S extends string>(schema: NonEmptyStringInput<S>): Vector<S>
 export function make<S extends string = "">(schema?: S): Vector<S> {
-  const qualify = <Name extends string>(name: Name) =>
-    (schema === undefined ? name : `${schema}.${name}`) as NonEmptyStringInput<Qualified<S, Name>>
   const witness = <N extends number | undefined>(dimensions: N): Embedding<S, N> => Object.assign(Pg.define({
-    name: qualify("vector"),
+    name: qualify(schema, "vector"),
     extension: "vector",
     schema: Schema.fromJsonString(Schema.Array(element).check(Schema.isBetweenLength(dimensions ?? 1, dimensions ?? 16000))),
     // PostgreSQL drivers may request the extension's opaque binary format.
@@ -133,10 +131,10 @@ export function make<S extends string = "">(schema?: S): Vector<S> {
     negativeInnerProduct: checked(binary({ ...operands, operator: "<#>" })),
     innerProduct: checked(define({ ...common, name: "inner_product", parameters: [operand, operand], returns: operands.result })),
     operatorClass: {
-      l2: qualify("vector_l2_ops"),
-      l1: qualify("vector_l1_ops"),
-      cosine: qualify("vector_cosine_ops"),
-      innerProduct: qualify("vector_ip_ops")
+      l2: qualify(schema, "vector_l2_ops"),
+      l1: qualify(schema, "vector_l1_ops"),
+      cosine: qualify(schema, "vector_cosine_ops"),
+      innerProduct: qualify(schema, "vector_ip_ops")
     }
   }
 }

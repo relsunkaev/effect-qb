@@ -6,6 +6,7 @@ import * as SqlSchema from "effect/sql/SqlSchema"
 import * as Schema from "effect/Schema"
 
 import { SchemaExpression } from "effect-qb/postgres"
+import { renderIdentifier } from "effect-qb/postgres/metadata"
 import type { ColumnModel, DomainModel, EnumModel, TableModel, ReferentialAction, TableOptionSpec } from "effect-qb/postgres/metadata"
 import type { CatalogModel } from "./postgres-catalog-graph.js"
 import type { FilterConfig } from "./postgres-config.js"
@@ -296,7 +297,7 @@ const qualifiedName = (
 ): string =>
   schemaName === "pg_catalog"
     ? objectName
-    : `${schemaName}.${objectName}`
+    : `${renderIdentifier(schemaName)}.${renderIdentifier(objectName)}`
 
 const makeColumnModel = (row: ColumnRow): ColumnModel => ({
   name: row.column_name,
