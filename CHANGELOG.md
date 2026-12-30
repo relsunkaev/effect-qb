@@ -6,35 +6,16 @@ All notable changes to this project are documented here.
 
 ## 0.30.1 - 2026-12-30
 
+### Debugging and packaging
+
+- Both packages include source maps and the original TypeScript files. Run Node with `--enable-source-maps` to see TypeScript locations in stack traces.
+- `effect-db` now preserves individual ES modules, so application bundlers can remove unused code. All public imports stay the same. Only the `effectdb` CLI is bundled and minified.
+- Install matching versions with `bun add effect-qb@0.30.1 effect-db@0.30.1`. Applications that only use the query builder can install `effect-qb` alone.
+
 ### Fixes
 
-- fix(querybuilder): keep exported column types portable and compact
-- fix(effect-db): avoid import name collisions across PostgreSQL pulls
-- fix(packaging): resolve the local compiler during standalone pack
-
-### Docs
-
-- docs: describe the shared TSRS build and test workflow
-- docs(packaging): explain source maps and CLI bundling
-
-### Tests
-
-- test(packaging): check an inferred column across declaration emit
-- test(packaging): verify installed source maps and module boundaries
-
-### Build
-
-- build: compile packages and check declarations with tsrs
-- build(querybuilder): emit source maps for published modules
-- build(database): preserve modules and minify only the CLI
-
-### CI
-
-- ci: use tsrs for type checks and benchmarks except trace generation
-
-### Chores
-
-- chore(beads): record TSRS build and CI verification
+- Exporting a value inferred from `Query.column(...)` now preserves its column name through TypeScript declaration emit.
+- `effectdb pull` avoids duplicate imports when a schema already uses names such as `Pg`, `Column` or `ForeignKey`. Repeated pulls reuse the generated aliases.
 
 ## 0.30.0 - 2026-12-30
 
