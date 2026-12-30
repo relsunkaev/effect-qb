@@ -23,7 +23,7 @@ export const writeDialectFixtures = async (dir: string) => {
     const name = path.replace("./", "dialect-").replaceAll("/", "-")
     const source = `import * as D from "effect-qb${path.slice(1)}"`
     const producer = [source]
-    // Compare the consumer's inferred type to the original tsgo declaration
+    // Compare the consumer's inferred type to the original declaration
     // beside the JavaScript. Checking the public type against itself would
     // miss a signature that was already widened by the package build.
     const original = "./node_modules/effect-qb/" + entry.import.replace(/^\.\//, "")

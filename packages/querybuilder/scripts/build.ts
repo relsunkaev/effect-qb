@@ -10,9 +10,8 @@ const main = async () => {
   await mkdir(distDir, { recursive: true })
 
   const proc = Bun.spawn([
-    "bunx",
-    "tsgo",
-    // Parallel emit in the pinned preview can omit namespace imports in .d.ts files.
+    join(cwd, "..", "..", "node_modules", ".bin", "tsrs"),
+    // Keep declaration output deterministic across builds.
     "--singleThreaded",
     "-p",
     "tsconfig.build.json"

@@ -2995,8 +2995,8 @@ bun run test:integration
 bun run test:pack
 ```
 
-This repository uses Bun and `tsgo`. Do not add `tsc`-based scripts or docs
-unless there is a specific reason.
+The workspace uses Bun and TSRS for builds and type checks. Only the
+optional [compiler trace](docs/dsl-ownership.md#compiler-measurements) uses `tsgo`.
 
 The integration command uses Docker for PostgreSQL 16 and MySQL 8.4. Its
 PostgreSQL fixture includes a checksum-pinned build of
@@ -3011,12 +3011,7 @@ The main test areas are:
 - `test/internal/types`
 - public integration tests for concrete executors
 
-For README edits that add TypeScript snippets, run:
-
-```sh
-bun run generate:readme-types
-bunx tsgo -p tsconfig.type-tests.json
-```
+`bun run test:types` regenerates the README examples before checking them.
 
 #### Query inference benchmark
 
@@ -3031,14 +3026,14 @@ that narrows the inferred result row.
 | Precompute the column keys that prove a joined row exists | 6 | 67 → 57 ms | 117,548 → 105,472 |
 | | 24 | 169 → 153 ms | 324,445 → 311,785 |
 
-Each timing compares revisions measured together with `tsgo 7.0.0-dev.20260707.2`,
+These historical timings compare revisions measured together with `tsgo 7.0.0-dev.20260707.2`,
 strict checking, `exactOptionalPropertyTypes`, and `skipLibCheck`. The first
 comparison used five runs per revision. The second used three alternating
 batches per revision, each with five runs. Times are medians within each batch
 and across batches. [First comparison](https://github.com/relsunkaev/effect-qb/compare/a2e3981c...e65a1439)
 · [Second comparison](https://github.com/relsunkaev/effect-qb/compare/e65a1439...199676a1)
 
-`bun run test:budgets` checks 15 compiler workloads. Alongside the original
+`bun run test:budgets` checks 15 compiler workloads with TSRS. Alongside the original
 five, it measures query composition, nesting, MySQL error narrowing, wide
 schemas, deep JSON paths, bulk inserts, complex mutations, nested CTEs,
 public imports and consumer declaration generation. It also checks package

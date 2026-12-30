@@ -16,7 +16,7 @@ const reserved = new Set([
  * name for the callable itself. Otherwise declaration emit expands its
  * signature, including private symbols and sometimes a whole query plan.
  *
- * Keep tsgo's original declarations as the source of every signature. The
+ * Keep the emitted declarations as the source of every signature. The
  * public declarations only name them, without rebuilding overloads from
  * Parameters/ReturnType or adding wrappers to the JavaScript bundle.
  */
@@ -26,7 +26,7 @@ export const emitDialectDeclarations = async (dist: string) => {
     const target = join(dist, "public", entry.replace(/\.js$/, ".d.ts"))
     const specifier = JSON.stringify(relative(dirname(target), source).replaceAll("\\", "/"))
     const original = await Bun.file(source.replace(/\.js$/, ".d.ts")).text()
-    // Follow only the namespace re-exports produced by tsgo. Other exports
+    // Follow only the emitted namespace re-exports. Other exports
     // (including classes, type aliases and unique symbols) pass through.
     const modules = new Map<string, string>()
     for (const match of original.matchAll(/^export\s+\*\s+as\s+(\w+)\s+from\s+["']([^"']+)["']/gm)) {

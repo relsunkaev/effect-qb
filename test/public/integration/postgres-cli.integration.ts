@@ -1735,7 +1735,7 @@ const labels: Table.InsertOf<typeof places>["labels"] = { rating: 5 }
       compilerOptions: { strict: true, exactOptionalPropertyTypes: true, skipLibCheck: true, noEmit: true, module: "NodeNext" },
       include: ["src/**/*.ts", "consumer.ts"]
     }))
-    await Bun.$`bunx tsgo -p ${workspace}`
+    await Bun.$`bunx --no-install tsrs -p ${workspace}`
     await assertIdempotentPullPush(config)
     const { items } = await import(join(workspace, "src", `${names[0]}.schema.ts`))
     const distance = Vector.make(schema).l2Distance(items.embedding, [1, 2, 3])

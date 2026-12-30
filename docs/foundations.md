@@ -31,7 +31,7 @@ independently of the code they measure.
 1. Run `bun install --frozen-lockfile` and `bun run build`.
 2. Run `bun test --coverage` and `bun run test:types` for behavior, public
    inference and production code under Node.
-3. Run `GOMAXPROCS=2 bun run test:budgets`. Keep the five historical workloads
+3. Run `bun run test:budgets`. Keep the five historical workloads
    intact. Measure composition, nesting, MySQL errors, wide schemas, deep JSON,
    bulk inserts, complex mutations, nested CTEs, public imports and declaration
    generation separately. Record five-sample medians for compiler check time,

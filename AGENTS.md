@@ -15,11 +15,11 @@ Default to using Bun instead of Node.js.
 
 ## TypeScript
 
-This project should use `tsgo` for TypeScript compilation and typechecking.
+Use TSRS for builds, type checks and benchmarks. Reserve `tsgo` for the
+optional query benchmark trace.
 
-- Use `bunx tsgo` instead of `tsc`
-- Use `bunx tsgo -p <tsconfig>` for project typechecks
-- Prefer existing repo scripts that already invoke `tsgo`
+- Prefer `bun run build` and `bun run test:types` for the workspace
+- Use `bunx --no-install tsrs -p <tsconfig>` for individual projects
 - Do not introduce new `tsc`-based scripts or documentation unless there is a specific, documented reason
 - Assess readability through the human reading path: visual hierarchy,
   navigation, skimmability, and flow. Flattening composition alone is not a

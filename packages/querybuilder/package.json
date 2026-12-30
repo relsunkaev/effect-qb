@@ -135,11 +135,10 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
-    "prepack": "bun run build && bunx tsgo -p tsconfig.declarations.json"
+    "prepack": "bun run build && tsrs -p tsconfig.declarations.json"
   },
   "devDependencies": {
-    "@types/bun": "latest",
-    "@typescript/native-preview": "^7.0.0-dev.20260707.2"
+    "@types/bun": "latest"
   },
   "dependencies": {
     "pgsql-ast-parser": "^12.0.2"
