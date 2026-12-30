@@ -27,7 +27,7 @@ import type {
   GuaranteedSourceNamesInFacts,
   PredicateState
 } from "../predicate/analysis.js"
-import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext } from "../predicate/context.js"
+import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext, UnconstrainedPresence } from "../predicate/context.js"
 import type { FormulaOfPredicate } from "../predicate/normalize.js"
 import type { ColumnKey, ColumnKeyOfAst, PredicateKeyOfAst } from "../predicate/key.js"
 import type { PredicateFormula, TrueFormula } from "../predicate/formula.js"
@@ -1566,9 +1566,20 @@ type PresenceWitnessKeysOfSelection<Selection> = Selection extends Expression.An
       }[keyof Selection]
     : never
 
+// Read the unbound flags once. Constructing each bound column would also
+// instantiate brands and JSON navigation for fields the query never reads.
+type NonNullFieldNames<Fields extends Record<string, Expression.Any>> = {
+  [K in keyof Fields]-?: Expression.NullabilityOf<Fields[K]> extends "never" ? K : never
+}[keyof Fields] & string
+
 export type PresenceWitnessKeysOfSource<Source extends SourceLike> =
   Source extends TableLike<any, any>
-    ? PresenceWitnessKeysOfSelection<Source[typeof RowSet.TypeId]["selection"]>
+    ? Source[typeof Table.TypeId] extends {
+        readonly kind: "schema" | "alias"
+        readonly fields: infer Fields extends Record<string, Expression.Any>
+      }
+      ? ColumnKey<TableNameOf<Source>, NonNullFieldNames<Fields>>
+      : PresenceWitnessKeysOfSelection<Source[typeof RowSet.TypeId]["selection"]>
     : Source extends { readonly columns: infer Columns }
       ? PresenceWitnessKeysOfSelection<Columns>
       : never
@@ -1974,7 +1985,13 @@ type AbsentSourceNamesInScope<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
-> = ExpandAbsentSourceNames<Available, DirectlyAbsentSourceNames<Available, Assumptions, Facts>>
+> = ExpandAbsentSourceNames<Available,
+  [KnownGuaranteedNullKeys<Facts>] extends [never]
+    ? UnconstrainedPresence<FactsOfFormula<Assumptions>, Available[keyof Available]["_presentFormula"]> extends true
+      ? never
+      : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
+    : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
+>
 
 type RequiredSourceNamesInScope<
   Available extends Record<string, RowSet.AnySource>,
