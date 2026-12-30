@@ -76,10 +76,13 @@ const isPostgresModule = (value: string): boolean =>
 const isStandardModule = (value: string): boolean =>
   value === "effect-qb" || value === "#standard"
 
+const unwrapChain = (expression: Expression): Expression =>
+  expression.type === "ChainExpression" ? expression.expression : expression
+
 const unwrapPipeRoot = (expression: Expression): Expression => {
-  let current = expression
+  let current = unwrapChain(expression)
   while (current.type === "CallExpression" && isMember(current.callee) && current.callee.property.name === "pipe") {
-    current = current.callee.object
+    current = unwrapChain(current.callee.object)
   }
   return current
 }
@@ -105,8 +108,9 @@ const isTable = (owner: Expression, imports: DiscoveryImportInfo): boolean =>
     : isNamespaceMember(owner, "Table", imports.standardNamespaceAliases)
 
 const isTableClass = (expression: Expression, imports: DiscoveryImportInfo): boolean => {
-  if (expression.type !== "CallExpression" || expression.callee.type !== "CallExpression") return false
-  const target = expression.callee.callee
+  const root = unwrapChain(expression)
+  if (root.type !== "CallExpression" || root.callee.type !== "CallExpression") return false
+  const target = root.callee.callee
   return isMember(target) && target.property.name === "Class" && isTable(target.object, imports)
 }
 
@@ -124,6 +128,8 @@ const declarationKind = (
   }
   if (!isMember(target)) return undefined
   const { object: owner, property: { name: member } } = target
+  // A piped enum can build another declaration. Visit its arguments before deciding.
+  if (member === "enum" && root !== expression) return undefined
   if (member === "make" && isTable(owner, imports)) return { kind: "tableFactory" }
   if (member === "make" || member === "fromSql") {
     if (owner.type === "Identifier" ? imports.constructors.get(owner.name) === "View"
