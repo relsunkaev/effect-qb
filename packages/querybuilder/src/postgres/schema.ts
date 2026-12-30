@@ -56,7 +56,11 @@ type AttachedNames<C extends Casing.Settings, S extends string, T extends BaseTa
 export type SchemaNamespace<SchemaName extends string, C extends Casing.Settings = undefined> = Pipeable & {
   readonly schemaName: SchemaName
   // Keep TableDefinition explicit in the result for portable consumer declarations.
-  readonly table: <Name extends string, Fields extends TableFieldMap, const Options extends BaseTable.DeclaredTableOptions>(
+  readonly table: <
+    Name extends string,
+    Fields extends TableFieldMap,
+    const Options extends BaseTable.CheckedOptions<SchemaTable<Name, Fields, SchemaName, C>, Options>
+  >(
     name: LogicalIdentifier<C, "tables", Name> & NoInfer<TableNames<C, Fields>>,
     fields: Fields & BaseTable.NonEmptyFieldMap<Fields, Name, SchemaName> & ValidatePostgresSchemaFields<Fields>,
     ...options: BaseTable.DeclaredOptionInputs<SchemaTable<Name, Fields, SchemaName, C>, Options>

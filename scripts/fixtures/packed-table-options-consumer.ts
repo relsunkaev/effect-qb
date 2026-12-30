@@ -1,7 +1,15 @@
 import { Query, Scalar, Table } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import * as Sq from "effect-qb/sqlite"
-import { label, labels, revisions, translations } from "./dist/table-options.js"
+import { catalogEntries, indexedEntries, label, labels, revisions, translations } from "./dist/table-options.js"
+
+declare const indexed: boolean
+const entries = catalogEntries(indexed)
+const note: Table.UpdateOf<typeof entries> = { note: null }
+const unkeyed: Table.UpdateOf<ReturnType<typeof indexedEntries>> = { id: 2 }
+Query.upsert(entries, { id: 1 }, "id")
+// @ts-expect-error conditional spreads preserve read-only keys through declaration emit
+const changedId: Table.UpdateOf<typeof entries> = { id: 2 }
 
 const value: Scalar.RuntimeOf<typeof label> = "Active"
 // @ts-expect-error The exported column retains its text type.

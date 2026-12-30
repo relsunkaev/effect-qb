@@ -162,7 +162,7 @@ type FieldColumnList<Fields extends TableFieldMap> = readonly [FieldColumnName<F
 // through every selector whenever an option was used.
 export interface SchemaTableDefinition extends AnyTable {
   readonly columns: Readonly<Record<string, AnyBoundColumn>>
-  readonly [TypeId]: TableState<any, any, any, "schema", any, any>
+  readonly [TypeId]: TableState<any, TableFieldMap, any, "schema", any, any>
   readonly [DeclaredOptionsSymbol]: readonly TableOptionSpec[]
 }
 type LooseTableSelection = any
@@ -361,10 +361,11 @@ type OptionLabel<Spec> = Spec extends { readonly kind: "index" }
   ? `index:${LiteralName<Spec>}`
   : `constraint:${LiteralName<Spec>}` | (Spec extends { readonly kind: "primaryKey" } ? "primaryKey" : never)
 type NamesIn<Label, Kind extends string> = Label extends `${Kind}:${infer Name}` ? Name : never
+type LabelKeys<Labels> = string extends keyof NonNullable<Labels> ? never : keyof NonNullable<Labels> & string
 export type DeclaredNames<Table extends AnyTable> =
   Table extends { readonly [options]: infer Options extends DeclaredTableOptions }
     ? OptionLabel<Options[number]["option"]>
-    : KnownLiterals<keyof NonNullable<Table[typeof TypeId][typeof DeclaredNamesTypeId]> & string>
+    : LabelKeys<Table[typeof TypeId][typeof DeclaredNamesTypeId]>
 export type KnownConstraintNames<Table extends AnyTable> =
   InlineNames<Table[typeof TypeId]["fields"]> | NamesIn<DeclaredNames<Table>, "constraint">
 export type KnownIndexNames<Table extends AnyTable> =
@@ -475,191 +476,62 @@ type ExistingArbiters<Table extends SchemaTableDefinition, Spec> =
 type ApplyOption<
   Table extends SchemaTableDefinition,
   Spec extends TableOptionSpec
-> = Spec extends TableOptionSpec
-  ? CarryCasing<Table, TableDefinition<
-    TableNameOf<Table>,
-    FieldsWithReferences<TableFieldsOf<Table>, Spec>,
-    BuildPrimaryKey<Table, Spec>,
-    "schema",
-    TableSchemaNameOf<Table>,
-    ExistingArbiters<Table, Spec> | ConflictArbiterFromOption<Spec>,
-    TableCheckDialects<Table> | OptionRequirements<Spec>,
-    TableNameOf<Table>,
-    DeclaredNames<Table> | OptionLabel<Spec>
-  >>
+> = Table extends unknown
+  ? Spec extends TableOptionSpec
+    ? CarryCasing<Table, TableDefinition<
+      TableNameOf<Table>,
+      FieldsWithReferences<TableFieldsOf<Table>, Spec>,
+      BuildPrimaryKey<Table, Spec>,
+      "schema",
+      TableSchemaNameOf<Table>,
+      ExistingArbiters<Table, Spec> | ConflictArbiterFromOption<Spec>,
+      TableCheckDialects<Table> | OptionRequirements<Spec>,
+      TableNameOf<Table>,
+      DeclaredNames<Table> | OptionLabel<Spec>
+    >>
+    : never
   : never
 
 export type CarryCasing<Self, Result> = Self extends Casing.Applied<infer C> ? Casing.Cased<Result, C> : Result
-// A unary signature supplies the table context before TypeScript infers the
-// selector. Validate the inferred option on its metadata so inference cannot
-// fall back to a generic Effect pipe overload with an unchecked argument.
-export type PipeOption<Spec extends TableOptionSpec, Table extends SchemaTableDefinition, Prior = never> = {
-  readonly option: Spec & OptionInputConstraint<Table, Spec, NoInfer<Prior>>
-} & ((table: Table) => unknown)
 
-/**
- * `pipe` on a schema table. Effect's generic `Pipeable.pipe` cannot type a
- * table option, which is a generic function needing the table as context, so
- * several options passed to one call would lose the table's columns. These
- * overloads type each option against the table, as one option alone is, and
- * compute the resulting table from all of them at once.
- */
+// Infer the receiver at each call. A union of tables then shares one call
+// signature, even when a later pipe also contains a conditional spread.
 interface TableOptionPipe {
-  pipe<Table extends SchemaTableDefinition, Spec extends TableOptionSpec>(
-    this: Table,
-    option: PipeOption<Spec, Table>
-  ): ApplyOption<Table, Spec>
-  pipe<Table extends SchemaTableDefinition, S1 extends TableOptionSpec, S2 extends TableOptionSpec>(
-    this: Table,
-    o1: PipeOption<S1, Table>,
-    o2: PipeOption<S2, Table, S1>
-  ): ApplyTableOptions<Table, [S1, S2]>
-  pipe<Table extends SchemaTableDefinition, S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec>(
-    this: Table,
-    o1: PipeOption<S1, Table>,
-    o2: PipeOption<S2, Table, S1>,
-    o3: PipeOption<S3, Table, S1 | S2>
-  ): ApplyTableOptions<Table, [S1, S2, S3]>
-  pipe<Table extends SchemaTableDefinition, S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec>(
-    this: Table,
-    o1: PipeOption<S1, Table>,
-    o2: PipeOption<S2, Table, S1>,
-    o3: PipeOption<S3, Table, S1 | S2>,
-    o4: PipeOption<S4, Table, S1 | S2 | S3>
-  ): ApplyTableOptions<Table, [S1, S2, S3, S4]>
-  pipe<Table extends SchemaTableDefinition, S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec>(
-    this: Table,
-    o1: PipeOption<S1, Table>,
-    o2: PipeOption<S2, Table, S1>,
-    o3: PipeOption<S3, Table, S1 | S2>,
-    o4: PipeOption<S4, Table, S1 | S2 | S3>,
-    o5: PipeOption<S5, Table, S1 | S2 | S3 | S4>
-  ): ApplyTableOptions<Table, [S1, S2, S3, S4, S5]>
-  pipe<Table extends SchemaTableDefinition, S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec, S6 extends TableOptionSpec>(
-    this: Table,
-    o1: PipeOption<S1, Table>,
-    o2: PipeOption<S2, Table, S1>,
-    o3: PipeOption<S3, Table, S1 | S2>,
-    o4: PipeOption<S4, Table, S1 | S2 | S3>,
-    o5: PipeOption<S5, Table, S1 | S2 | S3 | S4>,
-    o6: PipeOption<S6, Table, S1 | S2 | S3 | S4 | S5>
-  ): ApplyTableOptions<Table, [S1, S2, S3, S4, S5, S6]>
-  pipe<Table extends SchemaTableDefinition, S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec, S6 extends TableOptionSpec, S7 extends TableOptionSpec>(
-    this: Table,
-    o1: PipeOption<S1, Table>,
-    o2: PipeOption<S2, Table, S1>,
-    o3: PipeOption<S3, Table, S1 | S2>,
-    o4: PipeOption<S4, Table, S1 | S2 | S3>,
-    o5: PipeOption<S5, Table, S1 | S2 | S3 | S4>,
-    o6: PipeOption<S6, Table, S1 | S2 | S3 | S4 | S5>,
-    o7: PipeOption<S7, Table, S1 | S2 | S3 | S4 | S5 | S6>
-  ): ApplyTableOptions<Table, [S1, S2, S3, S4, S5, S6, S7]>
-  pipe<Table extends SchemaTableDefinition, S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec, S6 extends TableOptionSpec, S7 extends TableOptionSpec, S8 extends TableOptionSpec>(
-    this: Table,
-    o1: PipeOption<S1, Table>,
-    o2: PipeOption<S2, Table, S1>,
-    o3: PipeOption<S3, Table, S1 | S2>,
-    o4: PipeOption<S4, Table, S1 | S2 | S3>,
-    o5: PipeOption<S5, Table, S1 | S2 | S3 | S4>,
-    o6: PipeOption<S6, Table, S1 | S2 | S3 | S4 | S5>,
-    o7: PipeOption<S7, Table, S1 | S2 | S3 | S4 | S5 | S6>,
-    o8: PipeOption<S8, Table, S1 | S2 | S3 | S4 | S5 | S6 | S7>
-  ): ApplyTableOptions<Table, [S1, S2, S3, S4, S5, S6, S7, S8]>
-  pipe<Table extends SchemaTableDefinition, S1 extends TableOptionSpec, S2 extends TableOptionSpec, S3 extends TableOptionSpec, S4 extends TableOptionSpec, S5 extends TableOptionSpec, S6 extends TableOptionSpec, S7 extends TableOptionSpec, S8 extends TableOptionSpec, S9 extends TableOptionSpec>(
-    this: Table,
-    o1: PipeOption<S1, Table>,
-    o2: PipeOption<S2, Table, S1>,
-    o3: PipeOption<S3, Table, S1 | S2>,
-    o4: PipeOption<S4, Table, S1 | S2 | S3>,
-    o5: PipeOption<S5, Table, S1 | S2 | S3 | S4>,
-    o6: PipeOption<S6, Table, S1 | S2 | S3 | S4 | S5>,
-    o7: PipeOption<S7, Table, S1 | S2 | S3 | S4 | S5 | S6>,
-    o8: PipeOption<S8, Table, S1 | S2 | S3 | S4 | S5 | S6 | S7>,
-    o9: PipeOption<S9, Table, S1 | S2 | S3 | S4 | S5 | S6 | S7 | S8>
-  ): ApplyTableOptions<Table, [S1, S2, S3, S4, S5, S6, S7, S8, S9]>
+  pipe(): this
+  pipe<Self extends SchemaTableDefinition, const Options extends CheckedOptions<Self, Options>>(
+    this: Self,
+    ...options: DeclaredOptionInputs<Self, Options>
+  ): ApplyDeclaredOptions<Self, Options>
 }
 
-/**
- * Resolve the multi-option tuple once. The conditional gives declaration
- * emit a public TableDefinition to name without expanding the pipe overloads
- * or distributing over the individual columns of a composite key.
- */
-type ApplyTableOptions<
-  Table extends SchemaTableDefinition,
-  Specs
-> = Specs extends readonly [TableOptionSpec, TableOptionSpec, ...TableOptionSpec[]]
-  ? CarryCasing<Table, TableDefinition<
-      TableNameOf<Table>,
-      FieldsWithReferences<TableFieldsOf<Table>, Specs[number]>,
-      PrimaryKeyAfterOptions<TableFieldsOf<Table>, TablePrimaryKeyOf<Table>, Specs>,
-      "schema",
-      TableSchemaNameOf<Table>,
-      ExistingArbiters<Table, Specs[number]> | ConflictArbitersFromOptions<Specs>,
-      TableCheckDialects<Table> | OptionRequirements<Specs[number]>,
-      TableNameOf<Table>,
-      DeclaredNames<Table> | OptionLabel<Specs[number]>
-    >>
+type InvalidOption<Table extends SchemaTableDefinition, Spec, Prior> = Spec extends TableOptionSpec
+  ? OptionInputConstraint<Table, Spec, Prior> extends never ? Spec : never
   : never
 
-/** The primary key after `Specs`: the last primary-key option's columns, or the table's own. */
-type PrimaryKeyAfterOptions<
-  Fields extends TableFieldMap,
-  PrimaryKeyColumns extends keyof Fields & string,
-  Specs extends readonly TableOptionSpec[]
-> = Specs extends readonly [...infer Init extends readonly TableOptionSpec[], infer Last extends TableOptionSpec]
-  ? Last extends { readonly kind: "primaryKey"; readonly columns: infer Columns extends readonly string[] }
-    ? HasBroadColumns<Columns> extends true
-      ? PrimaryKeyAfterOptions<Fields, PrimaryKeyColumns, Init>
-      : Columns[number] & keyof Fields & string
-    : PrimaryKeyAfterOptions<Fields, PrimaryKeyColumns, Init>
-  : PrimaryKeyColumns
-
-/** The conflict arbiters every option in `Specs` declares. */
-type ConflictArbitersFromOptions<Specs extends readonly TableOptionSpec[]> = {
-  readonly [K in keyof Specs]: Specs[K] extends TableOptionSpec ? ConflictArbiterFromOption<Specs[K]> : never
-}[number]
-
-// Peel off known options on both sides of a spread. A primary key inside
-// the variable part might be absent, so its update shape cannot be inferred.
-type VariableOptions<Options extends DeclaredTableOptions> =
-  Options extends readonly [unknown, ...infer Tail extends DeclaredTableOptions] ? VariableOptions<Tail>
-    : Options extends readonly [...infer Init extends DeclaredTableOptions, unknown] ? VariableOptions<Init>
-    : Options[number]
-
-type InvalidOption<Table extends SchemaTableDefinition, Spec> = Spec extends TableOptionSpec
-  ? OptionInputConstraint<Table, Spec> extends never ? Spec : never
-  : never
-
-type SiblingOptions<
+// Peel off both ends so known constraints still see their siblings across
+// a spread. A primary key in the variable part might be absent.
+type InvalidOptions<
   Table extends SchemaTableDefinition,
   Options extends DeclaredTableOptions,
   Prior = never
 > = Options extends readonly [infer Head extends TableOptionBuilderLike, ...infer Tail extends DeclaredTableOptions]
-  ? OptionInputConstraint<Table, Head["option"], Prior> extends never ? never
-    : SiblingOptions<Table, Tail, Prior | Head["option"]>
+  ? InvalidOption<Table, Head["option"], Prior> | InvalidOptions<Table, Tail, Prior | Head["option"]>
   : Options extends readonly [...infer Init extends DeclaredTableOptions, infer Last extends TableOptionBuilderLike]
-    ? OptionInputConstraint<Table, Last["option"], Prior> extends never ? never
-      : SiblingOptions<Table, Init, Prior | Last["option"]>
-    : unknown
+    ? InvalidOption<Table, Last["option"], Prior> | InvalidOptions<Table, Init, Prior | Last["option"]>
+    : "primaryKey" extends Options[number]["option"]["kind"] ? Options[number]
+    : InvalidOption<Table, Options[number]["option"], Prior>
 
-type CheckOptions<Table extends SchemaTableDefinition, Options extends DeclaredTableOptions> =
-  [InvalidOption<Table, Options[number]["option"]>] extends [never]
-    ? number extends Options["length"]
-      ? "primaryKey" extends VariableOptions<Options>["option"]["kind"] ? never : unknown
-      : unknown
-    : never
+type PipeOption<Table extends SchemaTableDefinition> =
+  TableOptionBuilderLike & ((table: NoInfer<Table>) => unknown)
 
-// Contextualize every selector with the table inferred from the fields.
-// Map only the tuple's literal positions so a generic numeric index cannot
-// hide that context while TypeScript infers the individual options.
-// Check siblings once after inference, outside that per-position mapping.
-export type DeclaredOptionInputs<
-  Table extends SchemaTableDefinition,
-  Options extends DeclaredTableOptions
-> = PipeOption<TableOptionSpec, NoInfer<Table>>[] & {
-  [K in keyof Options & `${number}`]: Options[K]
-} & CheckOptions<Table, Options> &
-  (Options["length"] extends 0 | 1 ? unknown : SiblingOptions<Table, NoInfer<Options>>)
+export type CheckedOptions<Table extends SchemaTableDefinition, Options extends DeclaredTableOptions> =
+  [InvalidOptions<Table, Options>] extends [never] ? readonly PipeOption<Table>[] : never
+
+// Infer Options as a whole so conditional spreads retain every tuple branch.
+// The second arm gives each inline selector a concrete table while inferring
+// Options. Its impossible length ensures only the checked tuple can match.
+export type DeclaredOptionInputs<Table extends SchemaTableDefinition, Options extends DeclaredTableOptions> =
+  Options | (readonly PipeOption<Table>[] & { readonly length: never })
 
 export type ApplyDeclaredOptions<
   Table extends SchemaTableDefinition,
@@ -737,7 +609,7 @@ interface TableState<
   readonly [CheckDialectsTypeId]?: CheckDialects
   // A table with extra named options remains assignable to its earlier
   // shape, as required when a self-reference is installed in a second step.
-  readonly [DeclaredNamesTypeId]?: { readonly [Name in KnownLiterals<Names>]: true }
+  readonly [DeclaredNamesTypeId]?: [Names] extends [never] ? never : { readonly [Name in KnownLiterals<Names>]: true }
   readonly conflictArbiters: readonly ConflictArbiters[]
   readonly checks: ReturnType<typeof tableChecks>
   readonly kind: Kind
@@ -755,7 +627,7 @@ export type NonEmptySchemaNameInput<Value extends string | undefined> =
 const tableProperties = ["columns", "schemas", "pipe"] as const
 type TableProperty = typeof tableProperties[number]
 type DirectColumns<Name extends string, Fields extends TableFieldMap, SchemaName extends string | undefined, BaseName extends string> = {
-  readonly [K in keyof Fields as K extends TableProperty ? never : K]:
+  readonly [K in keyof Fields as string extends K ? never : K extends TableProperty ? never : K]:
     BoundColumns<Name, Fields, SchemaName, BaseName>[K]
 }
 
@@ -890,6 +762,14 @@ type CheckSpec<Name extends string, Predicate extends CheckExpression> = {
 type SingleTableName<Source extends string, All = Source> =
   Source extends unknown ? [All] extends [Source] ? Source : never : never
 
+// Effect's general pipe can infer a wider table for a union of callbacks.
+// Keep a check incompatible with an existing name at the input boundary.
+type UnusedCheckName<Spec> = Spec extends { readonly kind: "check" } ? {
+  readonly [TypeId]: {
+    readonly [DeclaredNamesTypeId]?: Readonly<Record<string, unknown>> & { readonly [N in OptionLabel<Spec>]?: never }
+  }
+} : unknown
+
 type CheckTarget<Spec> = Spec extends { readonly kind: "check"; readonly predicate: infer Predicate extends AnyExpression }
   ? [Expression.DependenciesOf<Predicate>] extends [never] ? unknown
     : { readonly name: SingleTableName<Expression.DependenciesOf<Predicate>> }
@@ -905,7 +785,7 @@ export type TableOption<
   // A modifier cannot infer the selector's table from a generic call constraint alone.
   readonly [OptionContext]?: TableContext
   readonly [ResolveOptionSymbol]?: (table: SchemaTableDefinition) => Spec
-  <Table extends TableContext & CheckTarget<Spec>>(table: OptionInputTable<Table, Spec>): ApplyOption<Table, Spec>
+  <Table extends TableContext & CheckTarget<Spec> & UnusedCheckName<Spec>>(table: OptionInputTable<Table, Spec>): ApplyOption<Table, Spec>
 }
 
 const TableProto = {
@@ -1689,7 +1569,7 @@ const referenceFromSelection = <Selection extends AnyColumnSelection>(
     const target = column[BoundColumnTypeId]
     if (target.baseTableName !== bound.baseTableName || target.schemaName !== bound.schemaName ||
       !Casing.sameColumnNames(target, bound)) {
-      throw new Error("All referenced columns must belong to one physical table")
+      throw new Error("Foreign key target columns must belong to the same table")
     }
     const field = fields?.[index]
     if (field && !allowsForeignKey(field.metadata.dbType, column.metadata.dbType)) {
@@ -1933,29 +1813,36 @@ export function index(
     : selectionOption("index", columns!)(tableOrColumns)
 }
 
-// Compare physical owners. A table alias can supply columns of the same
-// referenced key, but cannot make a different table part of that key.
+// Validate each complete target tuple independently. A composite target
+// needs literal owners. Aliases retain their base table and schema.
+type ReferenceTarget<Selection extends AnyColumnSelection> =
+  Selection extends readonly AnyBoundColumn[]
+    ? Selection["length"] extends 1 ? Selection
+      : string extends Selection[number][typeof BoundColumnTypeId]["baseTableName" | "schemaName"] ? never
+      : SingleTableName<Selection[number][typeof BoundColumnTypeId]["baseTableName"]> extends never ? never
+      : SingleTableName<NonNullable<Selection[number][typeof BoundColumnTypeId]["schemaName"]>> extends never ? never
+      : Selection
+    : Selection
+
+type ForeignKeyTarget<Local extends AnyColumnSelection, Target extends AnyColumnSelection> =
+  Target & ReferenceTarget<Target> & ReferenceSelection<Local>
+
 type BoundList<S extends AnyColumnSelection> = S extends AnyBoundColumn ? readonly [S] :
   S extends readonly AnyBoundColumn[] ? S : never
 
-type OneOwner<Columns extends readonly AnyBoundColumn[],
-  Owner = Columns[number][typeof BoundColumnTypeId]> =
-  [Owner] extends [{ readonly baseTableName: infer Base extends string; readonly schemaName?: infer Schema extends string }]
-    ? [SingleTableName<Base>] extends [never] ? never :
-      [SingleTableName<Schema>] extends [never] ? never : unknown
-    : unknown
-
-type CompatiblePairs<Fields extends TableFieldMap, Columns extends readonly string[], Targets extends readonly AnyBoundColumn[]> =
+// Keep failures when either side of the reference is a union of tuples.
+type IncompatiblePairs<Fields extends TableFieldMap, Columns extends readonly string[], Targets extends readonly AnyBoundColumn[]> =
   Columns extends readonly [infer Name extends string, ...infer Rest extends string[]]
     ? Targets extends readonly [infer Target extends AnyBoundColumn, ...infer Tail extends AnyBoundColumn[]]
-      ? CompatibleReference<Fields[Name], Target> extends never ? never : CompatiblePairs<Fields, Rest, Tail>
-      : unknown
-    : unknown
+      ? CompatibleReference<Fields[Name], Target> extends never ? Name : IncompatiblePairs<Fields, Rest, Tail>
+      : never
+    : never
 
 type ValidateReference<Fields extends TableFieldMap, Spec> =
   Spec extends { readonly columns: infer Local extends ColumnList; readonly references: () => {
     readonly targetColumns?: infer Targets extends readonly AnyBoundColumn[]
-  } } ? OneOwner<Targets> & (string extends Local[number] ? unknown : CompatiblePairs<Fields, Local, Targets>)
+  } } ? string extends Local[number] ? unknown
+      : [IncompatiblePairs<Fields, Local, Targets>] extends [never] ? unknown : never
     : unknown
 
 type ForeignKeySelectionSpec<LocalSelection extends AnyColumnSelection, TargetSelection extends AnyColumnSelection> = {
@@ -1977,14 +1864,14 @@ export function foreignKey<
   const TargetSelection extends AnyColumnSelection = AnyColumnSelection
 >(
   columns: ConcreteSelector<Table, LocalSelection>,
-  target: () => TargetSelection & ReferenceSelection<LocalSelection>
+  target: () => ForeignKeyTarget<LocalSelection, TargetSelection>
 ): SelectedOption<Table, ForeignKeySelectionSpec<LocalSelection, TargetSelection>>
 export function foreignKey<
   const LocalSelection extends AnyColumnSelection,
   const TargetSelection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => LocalSelection,
-  target: () => TargetSelection & ReferenceSelection<LocalSelection>
+  target: () => ForeignKeyTarget<LocalSelection, TargetSelection>
 ): TableOption<ForeignKeySelectionSpec<LocalSelection, TargetSelection>, SelectionTable<LocalSelection>>
 export function foreignKey<
   Table extends SchemaTableDefinition,
@@ -1993,21 +1880,22 @@ export function foreignKey<
 >(
   table: Table,
   columns: LocalSelection | ((table: NoInfer<Table>) => LocalSelection),
-  target: () => TargetSelection & NoInfer<OptionInputConstraint<Table, ForeignKeySelectionSpec<LocalSelection, TargetSelection>>>
+  target: () => ForeignKeyTarget<LocalSelection, TargetSelection> &
+    NoInfer<OptionInputConstraint<Table, ForeignKeySelectionSpec<LocalSelection, TargetSelection>>>
 ): ApplyOption<Table, ForeignKeySelectionSpec<LocalSelection, TargetSelection>>
 export function foreignKey(
   tableOrColumns: SchemaTableDefinition | ((table: SchemaTableDefinition) => AnyColumnSelection),
   columnsOrTarget: SelectionInput | (() => AnyColumnSelection),
-  target?: () => AnyColumnSelection,
-  ..._validation: readonly unknown[]
+  target?: () => AnyColumnSelection
 ): unknown {
   const table = typeof tableOrColumns === "function" ? undefined : tableOrColumns
   const columns = typeof tableOrColumns === "function" ? tableOrColumns : columnsOrTarget
   const reference = target ?? (columnsOrTarget as () => AnyColumnSelection)
+  const references = () => referenceFromSelection(reference())
   const option = makeResolvedOption({
     kind: "foreignKey",
     columns: [] as unknown as ColumnList,
-    references: () => referenceFromSelection(reference())
+    references
   }, (table) => {
     const local = resolveSelection(table, columns)
     return {

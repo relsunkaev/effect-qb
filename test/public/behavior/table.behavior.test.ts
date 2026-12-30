@@ -116,6 +116,59 @@ describe("table behavior", () => {
       .toEqual({ slug: "a", note: null })
   })
 
+  test("conditional indexes leave a following named key in both update schemas", () => {
+    const { Column, Index, PrimaryKey } = StdRoot
+    const app = Postgres.Schema.make("app")
+    const fields = { id: Column.int(), note: Column.text().pipe(Column.nullable) }
+    const base = app.table("entries", fields)
+    const index = Index.make((t: typeof base) => t.note)
+    for (const indexed of [true, false]) {
+      const entries = app.table("entries", fields,
+        ...(indexed ? [index] as const : [] as const),
+        PrimaryKey.make(t => t.id, PrimaryKey.named("entries_pk"))
+      )
+      expect(entries[Table.OptionsSymbol].map(option => option.kind))
+        .toEqual(indexed ? ["index", "primaryKey"] : ["primaryKey"])
+      expect(Schema.decodeUnknownSync(Table.updateSchema(entries))({ id: 1, note: null })).toEqual({ note: null })
+    }
+  })
+
+  test("composite foreign keys resolve lazily and accept aliases of one physical table", () => {
+    const { Column, ForeignKey } = StdRoot
+    const fields = { tenant: Column.int(), id: Column.int() }
+    const children = Table.make("children", fields).pipe(
+      ForeignKey.make(t => [t.tenant, t.id], () => [parents.tenant, alias.id])
+    )
+    const parents = Table.make("parents", fields)
+    const alias = Table.alias(parents, "parent_alias")
+    expect(Postgres.Renderer.make().render(Q.createTable(children)).sql)
+      .toContain('foreign key ("tenant", "id") references "parents" ("tenant", "id")')
+  })
+
+  test("every renderer rejects mixed foreign key targets after type erasure", () => {
+    const { Column, ForeignKey } = StdRoot
+    const fields = { tenant: Column.int(), id: Column.int() }
+    const parents = Table.make("parentRows", fields)
+    const other = Table.make("other", fields)
+    const archive = Postgres.Schema.make("archive").table("parentRows", fields)
+    const renamed = parents.pipe(Casing.withCasing("snake_case"))
+    const error = "Foreign key target columns must belong to the same table"
+    for (const target of [other.id, archive.id, renamed.id]) {
+      const children = Table.make("children", fields).pipe(
+        ForeignKey.make(t => [t.tenant, t.id], () => [parents.tenant, unsafeNever(target)])
+      )
+      const ddl = Q.createTable(children)
+      expect(() => Postgres.Renderer.make().render(ddl)).toThrow(error)
+      expect(() => Mysql.Renderer.make().render(ddl)).toThrow(error)
+      expect(() => Sqlite.Renderer.make().render(ddl)).toThrow(error)
+    }
+    const first = Table.alias(parents, "p")
+    const second = Table.alias(other, "p")
+    const children = Table.make("children", fields)
+    const invalid = ForeignKey.make(children, [children.tenant, children.id], () => [first.tenant, unsafeNever(second.id)])
+    expect(() => Postgres.Renderer.make().render(Q.createTable(invalid))).toThrow(error)
+  })
+
   test("primary keys reject nullable columns even when callers erase types", () => {
     const { Column, PrimaryKey } = StdRoot
     const optional = Column.text().pipe(Column.nullable)

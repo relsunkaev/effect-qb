@@ -6,6 +6,9 @@ All notable changes to this project are documented here.
 
 - `effect-qb` now infers the updated values in `RETURNING`, includes unmatched rows after right and full joins, and checks JSON edits against the stored document shape. String comparisons narrow to exact literals only when the column declares `Column.exactStringEquality`. Use it only when the database and codec preserve exact equality.
 - Type checking now catches incompatible query sources, set operations, window frames, writes, statement inputs and schema constraints earlier. The [query guarantees guide](docs/query-guarantees.md) explains how to opt into stricter checks for scalar results, joins, pagination, returned values and transaction scope.
+- Conditional tuple spreads in PostgreSQL schema tables and table pipes preserve key inference and dialect requirements across chained calls.
+- TypeScript and SQL rendering reject composite foreign keys that reference multiple tables or schemas. Aliases of one table still work. For class targets, give the schema and table names explicitly, as in `Table.Class<Users, "public", "users">("users")`. `effectdb pull` emits these names automatically.
+- `effectdb pull` preserves deferrable foreign keys in inferred table types, including circular references and columns named `pipe`, `columns` or `schemas`.
 - PostgreSQL schema tables now infer selectors after the second option. Later primary keys stay read-only in updates, unique keys remain available to upserts, and TypeScript checks foreign key selectors and column counts.
 - `effectdb pull` now generates `PrimaryKey.make(t => t.id, PrimaryKey.named("people_pk"))` so named and deferred keys typecheck alongside nullable fields. Use this form in existing schemas or give a nested selector an explicit table type. TypeScript now rejects untyped nested named keys that could leave key columns writable.
 

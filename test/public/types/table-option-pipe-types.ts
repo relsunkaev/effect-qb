@@ -141,6 +141,60 @@ company.table("memberships", fields, ...dynamicIndexes, PrimaryKey.make(t => t.u
 // @ts-expect-error variable-length spreads cannot bypass column validation
 company.table("memberships", fields, ...dynamicIndexes, Table.option({ kind: "unique", columns: ["missing"] }))
 
+// A conditional spread is a union of complete tuples. In either order, the
+// named key is present and its selector sees the original table.
+declare const includeIndex: boolean
+const optionalIndex = includeIndex ? [indexes[0]] as const : [] as const
+const afterOptional = company.table("memberships", fields, ...optionalIndex, PrimaryKey.make(t => t.userId, namedKey))
+const beforeOptional = company.table("memberships", fields, PrimaryKey.make(t => t.userId, namedKey), ...optionalIndex)
+const pipedOptional = schemaTable.pipe(...optionalIndex, PrimaryKey.make(t => t.userId, namedKey))
+type _SameKeyBeforeOrAfter = Assert<IsExact<typeof afterOptional, typeof beforeOptional>>
+type _ConditionalPipeMatchesDirect = Assert<IsExact<typeof afterOptional, typeof pipedOptional>>
+const optionalPatch: Table.UpdateOf<typeof afterOptional> = { note: null, role: "guest" }
+Query.upsert(afterOptional, row, "userId")
+Query.upsert(pipedOptional, row, "userId")
+// @ts-expect-error the key is read-only in both branches
+const optionalKeyPatch: Table.UpdateOf<typeof afterOptional> = { userId: "new" }
+// @ts-expect-error a spread cannot hide a nullable composite key member
+company.table("memberships", fields, ...optionalIndex, PrimaryKey.make(t => [t.orgId, t.note], namedKey))
+// @ts-expect-error the selector after a spread must know the actual fields
+schemaTable.pipe(...optionalIndex, Unique.make(t => t.missing))
+const invalidIndexes = includeIndex ? [Table.option({ kind: "index", columns: ["missing"] })] as const : [] as const
+// @ts-expect-error the longer branch also needs valid column names
+company.table("memberships", fields, ...invalidIndexes, PrimaryKey.make(t => t.userId, namedKey))
+
+const byRole = Unique.make((t: typeof schemaTable) => t.role)
+const conditional = company.table("memberships", fields,
+  Index.make(t => t.note),
+  ...(includeIndex ? [indexes[0]] as const : [byRole, localCheck] as const),
+  PrimaryKey.make(t => [t.orgId, t.userId], namedKey)
+)
+Query.upsert(conditional, row, ["orgId", "userId"])
+// @ts-expect-error only one branch guarantees a unique role
+Query.upsert(conditional, row, "role")
+// @ts-expect-error one branch requires PostgreSQL
+Sq.Renderer.make().render(Query.createTable(conditional))
+
+const maybeUnique = schemaTable.pipe(...(includeIndex ? [byRole] as const : [] as const))
+const chainedOptional = maybeUnique.pipe(...optionalIndex, PrimaryKey.make(t => t.userId, namedKey))
+Query.upsert(chainedOptional, row, "userId")
+// @ts-expect-error another pipe does not turn an optional unique constraint into a guaranteed one
+Query.upsert(chainedOptional, row, "role")
+// @ts-expect-error the second conditional spread still checks nullability
+maybeUnique.pipe(...optionalIndex, PrimaryKey.make(t => t.note, namedKey))
+const optionalCheck = schemaTable.pipe(...(includeIndex ? [localCheck] as const : [] as const))
+// @ts-expect-error a later pipe cannot erase a possible PostgreSQL requirement
+Sq.Renderer.make().render(Query.createTable(optionalCheck.pipe(Index.make(t => t.note))))
+const either = schemaTable.pipe(includeIndex ? byRole : indexes[0], Index.make(t => t.userId))
+// @ts-expect-error an inline conditional option also preserves both branches
+Query.upsert(either, row, "role")
+const byUser = PrimaryKey.make((t: typeof schemaTable) => t.userId, namedKey)
+const maybeKey = schemaTable.pipe(...(includeIndex ? [byUser] as const : [] as const)).pipe(Index.make(t => t.note))
+// @ts-expect-error an optional primary key is not a guaranteed conflict target
+Query.upsert(maybeKey, row, "userId")
+// @ts-expect-error the column may be a primary key, so writes must protect it
+const maybeKeyChange: Table.UpdateOf<typeof maybeKey> = { userId: "new" }
+
 // @ts-expect-error named composite keys cannot include a nullable column
 company.table("memberships", fields, ...indexes, PrimaryKey.make(t => [t.orgId, t.note], PrimaryKey.named("bad_pk")))
 // @ts-expect-error raw key options cannot bypass nullability checks
@@ -162,6 +216,45 @@ declare const composite: boolean
 schemaTable.pipe(ForeignKey.make(t => composite ? [t.orgId, t.userId] as const : t.orgId, () => organizations.id))
 // @ts-expect-error the local column is checked in table pipes too
 schemaTable.pipe(ForeignKey.make(t => t.missing, () => organizations.id))
+
+// Reference identity comes from the physical table and its schema, even
+// when different aliases expose exactly the same column names.
+const current = company.table("current_members", fields)
+const former = company.table("former_members", fields)
+const archive = Pg.Schema.make("archive").table("current_members", fields)
+const member = Table.alias(current, "member")
+const oldMember = Table.alias(former, "member")
+const pair = [schemaTable.orgId, schemaTable.userId] as const
+ForeignKey.make(schemaTable, pair, () => [member.orgId, current.userId])
+// @ts-expect-error a spread before a foreign key cannot hide mixed target tables
+company.table("memberships", fields, ...optionalIndex, ForeignKey.make(t => [t.orgId, t.userId], () => [current.orgId, former.userId]))
+schemaTable.pipe(ForeignKey.make(t => [t.orgId, t.userId], () =>
+  composite ? [current.orgId, current.userId] as const : [former.orgId, former.userId] as const))
+// @ts-expect-error the target tuple mixes two tables
+schemaTable.pipe(ForeignKey.make(t => [t.orgId, t.userId], () => [current.orgId, former.userId]))
+// @ts-expect-error the data-first overload checks the schema too
+ForeignKey.make(schemaTable, pair, () => [current.orgId, archive.userId])
+// @ts-expect-error equal aliases cannot hide different base tables
+Table.foreignKey(schemaTable, t => [t.orgId, t.userId], () => [member.orgId, oldMember.userId])
+// @ts-expect-error detached options validate the target before any modifier is applied
+ForeignKey.make(t => [t.orgId, t.userId], () => [current.orgId, former.userId]).pipe(ForeignKey.onDelete("cascade"))
+// @ts-expect-error a conditional member can come from the wrong table
+ForeignKey.make(schemaTable, pair, () => [current.orgId, composite ? current.userId : former.userId])
+const mixedTarget = composite ? [current.orgId, current.userId] as const : [current.orgId, former.userId] as const
+// @ts-expect-error every possible target tuple must belong to one table
+ForeignKey.make(schemaTable, pair, () => mixedTarget)
+// @ts-expect-error explicit local types cannot erase the target's table identity
+ForeignKey.make<typeof schemaTable, typeof pair>(t => [t.orgId, t.userId], () => [current.orgId, former.userId])
+// @ts-expect-error specifying just the table cannot bypass target validation either
+ForeignKey.make<typeof schemaTable>(t => [t.orgId, t.userId] as const, () => [current.orgId, former.userId])
+
+class Current extends Table.Class<Current>("current")(fields) {}
+class Former extends Table.Class<Former>("former")(fields) {}
+class Exact extends Table.Class<Exact, "company", "current">("current", "company")(fields) {}
+ForeignKey.make(schemaTable, schemaTable.orgId, () => Current.orgId)
+ForeignKey.make(schemaTable, pair, () => [Exact.orgId, Exact.userId])
+// @ts-expect-error widened class names cannot prove ownership of a composite reference
+ForeignKey.make(schemaTable, pair, () => [Current.orgId, Former.userId])
 
 // The conflict target must retain the whole tuple, including in a multi-option pipe.
 Query.upsert(memberships, row, ["orgId", "role"])

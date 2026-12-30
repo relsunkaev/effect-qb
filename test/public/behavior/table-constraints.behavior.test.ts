@@ -69,7 +69,7 @@ test("foreign keys remain lazy and reject incompatible or mixed references", () 
     Table.foreignKey(child, [child.id, child.team], target as () => readonly [typeof parent.id, typeof parent.team])
   ))
   expect(() => malformed(() => [parent.id, alias.id])).toThrow("distinct")
-  expect(() => malformed(() => [parent.id, scoped.team])).toThrow("one physical table")
+  expect(() => malformed(() => [parent.id, scoped.team])).toThrow("Foreign key target columns must belong to the same table")
   expect(() => malformed(() => [parent.id, parent.name])).toThrow("Incompatible foreign key")
   const wrongInline = Table.make("inline", {
     id: Column.int().pipe(Column.references(() => parent.name as unknown as typeof parent.id))

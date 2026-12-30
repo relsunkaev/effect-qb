@@ -253,3 +253,38 @@ people = referenced
 referenced.pipe(Check.make("people_parent_fkey", Q.literal(true)))
 // @ts-expect-error the cycle also retains its earlier primary-key name
 people.pipe(Check.make("people_pkey", Q.literal(true)))
+
+// Every possible sequence of options must be valid, including both sides of a spread.
+declare const choose: boolean
+const bySlug = Index.make((t: typeof child) => t.slug)
+const indexes = [bySlug]
+const pk = PrimaryKey.make((t: typeof child) => t.id)
+const positive = Check.make("positive", Q.literal(true))
+child.pipe(positive, ...indexes, pk)
+child.pipe(bySlug, t => t, positive)
+child.pipe(t => t, positive)
+child.pipe(positive, t => t)
+// @ts-expect-error a callback after a check cannot read an unknown column
+child.pipe(positive, t => t.unknownField)
+// @ts-expect-error the result of a mixed pipe cannot invent columns either
+child.pipe(positive, t => t).unknownField
+child.pipe(choose ? positive : bySlug, pk)
+// @ts-expect-error two primary keys around a variable number of indexes
+child.pipe(pk, ...indexes, PrimaryKey.make(t => t.team))
+// @ts-expect-error the same check name appears on both sides of a spread
+child.pipe(positive, ...indexes, positive)
+// @ts-expect-error a conditional first option can collide with the second
+child.pipe(choose ? positive : bySlug, positive)
+// @ts-expect-error reversing the conditional must also check every branch
+child.pipe(positive, choose ? positive : bySlug)
+
+const localPair = [child.id, child.team] as const
+const parentPair = [parent.id, parent.team] as const
+const targetPair = choose ? parentPair : [parent.id, parent.slug] as const
+T.foreignKey(child, localPair, () => choose ? parentPair : [other.id, other.team] as const)
+// @ts-expect-error one possible target encodes the second field as text
+T.foreignKey(child, localPair, () => targetPair)
+// @ts-expect-error selectors validate every possible target too
+child.pipe(ForeignKey.make(t => [t.id, t.team], () => targetPair))
+// @ts-expect-error the same check applies when the local tuple is conditional
+T.foreignKey(child, choose ? localPair : [child.id, child.slug] as const, () => parentPair)
