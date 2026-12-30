@@ -66,14 +66,7 @@ export const flattenSelection = (
   return fields
 }
 
-/**
- * Validates the flattened projection set shared by renderer and executor code.
- *
- * This rejects:
- * - duplicate SQL aliases
- * - duplicate decode paths
- * - conflicting prefix paths like `profile` and `profile.id`
- */
+/** Check aliases on all layouts and path uniqueness and prefixes on external layouts. */
 export const validateProjections = (projections: readonly Projection[], fromSelection = false): void => {
   const seen = new Set<string>()
   // Object leaves already have unique, nonempty paths and cannot be prefixes.

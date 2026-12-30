@@ -449,7 +449,7 @@ const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly
   }))
 }
 
-/** Used by both derived sources and executors. Never retains rendered SQL or invocation params. */
+// Derived sources and executors share these facts. Keep SQL and parameters local to each call.
 export const planProjection = (plan: Query.Plan.Any): PlanProjection => {
   if (hasNoResult(plan)) return emptyProjection
   const cached = projections.get(plan)
@@ -466,11 +466,6 @@ export const planProjection = (plan: Query.Plan.Any): PlanProjection => {
 export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColumn[] =>
   planProjection(plan).columns
 
-/**
- * Traverse in the same order as flattenSelection. Ordinary leaves reuse their
- * compiled column. A presence check adds evidence only inside its own object,
- * so derived SQL columns and siblings retain their outer nullability.
- */
 interface ApplicationProjection {
   readonly columns: readonly ScopedColumn[]
   readonly schema: Schema.Top
@@ -496,6 +491,8 @@ const buildApplicationProjection = (plan: Query.Plan.Any): ApplicationProjection
       schema: unionSchema(branches.map(branch => branch.schema))
     }
   }
+  // Walk in flattenSelection order. A presence check narrows only the
+  // enclosing group, leaving derived SQL columns and siblings unchanged.
   const columns = projectionColumns(plan).slice()
   const available = plan[RowSet.TypeId].available
   let index = 0
