@@ -2,7 +2,7 @@ import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPa
 import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource, validateGrouping } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
 import { isJsonb, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, comparisonOperators, renderSubqueryExpressionPlan } from "./common-expression.js"
-import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
+import { renderPhysicalTable, casingForTable, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isDomain, isArray, hasSubtype } from "../datatypes/guards.js"
 
 import type * as Query from "../query/plan.js"
@@ -331,12 +331,6 @@ const renderJsonPathStringLiteral = (segments: ReadonlyArray<JsonPath.AnySegment
   return path
 }
 
-const renderMySqlJsonPath = (
-  segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
-  state: RenderState,
-  dialect: SqlDialect
-): string => dialect.renderLiteral(renderJsonPathStringLiteral(segments), state)
-
 const renderPostgresJsonPathArray = (
   segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
   state: RenderState,
@@ -542,11 +536,6 @@ const renderJsonExpression = (
         const queried = `jsonb_path_query_first(${renderPostgresJsonValue(base, state, dialect)}, ${jsonPathLiteral})`
         return textMode ? `(${queried} #>> '{}')` : queried
       }
-      if (dialect.name === "mysql") {
-        const extracted = `json_extract(${baseSql}, ${renderMySqlJsonPath(segments, state, dialect)})`
-        // Compare JSON values before unquoting so the string "null" survives.
-        return textMode ? `json_unquote(nullif(${extracted}, cast('null' as json)))` : extracted
-      }
       return undefined
     }
     case "jsonHasKey":
@@ -576,11 +565,6 @@ const renderJsonExpression = (
         }
         return `(${baseSql} ? ${renderPostgresTextLiteral(keyNames[0]!, state, dialect)})`
       }
-      if (dialect.name === "mysql") {
-        const mode = kind === "jsonHasAllKeys" ? "all" : "one"
-        const paths = keyNames.map((segment) => renderMySqlJsonPath([segment], state, dialect)).join(", ")
-        return `json_contains_path(${baseSql}, ${dialect.renderLiteral(mode, state)}, ${paths})`
-      }
       return undefined
     }
     case "jsonConcat":
@@ -595,9 +579,6 @@ const renderJsonExpression = (
       if (dialect.name === "postgres") {
         return `(${renderPostgresJsonValue(ast.left, state, dialect)} || ${renderPostgresJsonValue(ast.right, state, dialect)})`
       }
-      if (dialect.name === "mysql") {
-        return `json_merge_preserve(${renderExpression(ast.left, state, dialect)}, ${renderExpression(ast.right, state, dialect)})`
-      }
       return undefined
     }
     case "jsonBuildObject": {
@@ -609,9 +590,6 @@ const renderJsonExpression = (
       if (dialect.name === "postgres") {
         return `${postgresExpressionKind === "jsonb" ? "jsonb" : "json"}_build_object(${renderedEntries.join(", ")})`
       }
-      if (dialect.name === "mysql") {
-        return `json_object(${renderedEntries.join(", ")})`
-      }
       return undefined
     }
     case "jsonBuildArray": {
@@ -619,9 +597,6 @@ const renderJsonExpression = (
       const renderedValues = values.map((value) => renderJsonInputExpression(value, state, dialect)).join(", ")
       if (dialect.name === "postgres") {
         return `${postgresExpressionKind === "jsonb" ? "jsonb" : "json"}_build_array(${renderedValues})`
-      }
-      if (dialect.name === "mysql") {
-        return `json_array(${renderedValues})`
       }
       return undefined
     }
@@ -632,9 +607,6 @@ const renderJsonExpression = (
       if (dialect.name === "postgres") {
         return `to_json(${renderJsonInputExpression(base, state, dialect)})`
       }
-      if (dialect.name === "mysql") {
-        return `cast(${renderExpression(base, state, dialect)} as json)`
-      }
       return undefined
     case "jsonToJsonb":
       if (!isExpression(base)) {
@@ -642,9 +614,6 @@ const renderJsonExpression = (
       }
       if (dialect.name === "postgres") {
         return `to_jsonb(${renderJsonInputExpression(base, state, dialect)})`
-      }
-      if (dialect.name === "mysql") {
-        return `cast(${renderExpression(base, state, dialect)} as json)`
       }
       return undefined
     case "jsonTypeOf":
@@ -654,9 +623,6 @@ const renderJsonExpression = (
       if (dialect.name === "postgres") {
         const baseSql = renderExpression(base, state, dialect)
         return `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof(${baseSql})`
-      }
-      if (dialect.name === "mysql") {
-        return `json_type(${renderExpression(base, state, dialect)})`
       }
       return undefined
     case "jsonLength":
@@ -670,9 +636,6 @@ const renderJsonExpression = (
         const objectKeys = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_object_keys`
         return `(case when ${typeOf}(${baseSql}) = 'array' then ${arrayLength}(${baseSql}) when ${typeOf}(${baseSql}) = 'object' then (select count(*)::int from ${objectKeys}(${baseSql})) else null end)`
       }
-      if (dialect.name === "mysql") {
-        return `json_length(${renderExpression(base, state, dialect)})`
-      }
       return undefined
     case "jsonKeys":
       if (!isExpression(base)) {
@@ -683,9 +646,6 @@ const renderJsonExpression = (
         const typeOf = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof`
         const objectKeys = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_object_keys`
         return `(case when ${typeOf}(${baseSql}) = 'object' then to_json(array(select ${objectKeys}(${baseSql}))) else null end)`
-      }
-      if (dialect.name === "mysql") {
-        return `json_keys(${renderExpression(base, state, dialect)})`
       }
       return undefined
     case "jsonStripNulls":
@@ -713,11 +673,6 @@ const renderJsonExpression = (
         }
         return `(${baseSql} #- ${renderPostgresJsonPathArray(segments, state, dialect)})`
       }
-      if (dialect.name === "mysql") {
-        return `json_remove(${renderExpression(base, state, dialect)}, ${segments.map((segment) =>
-          renderMySqlJsonPath([segment], state, dialect)
-        ).join(", ")})`
-      }
       return undefined
     }
     case "jsonSet":
@@ -739,10 +694,6 @@ const renderJsonExpression = (
             : `, ${createMissing ? "true" : "false"}`
         return `${functionName}(${renderPostgresJsonValue(base, state, dialect)}, ${renderPostgresJsonPathArray(segments, state, dialect)}, ${renderPostgresJsonValue(nextValue, state, dialect)}${extra})`
       }
-      if (dialect.name === "mysql") {
-        const functionName = kind === "jsonInsert" ? "json_insert" : "json_set"
-        return `${functionName}(${renderExpression(base, state, dialect)}, ${renderMySqlJsonPath(segments, state, dialect)}, ${renderExpression(nextValue, state, dialect)})`
-      }
       return undefined
     }
     case "jsonPathExists": {
@@ -755,9 +706,6 @@ const renderJsonExpression = (
       }
       if (dialect.name === "postgres") {
         return `(${renderPostgresJsonValue(base, state, dialect)} @? ${renderJsonOpaquePath(path, state, dialect)})`
-      }
-      if (dialect.name === "mysql") {
-        return `json_contains_path(${renderExpression(base, state, dialect)}, ${dialect.renderLiteral("one", state)}, ${renderJsonOpaquePath(path, state, dialect)})`
       }
       return undefined
     }
@@ -785,9 +733,7 @@ const renderMutationAssignment = (
   dialect: SqlDialect,
   targetTableName?: string
 ): string => {
-  const column = entry.tableName && dialect.name === "mysql"
-    ? `${dialect.quoteIdentifier(casedTableReferenceName(entry.tableName, state))}.${quoteColumn(entry.columnName, state, dialect, entry.tableName)}`
-    : quoteColumn(entry.columnName, state, dialect, targetTableName)
+  const column = quoteColumn(entry.columnName, state, dialect, targetTableName)
   return `${column} = ${renderExpression(entry.value, state, dialect)}`
 }
 
@@ -817,30 +763,6 @@ const renderJoinPredicatesForMutation = (
       ? []
       : [renderExpression(join.on, state, dialect)]
   )
-
-const renderDeleteTargets = (
-  targets: readonly QueryAst.FromClause[],
-  dialect: SqlDialect
-): string => targets.map((target) => dialect.quoteIdentifier(target.tableName)).join(", ")
-
-const renderMysqlMutationLock = (
-  lock: QueryAst.LockClause | undefined,
-  statement: "update" | "delete"
-): string => {
-  if (!lock) {
-    return ""
-  }
-  switch (lock.mode) {
-    case "lowPriority":
-      return " low_priority"
-    case "ignore":
-      return " ignore"
-    case "quick":
-      return statement === "delete" ? " quick" : ""
-    default:
-      return ""
-  }
-}
 
 const renderTransactionClause = (
   clause: QueryAst.TransactionClause,
@@ -990,30 +912,13 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       }
       const assignments = updateAst.set!.map((entry) =>
         renderMutationAssignment(entry, state, dialect, targetSource.tableName)).join(", ")
-      if (dialect.name === "mysql") {
-        const modifiers = renderMysqlMutationLock(updateAst.lock, "update")
-        const extraSources = renderFromSources(fromSources, state, dialect)
-        const joinSources = updateAst.joins.map((join) =>
-          join.kind === "cross"
-            ? `cross join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)}`
-            : `${join.kind} join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)} on ${renderExpression(join.on!, state, dialect)}`
-        ).join(" ")
-        const targetList = [
-          ...targets.map((entry) =>
-            renderSourceReference(entry.source, entry.tableName, entry.baseTableName, state, dialect)
-          ),
-          ...(extraSources.length > 0 ? [extraSources] : [])
-        ].join(", ")
-        sql = `update${modifiers} ${targetList}${joinSources.length > 0 ? ` ${joinSources}` : ""} set ${assignments}`
-      } else {
-        sql = `update ${target} set ${assignments}`
-        const mutationSources = [
-          ...(fromSources.length > 0 ? [renderFromSources(fromSources, state, dialect)] : []),
-          ...(updateAst.joins.length > 0 ? [renderJoinSourcesForMutation(updateAst.joins, state, dialect)] : [])
-        ].filter((part) => part.length > 0)
-        if (mutationSources.length > 0) {
-          sql += ` from ${mutationSources.join(", ")}`
-        }
+      sql = `update ${target} set ${assignments}`
+      const mutationSources = [
+        ...(fromSources.length > 0 ? [renderFromSources(fromSources, state, dialect)] : []),
+        ...(updateAst.joins.length > 0 ? [renderJoinSourcesForMutation(updateAst.joins, state, dialect)] : [])
+      ].filter((part) => part.length > 0)
+      if (mutationSources.length > 0) {
+        sql += ` from ${mutationSources.join(", ")}`
       }
       const whereParts = [
         ...(dialect.name === "postgres" ? renderJoinPredicatesForMutation(updateAst.joins, state, dialect) : []),
@@ -1021,12 +926,6 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       ]
       if (whereParts.length > 0) {
         sql += ` where ${whereParts.join(" and ")}`
-      }
-      if (dialect.name === "mysql" && updateAst.orderBy.length > 0) {
-        sql += ` order by ${updateAst.orderBy.map((entry: QueryAst.OrderByClause) => `${renderExpression(entry.value, state, dialect)} ${entry.direction}`).join(", ")}`
-      }
-      if (dialect.name === "mysql" && updateAst.limit) {
-        sql += ` limit ${renderExpression(updateAst.limit, state, dialect)}`
       }
       assertSupportedMutationReturning(dialect, updateAst.select as Record<string, unknown>)
       const returning = renderSelectionList(updateAst, state, dialect)
@@ -1044,26 +943,9 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (dialect.name === "standard" && (targets.length > 1 || deleteAst.joins.length > 0)) {
         throw new Error("Unsupported standard joined mutation")
       }
-      if (dialect.name === "mysql") {
-        const modifiers = renderMysqlMutationLock(deleteAst.lock, "delete")
-        const hasJoinedSources = deleteAst.joins.length > 0 || targets.length > 1
-        const targetList = renderDeleteTargets(targets, dialect)
-        const fromSources = targets.map((entry) =>
-          renderSourceReference(entry.source, entry.tableName, entry.baseTableName, state, dialect)
-        ).join(", ")
-        const joinSources = deleteAst.joins.map((join) =>
-          join.kind === "cross"
-            ? `cross join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)}`
-            : `${join.kind} join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)} on ${renderExpression(join.on!, state, dialect)}`
-        ).join(" ")
-        sql = hasJoinedSources
-          ? `delete${modifiers} ${targetList} from ${fromSources}${joinSources.length > 0 ? ` ${joinSources}` : ""}`
-          : `delete${modifiers} from ${fromSources}`
-      } else {
-        sql = `delete from ${target}`
-        if (deleteAst.joins.length > 0) {
-          sql += ` using ${renderJoinSourcesForMutation(deleteAst.joins, state, dialect)}`
-        }
+      sql = `delete from ${target}`
+      if (deleteAst.joins.length > 0) {
+        sql += ` using ${renderJoinSourcesForMutation(deleteAst.joins, state, dialect)}`
       }
       const whereParts = [
         ...(dialect.name === "postgres" ? renderJoinPredicatesForMutation(deleteAst.joins, state, dialect) : []),
@@ -1071,12 +953,6 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       ]
       if (whereParts.length > 0) {
         sql += ` where ${whereParts.join(" and ")}`
-      }
-      if (dialect.name === "mysql" && deleteAst.orderBy.length > 0) {
-        sql += ` order by ${deleteAst.orderBy.map((entry: QueryAst.OrderByClause) => `${renderExpression(entry.value, state, dialect)} ${entry.direction}`).join(", ")}`
-      }
-      if (dialect.name === "mysql" && deleteAst.limit) {
-        sql += ` limit ${renderExpression(deleteAst.limit, state, dialect)}`
       }
       assertSupportedMutationReturning(dialect, deleteAst.select as Record<string, unknown>)
       const returning = renderSelectionList(deleteAst, state, dialect)
@@ -1480,56 +1356,16 @@ const renderExpressionSql = (
       return renderNumericBinaryExpression("/", ast.left, ast.right, state, dialect)
     case "modulo":
       return renderNumericBinaryExpression("%", ast.left, ast.right, state, dialect)
-    case "contains": {
-      const { left: leftExpression, right: rightExpression } = ast
-      if (dialect.name === "postgres") {
-        assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} @> ${right})`
-      }
-      if (dialect.name === "mysql" && isJsonExpression(leftExpression) && isJsonExpression(rightExpression)) {
-        return `json_contains(${renderExpression(leftExpression, state, dialect)}, ${renderExpression(rightExpression, state, dialect)})`
-      }
-      throw new Error("Unsupported container operator for SQL rendering")
-    }
-    case "containedBy": {
-      const { left: leftExpression, right: rightExpression } = ast
-      if (dialect.name === "postgres") {
-        assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} <@ ${right})`
-      }
-      if (dialect.name === "mysql" && isJsonExpression(leftExpression) && isJsonExpression(rightExpression)) {
-        return `json_contains(${renderExpression(rightExpression, state, dialect)}, ${renderExpression(leftExpression, state, dialect)})`
-      }
-      throw new Error("Unsupported container operator for SQL rendering")
-    }
+    case "contains":
+    case "containedBy":
     case "overlaps": {
-      const { left: leftExpression, right: rightExpression } = ast
-      if (dialect.name === "postgres") {
-        assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} && ${right})`
-      }
-      if (dialect.name === "mysql" && isJsonExpression(leftExpression) && isJsonExpression(rightExpression)) {
-        return `json_overlaps(${renderExpression(leftExpression, state, dialect)}, ${renderExpression(rightExpression, state, dialect)})`
-      }
-      throw new Error("Unsupported container operator for SQL rendering")
+      if (dialect.name !== "postgres") throw new Error("Unsupported container operator for SQL rendering")
+      assertCompatiblePostgresRangeOperands(ast.left, ast.right)
+      const operand = (value: Expression.Any) => isJsonExpression(value)
+        ? renderPostgresJsonValue(value, state, dialect)
+        : renderExpression(value, state, dialect)
+      const op = ast.kind === "contains" ? "@>" : ast.kind === "containedBy" ? "<@" : "&&"
+      return `(${operand(ast.left)} ${op} ${operand(ast.right)})`
     }
     case "sum":
     case "avg":
