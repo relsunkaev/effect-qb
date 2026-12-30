@@ -5,7 +5,7 @@ import { assertComplete } from "./query/completeness.js"
 import { assertBound, templateAnalysis } from "./parameter.js"
 import { supportsFeature, supportsStandardFeature, UnsupportedCapabilityError } from "./query/requirements.js"
 import * as Expression from "./scalar.js"
-import { flattenSelection, type Projection, validateProjections } from "./projections.js"
+import { flattenSelection, type FlattenedProjection, type Projection, validateProjections } from "./projections.js"
 
 /** Symbol used to attach rendered-query phantom row metadata. */
 export const TypeId: unique symbol = Symbol.for("effect-qb/Renderer")
@@ -100,7 +100,7 @@ export function make<Dialect extends string>(
   })
 }
 
-type SimpleRender = (plan: Query.Plan.Any) => ReturnType<CustomRender<string>> | undefined
+type SimpleRender = (plan: Query.Plan.Any, fields?: readonly FlattenedProjection[]) => ReturnType<CustomRender<string>> | undefined
 
 /** Internal renderer factory for built-in renderers that derive projections from typed plans. */
 export function makeTrusted<Dialect extends string>(
@@ -113,7 +113,10 @@ export function makeTrusted<Dialect extends string>(
 
 // Keep the validated entry point private to the compiler. Wrapping or replacing
 // render must still run the caller's implementation with its template plan.
-type TemplateRenderer = (plan: Query.Plan.Any, analysis: QueryAnalysis) => RenderedQuery<unknown>
+interface TemplateRenderer {
+  readonly simple: string | undefined
+  readonly render: (plan: Query.Plan.Any, analysis: QueryAnalysis, fields?: readonly FlattenedProjection[]) => RenderedQuery<unknown>
+}
 export const templateRenderers = /*#__PURE__*/ new WeakMap<object, TemplateRenderer>()
 
 const makeRenderer = <Dialect extends string>(
@@ -129,11 +132,13 @@ const makeRenderer = <Dialect extends string>(
   // actually reuses that plan, and never expose the retained arrays.
   const checks = simple ? { stable: stableExpression } : {}
   const checked = validate ? undefined : new WeakMap<object, ReturnType<typeof render> | boolean>()
-  const renderPlan = <P extends Query.Plan.Any>(plan: Query.DialectCompatiblePlan<P, Dialect>, validated?: QueryAnalysis) => {
+  const renderPlan = <P extends Query.Plan.Any>(
+    plan: Query.DialectCompatiblePlan<P, Dialect>, validated?: QueryAnalysis, fields?: readonly FlattenedProjection[]
+  ) => {
     const engine: string = dialect
     const entry = validated ? undefined : checked?.get(plan)
     const cached = typeof entry === "object" ? entry : undefined
-    const direct = entry === undefined ? simple?.(plan) : undefined
+    const direct = entry === undefined ? simple?.(plan, fields) : undefined
     let incompatible = false
     if (direct && !validated) checked?.set(plan, true)
     if (!direct && entry === undefined && (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite")) {
@@ -172,6 +177,6 @@ const makeRenderer = <Dialect extends string>(
     dialect,
     render: plan => renderPlan(plan, templateAnalysis(plan))
   }
-  if (!validate) templateRenderers.set(renderer.render, renderPlan as TemplateRenderer)
+  if (!validate) templateRenderers.set(renderer.render, { simple: simple && dialect, render: renderPlan as TemplateRenderer["render"] })
   return renderer
 }

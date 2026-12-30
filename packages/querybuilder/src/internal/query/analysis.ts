@@ -268,7 +268,7 @@ const mayMatchEveryRow = (
   return filter.terms.some(term => mayMatchEveryRow(term, ast, target, disjunction))
 }
 
-const tableName = (name: string, schemaName = "public") =>
+export const tableName = (name: string, schemaName = "public") =>
   schemaName === "public" ? name : `${schemaName}.${name}`
 
 const declaringScope = (scope: QueryScope, name: string): number | undefined => {
@@ -279,7 +279,7 @@ const declaringScope = (scope: QueryScope, name: string): number | undefined => 
 }
 
 // Conservative by design. Joins and derived sources can repeat even a complete key.
-const deterministicOrdering = (ast: QueryScope["ast"]): boolean => {
+export const deterministicOrdering = (ast: QueryScope["ast"]): boolean => {
   if (ast.kind !== "select" || !ast.from || !ast.orderBy.length || ast.joins.length ||
     ast.groupBy.length || ast.setOperations?.length || ast.fromSources?.length) return false
   const source = ast.from.source as Table.AnyTable

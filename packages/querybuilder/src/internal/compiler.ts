@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect"
 import * as Statement from "../statement.js"
 import { isParameter, sameParameter, template, type UnboundPlan } from "./parameter.js"
 import { inspect, type QueryAnalysis } from "./query/analysis.js"
+import { inspectSelect } from "./query/simple-select.js"
 import { assertComplete } from "./query/completeness.js"
 import type * as Query from "./query/plan.js"
 import * as Requirements from "./query/requirements.js"
@@ -162,11 +163,12 @@ export const compile = <D extends string, S extends Source>(
 ): CompiledStatement<InputOf<S>, PlanOf<S>, D> => {
   const statement = Statement.isStatement(source) ? source : undefined
   const plan = (statement?.plan ?? source) as PlanOf<S> & UnboundPlan<HasInput<InputOf<S>>>
-  const analysis = validated ?? inspect(plan)
-  assertComplete(analysis)
   const trusted = templateRenderers.get(renderer.render)
+  const simple = !validated && !statement && trusted?.simple ? inspectSelect(plan, trusted.simple) : undefined
+  const analysis = validated ?? simple?.analysis ?? inspect(plan)
+  assertComplete(analysis)
   const rendered = trusted
-    ? trusted(plan, analysis) as RenderedQuery<Query.ResultRow<PlanOf<S>>, D>
+    ? trusted.render(plan, analysis, simple?.fields) as RenderedQuery<Query.ResultRow<PlanOf<S>>, D>
     : renderer.render<PlanOf<S>>(template<PlanOf<S>>(plan, analysis) as Query.DialectCompatiblePlan<PlanOf<S>, D>)
   const projection = Projection.compileProjection(plan)
   const parameters = statement?.[Statement.TypeId].parameters

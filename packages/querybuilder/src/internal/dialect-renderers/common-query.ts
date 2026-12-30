@@ -374,8 +374,7 @@ export const simpleSelect = (engine: SqlDialect) => {
     renderExpression: renderCommonExpression,
     renderSourceReference: renderPhysicalTable
   }
-  return (plan: Query.Plan.Any) => {
-    const fields = simpleSelection(plan, dialect.name)
+  return (plan: Query.Plan.Any, fields: readonly FlattenedProjection[] | undefined = simpleSelection(plan, dialect.name)) => {
     if (!fields) return
     const ast = Query.getAst(plan)
     const state: RenderState = {
