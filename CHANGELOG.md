@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- PostgreSQL schema tables now infer selectors after the second option. Later primary keys stay read-only in updates, unique keys remain available to upserts, and TypeScript checks foreign key selectors and column counts.
 - `effectdb pull` now generates `PrimaryKey.make(t => t.id, PrimaryKey.named("people_pk"))` so named and deferred keys typecheck alongside nullable fields. Use this form in existing schemas or give a nested selector an explicit table type. TypeScript now rejects untyped nested named keys that could leave key columns writable.
 
 ## 0.30.1 - 2026-12-30

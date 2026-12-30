@@ -102,6 +102,22 @@ describe("table behavior", () => {
     })).toEqual({ note: null })
   })
 
+  test("schema tables apply a named primary key after other options in declaration order", () => {
+    const { Column, Index, PrimaryKey, Unique } = StdRoot
+    const entries = Postgres.Schema.make("app").table("entries", {
+      id: Column.int(),
+      slug: Column.text(),
+      note: Column.text().pipe(Column.nullable)
+    }, Index.make(t => t.note), Unique.make(t => t.slug), PrimaryKey.make(t => t.id, PrimaryKey.named("entries_pk")))
+    expect(entries[Table.OptionsSymbol]).toEqual([
+      { kind: "index", columns: ["note"] },
+      { kind: "unique", columns: ["slug"] },
+      { kind: "primaryKey", columns: ["id"], name: "entries_pk" }
+    ])
+    expect(Schema.decodeUnknownSync(Table.updateSchema(entries))({ id: 1, slug: "a", note: null }))
+      .toEqual({ slug: "a", note: null })
+  })
+
   test("primary keys reject nullable columns even when callers erase types", () => {
     const { Column, PrimaryKey } = StdRoot
     const optional = Column.text().pipe(Column.nullable)
