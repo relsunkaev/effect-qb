@@ -3,7 +3,7 @@ import * as Pg from "effect-qb/postgres"
 import { expect, test } from "bun:test"
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
 import { execPostgres, runPostgres, withPostgresLock } from "./helpers.ts"
@@ -105,13 +105,24 @@ test("postgres cli versions and rolls back SQL-managed views, grants, RLS, trigg
   const upFile = join(workspace, "objects.up.sql")
   const downFile = join(workspace, "objects.down.sql")
   try {
+    // Node skips beforeExit on forced exit, even when the shutdown race doesn't reproduce.
+    await appendFile(config, `
+process.once("beforeExit", (code) => {
+  if (code !== 0) console.error("beforeExit", code)
+})
+`)
     const invalid = join(workspace, "invalid.sql")
     await writeFile(invalid, "BEGIN; SELECT 1; COMMIT;")
     const invalidResult = await runCli("migrate", "new", "--config", config, "--name", "invalid", "--up-file", invalid)
-    expect(invalidResult.exitCode).not.toBe(0)
+    expect(invalidResult.exitCode).toBe(1)
+    expect(invalidResult.stdout).toBe("")
+    expect(invalidResult.stderr).toContain("manage transaction boundaries")
+    expect(invalidResult.stderr).toContain("beforeExit 1")
     await writeFile(invalid, "-- effect-db:down\nSELECT 1;")
     const reservedMarker = await runCli("migrate", "new", "--config", config, "--name", "invalid", "--up-file", invalid)
-    expect(reservedMarker.exitCode).not.toBe(0)
+    expect(reservedMarker.exitCode).toBe(1)
+    expect(reservedMarker.stdout).toBe("")
+    expect(reservedMarker.stderr).toContain("beforeExit 1")
     expect(reservedMarker.stderr).toContain("reserved effect-db migration marker")
 
     await writeFile(upFile, `
