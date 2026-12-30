@@ -133,18 +133,17 @@ export const verifyRuntimeBundles = async (packageDir: string) => {
   return measurements
 }
 
-// effect-db publishes separate, already bundled Node entry points. Check the
-// actual files consumers load, allowing 30–50% over the measured build sizes.
+// Count each local module once per entry, before a consumer can tree-shake it.
 const databaseBudgets = {
   ".": 14000,
-  "effectdb": 400000,
+  "effectdb": 220000,
   "./postgres/catalog": 65000,
   "./postgres/migrate": 48000,
   "./postgres/pull": 200000,
   "./postgres/push": 220000
 }
 
-export const verifyDatabaseBundles = async (packageDir: string) => {
+export const verifyDatabaseEntries = async (packageDir: string) => {
   const { exports, bin } = await Bun.file(join(packageDir, "package.json")).json() as {
     exports: Record<string, { import?: string }>
     bin: { effectdb?: string }
@@ -153,25 +152,36 @@ export const verifyDatabaseBundles = async (packageDir: string) => {
   for (const [name, maximum] of Object.entries(databaseBudgets)) {
     const target = name === "effectdb" ? bin.effectdb : exports[name]?.import
     if (!target) throw new Error(`Missing effect-db entry: ${name}`)
-    const file = Bun.file(join(packageDir, target))
-    if (!await file.exists() || !file.size) throw new Error(`Missing effect-db bundle: ${target}`)
-    // The pull generator emits module names as source, never as imports of the CLI itself.
-    const source = (await file.text()).replace(/^#![^\n]*/, "")
-    const imports = new Bun.Transpiler({ loader: "js" }).scanImports(source)
+    const { metafile } = await build({
+      entryPoints: [join(packageDir, target)],
+      platform: "node",
+      format: "esm",
+      bundle: true,
+      packages: "external",
+      tsconfigRaw: {}, // Ignore workspace aliases into effect-qb's source.
+      treeShaking: false,
+      metafile: true,
+      write: false
+    })
+    const modules = Object.values(metafile.inputs)
+    if (name === "effectdb" && modules.length !== 1) throw new Error("The CLI must bundle its local modules")
+    if (name !== "effectdb" && modules.length === 1) throw new Error(`effect-db ${target} lost its local imports`)
+    const imports = modules.flatMap(module => module.imports)
     for (const extension of postgresExtensions) {
       if (imports.some(entry => entry.path === `effect-qb/postgres/${extension}`)) {
         throw new Error(`effect-db ${target} loads the optional ${extension} module`)
       }
     }
-    if (file.size > maximum) {
-      throw new Error(`effect-db ${target} exceeds its runtime bundle budget: ${file.size} > ${maximum}`)
+    const bytes = modules.reduce((sum, module) => sum + module.bytes, 0)
+    if (!bytes || bytes > maximum) {
+      throw new Error(`effect-db ${target} must load between 1 and ${maximum} bytes, got ${bytes}`)
     }
-    measurements.push({ name, bytes: file.size })
+    measurements.push({ name, bytes })
   }
   return measurements
 }
 
 if (import.meta.main) {
   console.log(await verifyRuntimeBundles(resolve("packages/querybuilder")))
-  console.log(await verifyDatabaseBundles(resolve("packages/database")))
+  console.log(await verifyDatabaseEntries(resolve("packages/database")))
 }

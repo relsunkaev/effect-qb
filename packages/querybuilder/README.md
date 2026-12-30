@@ -90,6 +90,9 @@ schema input reporting is disabled.
 
 ## Runtime bundles
 
+The package includes TypeScript sources and separate JavaScript source maps.
+Run Node with `--enable-source-maps` to see TypeScript locations in stack traces.
+
 Published JavaScript preserves ESM module boundaries and has no import-time
 registration side effects. Bundlers such as esbuild can remove unused exports:
 column-only imports omit renderers, renderer-only imports omit error catalogs,

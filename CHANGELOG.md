@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Both packages ship JavaScript source maps that point to the included TypeScript files. `effect-db` preserves individual ES modules for library imports. Only the `effectdb` CLI is bundled and minified.
 - Fixed duplicate imports in `effectdb pull` when a file already uses names such as `Pg`, `Column` or `ForeignKey`. Repeated pulls reuse the generated aliases and preserve existing references.
 
 ## 0.30.0 - 2026-12-30
