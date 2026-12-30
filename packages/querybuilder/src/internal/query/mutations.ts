@@ -96,7 +96,9 @@ const inheritedMember = (record: MutationRow, name: string, value: unknown) =>
 // when neither Object.keys nor the "in" operator reports the property.
 export const readMutationRow = (record: MutationRow, fields: readonly string[], omitUndefined = false) => {
   const result: MutationRow = Object.create(null)
-  for (const name of new Set([...Object.keys(record), ...fields])) {
+  const names = new Set(Object.keys(record))
+  for (const name of fields) names.add(name)
+  for (const name of names) {
     const value = record[name]
     if (value === undefined && (omitUndefined || !(name in record))) continue
     if (inheritedMember(record, name, value)) continue
@@ -129,11 +131,22 @@ const assignmentsFor = (
   if (action === "update" && tableName === undefined && columns.length === 0) {
     throw new Error("UPDATE requires at least one assignment")
   }
-  return columns.map(columnName => ({
-    ...(tableName === undefined ? {} : { tableName }),
-    columnName,
-    value: toMutationValueExpression(values[columnName], bound[columnName]!)
-  }))
+  return columns.map(columnName => {
+    const value = toMutationValueExpression(values[columnName], bound[columnName]!)
+    return tableName === undefined ? { columnName, value } : { tableName, columnName, value }
+  })
+}
+
+const assignmentSources = (assignments: readonly AssignmentClause[], target?: string | ReadonlySet<string>) => {
+  let names: Set<string> | undefined
+  for (const assignment of assignments) {
+    for (const name of Object.keys(assignment.value[Expression.TypeId].dependencies)) {
+      if (typeof target === "string" ? target === name : target?.has(name)) continue
+      names ??= new Set()
+      names.add(name)
+    }
+  }
+  return names ? [...names] : []
 }
 
 const insertColumns = (values: MutationRow): [string, ...string[]] => {
@@ -186,11 +199,10 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     const assignments = values === undefined
       ? []
       : assignmentsFor(target, values, "insert")
-    const required = assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
     const insertState = values === undefined ? "missing" : "ready"
     return makeRuntimePlan({
       selection: {},
-      required: required.filter((name, index, list) => name !== sourceName && list.indexOf(name) === index),
+      required: assignmentSources(assignments, sourceName),
       available: {
         [sourceName]: {
           name: sourceName,
@@ -286,7 +298,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       const targetWhere = conflictTarget.kind === "columns" ? conflictTarget.where : undefined
       const required = [
         ...currentRequiredList(current.required),
-        ...updateAssignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies)),
+        ...assignmentSources(updateAssignments),
         ...(updateWhere ? Object.keys(updateWhere[Expression.TypeId].dependencies) : []),
         ...(targetWhere ? Object.keys(targetWhere[Expression.TypeId].dependencies) : [])
       ].filter((name, index, list) =>
@@ -317,21 +329,20 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
   const update = (target: any, values: Record<string, unknown>) => {
     const targets = ctx.mutationTargetClauses(target)
     const primaryTarget = targets[0]!
-    const targetNames = new Set(targets.map((entry: any) => entry.tableName))
-    const rows = Array.isArray(target) ? readMutationRow(values, [...targetNames]) : undefined
-    if (rows) {
+    const targetNames = Array.isArray(target) ? new Set<string>(targets.map(entry => entry.tableName)) : undefined
+    let assignments: readonly AssignmentClause[]
+    if (targetNames) {
+      const rows = readMutationRow(values, [...targetNames])
       for (const name of Object.keys(rows)) {
         if (!targetNames.has(name)) throw new Error(`unknown update target '${name}'`)
       }
+      assignments = targets.flatMap(({ source, tableName }) =>
+        assignmentsFor(source, Object.hasOwn(rows, tableName) ? rows[tableName] as MutationRow : {}, "update", tableName))
+    } else {
+      assignments = assignmentsFor(target, values, "update")
     }
-    const assignments = rows
-      ? targets.flatMap(({ source, tableName }) =>
-          assignmentsFor(source, Object.hasOwn(rows, tableName) ? rows[tableName] as MutationRow : {}, "update", tableName))
-      : assignmentsFor(target, values, "update")
     if (assignments.length === 0) throw new Error("UPDATE requires at least one assignment")
-    const required = assignments
-      .flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
-      .filter((name, index, list) => !targetNames.has(name) && list.indexOf(name) === index)
+    const required = assignmentSources(assignments, targetNames ?? primaryTarget.tableName)
     return makeRuntimePlan({
       selection: {},
       required,
@@ -426,8 +437,8 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     }
     const required = [
       ...Object.keys(onExpression[Expression.TypeId].dependencies),
-      ...matchedAssignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies)),
-      ...notMatchedAssignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies)),
+      ...assignmentSources(matchedAssignments),
+      ...assignmentSources(notMatchedAssignments),
       ...(matchedPredicate ? Object.keys(matchedPredicate[Expression.TypeId].dependencies) : []),
       ...(notMatchedPredicate ? Object.keys(notMatchedPredicate[Expression.TypeId].dependencies) : [])
     ].filter((name, index, values) =>
