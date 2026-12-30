@@ -4,6 +4,54 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.30.0 - 2026-12-30
+
+### Breaking Changes
+
+- build(database)!: require Node 22.12 for the Oxc binding
+
+### Features
+
+- feat: add opt-in query tools and pull PostgreSQL extension types with Oxc
+
+### Fixes
+
+- fix(database): skip comment braces when adding exports to an empty list
+- fix(database): preserve optional schema calls and disambiguate piped enums
+- fix(database): reserve ambient function names during pull
+- fix(database): honor CommonJS syntax and return recoverable parse failures
+- fix(database): recognize optional foreign key assignments during pull
+- fix(database): let Node drain after CLI failures
+
+### Refactors
+
+- refactor(database): discover schema declarations with Oxc
+
+### Docs
+
+- docs(database): document schema parsing and CLI measurements
+
+### Tests
+
+- test(database): pin schema edit boundaries and binding collisions
+- test(database): reject incomplete schemas before computing changes
+- test(database): reproduce schema discovery and pull regressions
+
+### Build
+
+- build(database): add oxc-parser for schema files
+
+### Chores
+
+- chore(beads): record parser verification
+- chore(beads): record schema parser regression checks
+
+### Performance
+
+- perf(database): switch pull to Oxc and drop the TypeScript runtime dependency
+- perf(database): read imports without decoding unrelated syntax trees
+- perf(database): use Oxc native syntax tree transfer where supported
+
 ## 0.29.1 - 2026-12-30
 
 ### PostgreSQL stream inserts

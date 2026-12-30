@@ -8,7 +8,7 @@ import * as Runtime from "effect/Runtime"
 
 import { root } from "./commands.js"
 
-Command.run(root, { version: "0.29.1" }).pipe(
+Command.run(root, { version: "0.30.0" }).pipe(
   Effect.tapCause((cause) => Effect.logError(cause)),
   Effect.provideService(Logger.LogToStderr, true),
   Effect.provide(NodeServices.layer),
