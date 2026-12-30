@@ -1,11 +1,11 @@
 import * as Effect from "effect/Effect"
 import * as Statement from "../statement.js"
 import { isParameter, sameParameter, template, type UnboundPlan } from "./parameter.js"
-import { analyze, type QueryAnalysis } from "./query/analysis.js"
+import { inspect, type QueryAnalysis } from "./query/analysis.js"
 import { assertComplete } from "./query/completeness.js"
 import type * as Query from "./query/plan.js"
 import * as Requirements from "./query/requirements.js"
-import type { RenderedQuery, Renderer } from "./renderer.js"
+import { templateRenderers, type RenderedQuery, type Renderer } from "./renderer.js"
 import * as Projection from "./row-decoder.js"
 import { compileDriverEncoder, copyParameter } from "./runtime/driver-value-mapping.js"
 
@@ -91,14 +91,16 @@ interface Slot {
 
 /** Resolve markers only after SQL assembly. A named input may occur in several positions. */
 const compileSlots = (rendered: RenderedQuery<unknown, string>, parameters?: Parameters): Slot[] => {
-  const slots = new Map<string, Slot>()
-  for (const [index, marker] of rendered.params.entries()) {
+  let slots: Map<string, Slot> | undefined
+  for (let index = 0; index < rendered.params.length; index++) {
+    const marker = rendered.params[index]
     if (!isParameter(marker)) continue
     const name = marker.name
     const definition = parameters?.get(name)
     if (!definition || !sameParameter(definition.marker, marker)) {
       throw new Error(`Unbound statement parameter '${name}'`)
     }
+    slots ??= new Map()
     let slot = slots.get(name)
     if (!slot) {
       const { column } = definition
@@ -119,9 +121,9 @@ const compileSlots = (rendered: RenderedQuery<unknown, string>, parameters?: Par
     indexes.push(index)
   }
   for (const name of parameters?.keys() ?? []) {
-    if (!slots.has(name)) throw new Error(`Unused statement parameter '${name}'`)
+    if (!slots?.has(name)) throw new Error(`Unused statement parameter '${name}'`)
   }
-  return [...slots.values()]
+  return slots ? [...slots.values()] : []
 }
 
 export const copyParameters = (params: readonly unknown[]): unknown[] => params.map(copyParameter)
@@ -160,10 +162,12 @@ export const compile = <D extends string, S extends Source>(
 ): CompiledStatement<InputOf<S>, PlanOf<S>, D> => {
   const statement = Statement.isStatement(source) ? source : undefined
   const plan = (statement?.plan ?? source) as PlanOf<S> & UnboundPlan<HasInput<InputOf<S>>>
-  const analysis = validated ?? analyze(plan)
+  const analysis = validated ?? inspect(plan)
   assertComplete(analysis)
-  const request: PlanOf<S> = template(plan, analysis)
-  const rendered = renderer.render<PlanOf<S>>(request as Query.DialectCompatiblePlan<PlanOf<S>, D>)
+  const trusted = templateRenderers.get(renderer.render)
+  const rendered = trusted
+    ? trusted(plan, analysis) as RenderedQuery<Query.ResultRow<PlanOf<S>>, D>
+    : renderer.render<PlanOf<S>>(template<PlanOf<S>>(plan, analysis) as Query.DialectCompatiblePlan<PlanOf<S>, D>)
   const projection = Projection.compileProjection(plan)
   const parameters = statement?.[Statement.TypeId].parameters
   const slots = compileSlots(rendered, parameters)

@@ -1,5 +1,5 @@
 import * as Query from "./query/plan.js"
-import { analyze } from "./query/analysis.js"
+import { inspect, type QueryAnalysis } from "./query/analysis.js"
 import { assertComplete } from "./query/completeness.js"
 import { assertBound, templateAnalysis } from "./parameter.js"
 import { supportsFeature, supportsStandardFeature, UnsupportedCapabilityError } from "./query/requirements.js"
@@ -93,7 +93,10 @@ export function make<Dialect extends string>(
   dialect: Dialect,
   render: CustomRender<Dialect>
 ): Renderer<Dialect> {
-  return makeRenderer(dialect, render, true)
+  return makeRenderer(dialect, render, (plan, projections) => {
+    validateProjections(projections)
+    validateProjectionPathsMatchSelection(plan, projections)
+  })
 }
 
 /** Internal renderer factory for built-in renderers that derive projections from typed plans. */
@@ -105,13 +108,18 @@ export function makeTrusted<Dialect extends string>(
   dialect: Dialect,
   render: CustomRender<Dialect>
 ): Renderer<Dialect> {
-  return makeRenderer(dialect, render, false)
+  return makeRenderer(dialect, render)
 }
+
+// Keep the validated entry point private to the compiler. Wrapping or replacing
+// render must still run the caller's implementation with its template plan.
+type TemplateRenderer = (plan: Query.Plan.Any, analysis: QueryAnalysis) => RenderedQuery<unknown>
+export const templateRenderers = /*#__PURE__*/ new WeakMap<object, TemplateRenderer>()
 
 const makeRenderer = <Dialect extends string>(
   dialect: Dialect,
   render: CustomRender<Dialect>,
-  validate: boolean
+  validate?: typeof validateProjectionPathsMatchSelection
 ): Renderer<Dialect> => {
   if (typeof render !== "function") {
     throw new Error(`Renderer.make requires an explicit render implementation for dialect: ${dialect}`)
@@ -119,43 +127,42 @@ const makeRenderer = <Dialect extends string>(
   // Built-in renderers can reuse validation of the same immutable SELECT.
   // Always re-render values and SQL. Custom renderers own their own plan semantics.
   const checked = validate ? undefined : new WeakSet<object>()
-  return {
-    dialect,
-    render(plan) {
-      const engine: string = dialect
-      let incompatible = false
-      if (!checked?.has(plan) && (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite")) {
-        const validated = templateAnalysis(plan)
-        const analysis = validated ?? analyze(plan)
-        if (!validated) assertComplete(analysis)
-        for (const feature of analysis.requirements) {
-          if (engine === "standard" ? !supportsStandardFeature(feature) : !supportsFeature(engine, feature, analysis.requirements)) {
-            throw new UnsupportedCapabilityError(engine, feature)
-          }
+  const renderPlan = <P extends Query.Plan.Any>(plan: Query.DialectCompatiblePlan<P, Dialect>, validated?: QueryAnalysis) => {
+    const engine: string = dialect
+    let incompatible = false
+    if ((validated || !checked?.has(plan)) && (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite")) {
+      const analysis = validated ?? inspect(plan)
+      if (!validated) assertComplete(analysis)
+      for (const feature of analysis.requirements) {
+        if (engine === "standard" ? !supportsStandardFeature(feature) : !supportsFeature(engine, feature, analysis.requirements)) {
+          throw new UnsupportedCapabilityError(engine, feature)
         }
-        incompatible = engine !== "standard" && !analysis.dialects.includes(engine)
-        if (!validated && !incompatible && analysis.statement === "select") checked?.add(plan)
       }
-      // Keep more specific diagnostics from dialect serializers (e.g. unsupported DDL options).
-      const rendered = render(plan)
-      assertBound(plan, rendered.params)
-      if (incompatible) throw new UnsupportedCapabilityError(dialect, "dialect")
-      const projections = rendered.projections ?? []
-      if (validate) {
-        validateProjections(projections)
-        validateProjectionPathsMatchSelection(plan as Query.Plan.Any, projections)
-      }
-      return {
-        sql: rendered.sql,
-        params: rendered.params ?? [],
-        projections,
-        valueMappings: rendered.valueMappings,
-        dialect,
-        [TypeId]: {
-          row: undefined as any,
-          dialect
-        }
+      incompatible = engine !== "standard" && !analysis.dialects.includes(engine)
+      if (!validated && !incompatible && analysis.statement === "select") checked?.add(plan)
+    }
+    // Keep more specific diagnostics from dialect serializers (e.g. unsupported DDL options).
+    const rendered = render(plan)
+    if (!validated) assertBound(rendered.params)
+    if (incompatible) throw new UnsupportedCapabilityError(dialect, "dialect")
+    const projections = rendered.projections ?? []
+    validate?.(plan, projections)
+    return {
+      sql: rendered.sql,
+      params: rendered.params ?? [],
+      projections,
+      valueMappings: rendered.valueMappings,
+      dialect,
+      [TypeId]: {
+        row: undefined as any,
+        dialect
       }
     }
-  } as Renderer<Dialect>
+  }
+  const renderer: Renderer<Dialect> = {
+    dialect,
+    render: plan => renderPlan(plan, templateAnalysis(plan))
+  }
+  if (!validate) templateRenderers.set(renderer.render, renderPlan as TemplateRenderer)
+  return renderer
 }

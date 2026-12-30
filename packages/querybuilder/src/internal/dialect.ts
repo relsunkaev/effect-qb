@@ -49,11 +49,13 @@ export const sqlText = (value: string): string => {
 }
 
 export const quoteDoubleQuotedIdentifier = (value: string): string => {
-  return `"${sqlText(value).replaceAll("\"", "\"\"")}"`
+  sqlText(value)
+  return `"${value.includes('"') ? value.replaceAll("\"", "\"\"") : value}"`
 }
 
 export const quoteBacktickIdentifier = (value: string): string => {
-  return `\`${sqlText(value).replaceAll("`", "``")}\``
+  sqlText(value)
+  return `\`${value.includes('`') ? value.replaceAll("`", "``") : value}\``
 }
 
 export const renderDbTypeName = sqlText

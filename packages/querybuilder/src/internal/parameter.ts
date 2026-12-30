@@ -32,8 +32,7 @@ export const template = <P extends object>(plan: P, analysis: QueryAnalysis): P 
 export const templateAnalysis = (plan: object): QueryAnalysis | undefined =>
   (plan as { readonly [TemplateId]?: QueryAnalysis })[TemplateId]
 
-export const assertBound = (plan: object, params: readonly unknown[] | undefined): void => {
-  if (TemplateId in plan) return
+export const assertBound = (params: readonly unknown[] | undefined): void => {
   const unbound = params?.find(isParameter)
   if (unbound) throw new Error(`Unbound statement parameter '${unbound.name}'`)
 }

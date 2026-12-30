@@ -3,6 +3,7 @@ import { isDomain, isArray, isComposite } from "../datatypes/guards.js"
 import * as Schema from "effect/Schema"
 
 import type * as Expression from "../scalar.js"
+import { isPrimitiveValue, runtimeTag } from "./value.js"
 import { isJsonValue, normalizeDbValue } from "./normalize.js"
 
 export type DriverValueMapping = Expression.DriverValueMapping
@@ -39,13 +40,7 @@ const runtimeTagOfDbType = (
   if (isComposite(dbType)) {
     return "record"
   }
-  if ("variant" in dbType && dbType.variant === "json") {
-    return "json"
-  }
-  if ("variant" in dbType && (dbType.variant === "enum" || dbType.variant === "set")) {
-    return "string"
-  }
-  return dbType.runtime
+  return runtimeTag(dbType)
 }
 
 const familyOfDbType = (
@@ -130,6 +125,7 @@ const validateDate = (value: unknown): void => {
 // A codec can reuse a scratch buffer and a driver can consume its arguments.
 // Copy mutable SQL values at both boundaries, leaving opaque codec objects intact.
 export const copyParameter = (value: unknown): unknown => {
+  if (typeof value !== "object" || value === null) return value
   if (Array.isArray(value)) return value.map(copyParameter)
   // Buffer.slice() shares storage. The typed-array method copies and preserves Buffer.
   if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value)
@@ -180,9 +176,13 @@ const transport = (
   if (context.dialect === "sqlite" && typeof current === "boolean") {
     return current ? 1 : 0
   }
-  return dbType === undefined || !encoded
-    ? current
-    : normalizeDbValue(dbType, current)
+  if (dbType === undefined || !encoded) return current
+  // Ordinary scalar values already have the transport type after encoding.
+  if (!("base" in dbType || "element" in dbType || "fields" in dbType || "variant" in dbType) &&
+    (dbType.runtime === "string" && typeof current === "string" ||
+      dbType.runtime === "number" && Number.isFinite(current) ||
+      dbType.runtime === "boolean" && typeof current === "boolean")) return current
+  return normalizeDbValue(dbType, current)
 }
 
 export const toDriverValue = (
@@ -191,6 +191,7 @@ export const toDriverValue = (
 ): unknown => {
   if (value === null && (context.nullable !== false || !isJsonDbType(context.dbType))) return null
   validateDate(value)
+  if (isPrimitiveValue(context.runtimeSchema, value)) return transport(value, context, findMapping(context, "toDriver"), true)
   const encoded = encodeWithSchema(context.runtimeSchema, value)
   return transport(encoded.value, context, findMapping(context, "toDriver"), encoded.encoded)
 }
@@ -208,7 +209,7 @@ export const compileDriverEncoder = (context: DriverValueContext & {
     // column can still accept a top-level JSON null if its schema allows it.
     if (value === null && context.nullable) return { sql: null, json: "null" }
     validateDate(value)
-    const encoded = encode(value)
+    const encoded = isPrimitiveValue(context.runtimeSchema, value) ? value : encode(value)
     const sql = transport(encoded, context, custom, true)
     // SQLite binds booleans as integers, but a JSON boolean must stay boolean.
     const jsonScalar = context.dialect === "sqlite" && !custom && typeof encoded === "boolean" ? encoded : sql

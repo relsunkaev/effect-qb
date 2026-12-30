@@ -1,7 +1,7 @@
-import type { RenderState, RenderValueContext, SqlDialect } from "./dialect.js"
+import type { RenderState, SqlDialect } from "./dialect.js"
 import { isParameter, sameParameter } from "./parameter.js"
 import * as Query from "./query/plan.js"
-import { toDriverValue } from "./runtime/driver-value-mapping.js"
+import { toDriverValue, type DriverValueContext } from "./runtime/driver-value-mapping.js"
 
 // A fragment may be reordered or spliced more than once. Keep references to
 // value slots until the entire statement (including its WITH clause) is ready.
@@ -10,9 +10,10 @@ export const slot = (state: RenderState, value: unknown): string =>
   `\0${state.params.push(value)}\0`
 
 export const boundLiteral = (dialect: string) =>
-  (value: unknown, state: RenderState, context: RenderValueContext = {}): string => {
+  (value: unknown, state: RenderState, context: DriverValueContext = {}): string => {
     if (isParameter(value)) return slot(state, value)
-    const encoded = toDriverValue(value, { dialect, valueMappings: state.valueMappings, ...context })
+    const encoded = toDriverValue(value, context.dialect === dialect && context.valueMappings === state.valueMappings
+      ? context : { dialect, valueMappings: state.valueMappings, ...context })
     if (encoded === null) return "null"
     if (dialect !== "sqlite" && typeof encoded === "boolean") return encoded ? "true" : "false"
     return slot(state, encoded)
@@ -33,10 +34,17 @@ export const equivalentFragments = (left: string, right: string, slots: readonly
   })
 }
 
+const firstSlot = "\0" + "1" + "\0"
+
 const finalize = (fragment: string, slots: readonly unknown[], dialect: string) => {
-  if (!fragment.includes("\0")) return { sql: fragment, params: [] }
+  const start = fragment.indexOf("\0")
+  if (start < 0) return { sql: fragment, params: [] }
+  if (slots.length === 1 && fragment.startsWith(firstSlot, start) && fragment.indexOf("\0", start + firstSlot.length) < 0) {
+    const marker = dialect === "postgres" ? "$1" : "?"
+    return { sql: fragment.slice(0, start) + marker + fragment.slice(start + firstSlot.length), params: slots }
+  }
   const params: unknown[] = []
-  const positions = dialect === "postgres" ? new Map<number, number>() : undefined
+  const positions = dialect === "postgres" ? [] as number[] : undefined
   const parts = fragment.split("\0")
   if (parts.length % 2 === 0) throw new Error("Invalid SQL parameter reference")
   for (let i = 1; i < parts.length; i += 2) {
@@ -46,8 +54,8 @@ const finalize = (fragment: string, slots: readonly unknown[], dialect: string) 
     }
     // Numbered placeholders can share one binding. Anonymous placeholders
     // consume one value for each occurrence, even within a repeated fragment.
-    const position = positions?.get(index) ?? params.push(slots[index - 1])
-    positions?.set(index, position)
+    const position = positions?.[index] ?? params.push(slots[index - 1])
+    if (positions) positions[index] = position
     parts[i] = positions ? `$${position}` : "?"
   }
   return { sql: parts.join(""), params }

@@ -17,7 +17,7 @@ import { quoteColumn } from "./source-context.js"
 import { postgresParameterType } from "../datatypes/postgres-type.js"
 
 const selectionProjections = (fields: readonly FlattenedProjection[]): readonly Projection[] =>
-  fields.map(({ expression: _, ...projection }) => projection)
+  fields.map(({ path, alias, presence }) => presence ? { path, alias, presence } : { path, alias })
 
 export const renderSetQuery: SqlDialect["renderQueryAst"] = (ast, state, dialect) => {
   // Set comparison and deduplication must see database-native values. An
