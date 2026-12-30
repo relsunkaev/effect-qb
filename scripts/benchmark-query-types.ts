@@ -226,7 +226,8 @@ const budgets: Record<string, { types: number; instantiations: number }> = {
   nestedCtes: { types: 17500, instantiations: 91000 },
   // PublicName enumerates five instantiations per package entry.
   publicImports: { types: 1700, instantiations: 32 * 5 },
-  declarations: { types: 100000, instantiations: 430000 }
+  declarations: { types: 100000, instantiations: 430000 },
+  combined: { types: 205000, instantiations: 1100000 }
 }
 
 const checkBudget = (name: string, value: number, maximum: number) => {
@@ -266,20 +267,24 @@ try {
   await Bun.write(join(benchDir, "package.json"), '{"type":"module"}\n')
   console.log((await runCompiler([compiler, "--version"])).trim())
   const entries = Object.entries(workloads)
+  const combined: string[] = []
   if (values.extended) {
-    entries.push(["joinChain", joinChain()])
     entries.push(["composition", [await Bun.file("scripts/fixtures/query-composition-benchmark.ts").text()]])
     entries.push(["nested", nested])
     entries.push(["errors", [await Bun.file("scripts/fixtures/error-narrowing-benchmark.ts").text()]])
     entries.push(["largeSchema", largeSchema()])
-    entries.push(["wideProjection", wideProjection()])
-    entries.push(["recursiveCte", recursiveCte])
     entries.push(["deepJson", [await Bun.file("scripts/fixtures/deep-json-benchmark.ts").text()]])
     entries.push(["bulkInsert", bulkInsert()])
     entries.push(["mutations", [await Bun.file("scripts/fixtures/mutation-benchmark.ts").text()]])
     entries.push(["nestedCtes", [await Bun.file("scripts/fixtures/nested-cte-benchmark.ts").text()]])
     entries.push(["publicImports", await publicImports()])
     entries.push(["declarations", await declarationProject()])
+    // Freeze the original 15 consumers in one program so they share types
+    // and imports. Keep newer stress tests out of that comparison.
+    for (const [name] of entries) combined.push(`${name}.ts`)
+    entries.push(["wideProjection", wideProjection()])
+    entries.push(["recursiveCte", recursiveCte])
+    entries.push(["joinChain", joinChain()])
   }
   if (values.check) {
     await checkIsolatedImports()
@@ -303,11 +308,15 @@ try {
       checkBudget(`${name} declaration bytes`, bytes, maximum)
     }
   }
+  const projects = entries.map(([name]) => ({ name, files: [`${name}.ts`] }))
+  if (values.extended) projects.push({ name: "combined", files: combined })
   for (const [name, source] of entries) {
+    await Bun.write(join(benchDir, `${name}.ts`), source.join("\n") + "\n")
+  }
+  for (const { name, files } of projects) {
     const project = `${name}.json`
     const emit = name === "declarations"
     const metrics = emit ? [...commonMetrics, "Emit time"] : commonMetrics
-    await Bun.write(join(benchDir, `${name}.ts`), source.join("\n") + "\n")
     await Bun.write(join(benchDir, project), JSON.stringify({
       compilerOptions: {
         target: "ESNext",
@@ -318,7 +327,7 @@ try {
         types: [],
         ...(emit ? { declaration: true, emitDeclarationOnly: true, outDir: "dist" } : { noEmit: true })
       },
-      files: [`./${name}.ts`]
+      files
     }))
     const samples: number[][] = []
     for (let i = 0; i < 5; i++) {
