@@ -1,8 +1,9 @@
-import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
+// The standard renderer shares this implementation. MySQL and SQLite have their own renderers.
+import { renderJsonDocument, unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
 import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource, validateGrouping } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
-import { isJsonb, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
-import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
+import { isJsonb, renderBinaryExpression, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
+import { renderPhysicalTable, casingForTable, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isDomain, isArray, hasSubtype } from "../datatypes/guards.js"
 
 import type * as Query from "../query/plan.js"
@@ -28,7 +29,6 @@ import {
   renderJsonSelectSql,
   toDriverValue
 } from "../runtime/driver-value-mapping.js"
-import type { Projection } from "../projections.js"
 import { groupingKeyOfExpression } from "../grouping-key.js"
 import { expressionChildren, expressionNode } from "../query/visitor.js"
 import * as SchemaExpression from "../schema-expression-value.js"
@@ -160,34 +160,39 @@ const renderCreateTableSql = (
   )
   const options = table[Table.OptionsSymbol] as unknown
   const tableOptions = (Array.isArray(options) ? options : [options]) as readonly TableOptionSpec[]
-  validateOptions(table[Table.TypeId].name, fields, tableOptions)
+  validateOptions(table[Table.TypeId].name, fields, tableOptions, tableCasing)
   for (const option of tableOptions) {
     if (typeof option !== "object" || option === null || !("kind" in option)) {
       continue
     }
     switch (option.kind) {
       case "primaryKey":
-        if (dialect.name !== "postgres" && (option.deferrable || option.initiallyDeferred)) {
-          throw new Error(`Unsupported ${dialect.name} primary key constraint options`)
-        }
-        definitions.push(`${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}primary key (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${option.deferrable ? ` deferrable${option.initiallyDeferred ? " initially deferred" : ""}` : ""}`)
-        break
       case "unique":
-        if (dialect.name !== "postgres" && (option.nullsNotDistinct || option.deferrable || option.initiallyDeferred)) {
-          throw new Error(`Unsupported ${dialect.name} unique constraint options`)
-        }
-        definitions.push(`${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}unique${option.nullsNotDistinct ? " nulls not distinct" : ""} (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${option.deferrable ? ` deferrable${option.initiallyDeferred ? " initially deferred" : ""}` : ""}`)
-        break
       case "foreignKey": {
-        if (dialect.name !== "postgres" && (option.deferrable || option.initiallyDeferred)) {
-          throw new Error(`Unsupported ${dialect.name} foreign key constraint options`)
+        const kind = { primaryKey: "primary key", unique: "unique", foreignKey: "foreign key" }[option.kind]
+        const nullsNotDistinct = option.kind === "unique" && option.nullsNotDistinct
+        if (dialect.name !== "postgres" && (nullsNotDistinct || option.deferrable || option.initiallyDeferred)) {
+          throw new Error(`Unsupported ${dialect.name} ${kind} constraint options`)
         }
-        const reference = typeof option.references === "function"
-          ? option.references()
-          : option.references
-        definitions.push(
-          `${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}foreign key (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")}) references ${renderReferenceTable(reference, state, dialect)} (${reference.columns.map((column) => quoteReferenceColumn(column, reference, state, dialect)).join(", ")})${option.onDelete !== undefined ? ` on delete ${renderReferentialAction(option.onDelete)}` : ""}${option.onUpdate !== undefined ? ` on update ${renderReferentialAction(option.onUpdate)}` : ""}${option.deferrable ? ` deferrable${option.initiallyDeferred ? " initially deferred" : ""}` : ""}`
-        )
+        const foreignKey = option.kind === "foreignKey" ? {
+          reference: typeof option.references === "function" ? option.references() : option.references,
+          actions: option
+        } : undefined
+        const name = option.name
+          ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} `
+          : ""
+        const columns = option.columns.map(column => quoteColumn(column, state, dialect, targetSource.tableName))
+        let constraint = `${name}${kind}${nullsNotDistinct ? " nulls not distinct" : ""} (${columns.join(", ")})`
+        if (foreignKey) {
+          const { reference, actions } = foreignKey
+          const tableName = renderReferenceTable(reference, state, dialect)
+          const targets = reference.columns.map(column => quoteReferenceColumn(column, reference, state, dialect))
+          constraint += ` references ${tableName} (${targets.join(", ")})`
+          if (actions.onDelete !== undefined) constraint += ` on delete ${renderReferentialAction(actions.onDelete)}`
+          if (actions.onUpdate !== undefined) constraint += ` on update ${renderReferentialAction(actions.onUpdate)}`
+        }
+        if (option.deferrable) constraint += option.initiallyDeferred ? " deferrable initially deferred" : " deferrable"
+        definitions.push(constraint)
         break
       }
       case "check":
@@ -204,7 +209,7 @@ const renderCreateTableSql = (
         throw new Error("Unsupported table option kind")
     }
   }
-  return `create table${normalizedIfNotExists ? " if not exists" : ""} ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)} (${definitions.join(", ")})`
+  return `create table${normalizedIfNotExists ? " if not exists" : ""} ${renderSource(targetSource, state, dialect)} (${definitions.join(", ")})`
 }
 
 const renderCreateIndexSql = (
@@ -222,7 +227,7 @@ const renderCreateIndexSql = (
   const maybeIfNotExists = dialect.name === "postgres" && ifNotExists ? " if not exists" : ""
   const table = targetSource.source as Table.AnyTable
   const tableCasing = casingForTable(table, state)
-  return `create${unique ? " unique" : ""} index${maybeIfNotExists} ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)} (${ddl.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`
+  return `create${unique ? " unique" : ""} index${maybeIfNotExists} ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSource(targetSource, state, dialect)} (${ddl.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`
 }
 
 const renderDropIndexSql = (
@@ -253,7 +258,7 @@ const renderDropIndexSql = (
   }
   const table = targetSource.source as Table.AnyTable
   const tableCasing = casingForTable(table, state)
-  return `drop index ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)}`
+  return `drop index ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSource(targetSource, state, dialect)}`
 }
 
 const isExpression = (value: unknown): value is Expression.Any =>
@@ -276,6 +281,10 @@ const renderNumericExpression = (
     ? `cast(${rendered} as ${renderCastType(dialect, expression[Expression.TypeId].dbType)})`
     : rendered
 }
+
+const numericOperators = { add: "+", subtract: "-", multiply: "*", divide: "/", modulo: "%" }
+const regexOperators = { regexMatch: "~", regexIMatch: "~*", regexNotMatch: "!~", regexNotIMatch: "!~*" }
+const containerOperators = { contains: "@>", containedBy: "<@", overlaps: "&&" }
 
 const renderNumericBinaryExpression = (
   functionName: string,
@@ -332,12 +341,6 @@ const renderJsonPathStringLiteral = (segments: ReadonlyArray<JsonPath.AnySegment
   }
   return path
 }
-
-const renderMySqlJsonPath = (
-  segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
-  state: RenderState,
-  dialect: SqlDialect
-): string => dialect.renderLiteral(renderJsonPathStringLiteral(segments), state)
 
 const renderPostgresJsonPathArray = (
   segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
@@ -476,12 +479,15 @@ const renderFunctionCall = (
   const functionName = renderFunctionName(name)
   const functionArgs = args as readonly Expression.Any[]
   if (functionName === "array") {
-    return `ARRAY[${functionArgs.map((arg) => renderExpression(arg, state, dialect)).join(", ")}]`
+    return `ARRAY[${functionArgs.map((arg) => renderProjectedExpression(arg, state, dialect)).join(", ")}]`
   }
   if (functionName === "extract") {
     const field = functionArgs[0]!
     const source = functionArgs[1]!
-    return `extract(${renderExtractField(field)} from ${renderExpression(source, state, dialect)})`
+    // PostgreSQL cannot choose a temporal overload for an untyped bind.
+    const sql = renderProjectedExpression(source, state, dialect)
+    const typed = source[Expression.TypeId].dbType.kind === "null" ? `cast(${sql} as timestamp)` : sql
+    return `extract(${renderExtractField(field)} from ${typed})`
   }
   const renderedArgs = functionArgs.map((arg) => renderExpression(arg, state, dialect)).join(", ")
   if (functionArgs.length === 0) {
@@ -515,10 +521,10 @@ const renderJsonExpression = (
   const exact = segments.every((segment) => segment.kind === "key" || segment.kind === "index")
   const postgresExpressionKind = dialect.name === "postgres" && isJsonExpression(expression)
     ? renderPostgresJsonKind(expression)
-    : undefined
+    : "json"
   const postgresBaseKind = dialect.name === "postgres" && isJsonExpression(base)
     ? renderPostgresJsonKind(base)
-    : undefined
+    : "json"
 
   switch (kind) {
     case "jsonGet":
@@ -544,11 +550,6 @@ const renderJsonExpression = (
         const queried = `jsonb_path_query_first(${renderPostgresJsonValue(base, state, dialect)}, ${jsonPathLiteral})`
         return textMode ? `(${queried} #>> '{}')` : queried
       }
-      if (dialect.name === "mysql") {
-        const extracted = `json_extract(${baseSql}, ${renderMySqlJsonPath(segments, state, dialect)})`
-        // Compare JSON values before unquoting so the string "null" survives.
-        return textMode ? `json_unquote(nullif(${extracted}, cast('null' as json)))` : extracted
-      }
       return undefined
     }
     case "jsonHasKey":
@@ -570,18 +571,12 @@ const renderJsonExpression = (
       }
       const keyNames = keys as readonly string[]
       if (dialect.name === "postgres") {
-        if (kind === "jsonHasAnyKeys") {
-          return `(${baseSql} ?| array[${keyNames.map((key) => renderPostgresTextLiteral(key, state, dialect)).join(", ")}])`
-        }
-        if (kind === "jsonHasAllKeys") {
-          return `(${baseSql} ?& array[${keyNames.map((key) => renderPostgresTextLiteral(key, state, dialect)).join(", ")}])`
+        if (kind === "jsonHasAnyKeys" || kind === "jsonHasAllKeys") {
+          const operator = kind === "jsonHasAnyKeys" ? "?|" : "?&"
+          const literals = keyNames.map(key => renderPostgresTextLiteral(key, state, dialect))
+          return `(${baseSql} ${operator} array[${literals.join(", ")}])`
         }
         return `(${baseSql} ? ${renderPostgresTextLiteral(keyNames[0]!, state, dialect)})`
-      }
-      if (dialect.name === "mysql") {
-        const mode = kind === "jsonHasAllKeys" ? "all" : "one"
-        const paths = keyNames.map((segment) => renderMySqlJsonPath([segment], state, dialect)).join(", ")
-        return `json_contains_path(${baseSql}, ${dialect.renderLiteral(mode, state)}, ${paths})`
       }
       return undefined
     }
@@ -597,9 +592,6 @@ const renderJsonExpression = (
       if (dialect.name === "postgres") {
         return `(${renderPostgresJsonValue(ast.left, state, dialect)} || ${renderPostgresJsonValue(ast.right, state, dialect)})`
       }
-      if (dialect.name === "mysql") {
-        return `json_merge_preserve(${renderExpression(ast.left, state, dialect)}, ${renderExpression(ast.right, state, dialect)})`
-      }
       return undefined
     }
     case "jsonBuildObject": {
@@ -609,10 +601,7 @@ const renderJsonExpression = (
         renderJsonInputExpression(entry.value, state, dialect)
       ])
       if (dialect.name === "postgres") {
-        return `${postgresExpressionKind === "jsonb" ? "jsonb" : "json"}_build_object(${renderedEntries.join(", ")})`
-      }
-      if (dialect.name === "mysql") {
-        return `json_object(${renderedEntries.join(", ")})`
+        return `${postgresExpressionKind}_build_object(${renderedEntries.join(", ")})`
       }
       return undefined
     }
@@ -620,85 +609,36 @@ const renderJsonExpression = (
       const values = (ast as { readonly values: readonly Expression.Any[] }).values
       const renderedValues = values.map((value) => renderJsonInputExpression(value, state, dialect)).join(", ")
       if (dialect.name === "postgres") {
-        return `${postgresExpressionKind === "jsonb" ? "jsonb" : "json"}_build_array(${renderedValues})`
-      }
-      if (dialect.name === "mysql") {
-        return `json_array(${renderedValues})`
+        return `${postgresExpressionKind}_build_array(${renderedValues})`
       }
       return undefined
     }
     case "jsonToJson":
-      if (!isExpression(base)) {
-        return undefined
-      }
-      if (dialect.name === "postgres") {
-        return `to_json(${renderJsonInputExpression(base, state, dialect)})`
-      }
-      if (dialect.name === "mysql") {
-        return `cast(${renderExpression(base, state, dialect)} as json)`
-      }
-      return undefined
-    case "jsonToJsonb":
-      if (!isExpression(base)) {
-        return undefined
-      }
-      if (dialect.name === "postgres") {
-        return `to_jsonb(${renderJsonInputExpression(base, state, dialect)})`
-      }
-      if (dialect.name === "mysql") {
-        return `cast(${renderExpression(base, state, dialect)} as json)`
-      }
-      return undefined
+    case "jsonToJsonb": {
+      if (!isExpression(base) || dialect.name !== "postgres") return undefined
+      const fn = kind === "jsonToJsonb" ? "to_jsonb" : "to_json"
+      return `${fn}(${renderJsonInputExpression(base, state, dialect)})`
+    }
     case "jsonTypeOf":
-      if (!isExpression(base)) {
-        return undefined
-      }
-      if (dialect.name === "postgres") {
-        const baseSql = renderExpression(base, state, dialect)
-        return `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof(${baseSql})`
-      }
-      if (dialect.name === "mysql") {
-        return `json_type(${renderExpression(base, state, dialect)})`
-      }
-      return undefined
     case "jsonLength":
-      if (!isExpression(base)) {
-        return undefined
-      }
-      if (dialect.name === "postgres") {
-        const baseSql = renderExpression(base, state, dialect)
-        const typeOf = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof`
-        const arrayLength = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_array_length`
-        const objectKeys = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_object_keys`
-        return `(case when ${typeOf}(${baseSql}) = 'array' then ${arrayLength}(${baseSql}) when ${typeOf}(${baseSql}) = 'object' then (select count(*)::int from ${objectKeys}(${baseSql})) else null end)`
-      }
-      if (dialect.name === "mysql") {
-        return `json_length(${renderExpression(base, state, dialect)})`
-      }
-      return undefined
     case "jsonKeys":
-      if (!isExpression(base)) {
+    case "jsonStripNulls": {
+      if (!isExpression(base)) return undefined
+      if (dialect.name !== "postgres") {
+        if (kind === "jsonStripNulls") unsupportedJsonFeature(dialect, kind)
         return undefined
       }
-      if (dialect.name === "postgres") {
-        const baseSql = renderExpression(base, state, dialect)
-        const typeOf = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof`
-        const objectKeys = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_object_keys`
-        return `(case when ${typeOf}(${baseSql}) = 'object' then to_json(array(select ${objectKeys}(${baseSql}))) else null end)`
+      const baseSql = renderExpression(base, state, dialect)
+      if (kind === "jsonStripNulls") return `${postgresBaseKind}_strip_nulls(${baseSql})`
+      const typeOf = `${postgresBaseKind}_typeof(${baseSql})`
+      if (kind === "jsonTypeOf") return typeOf
+      const objectKeys = `${postgresBaseKind}_object_keys(${baseSql})`
+      if (kind === "jsonKeys") {
+        return `(case when ${typeOf} = 'object' then to_json(array(select ${objectKeys})) else null end)`
       }
-      if (dialect.name === "mysql") {
-        return `json_keys(${renderExpression(base, state, dialect)})`
-      }
-      return undefined
-    case "jsonStripNulls":
-      if (!isExpression(base)) {
-        return undefined
-      }
-      if (dialect.name === "postgres") {
-        return `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_strip_nulls(${renderExpression(base, state, dialect)})`
-      }
-      unsupportedJsonFeature(dialect, "jsonStripNulls")
-      return undefined
+      const arrayLength = `${postgresBaseKind}_array_length(${baseSql})`
+      return `(case when ${typeOf} = 'array' then ${arrayLength} when ${typeOf} = 'object' then (select count(*)::int from ${objectKeys}) else null end)`
+    }
     case "jsonDelete":
     case "jsonDeletePath":
     case "jsonRemove": {
@@ -715,11 +655,6 @@ const renderJsonExpression = (
         }
         return `(${baseSql} #- ${renderPostgresJsonPathArray(segments, state, dialect)})`
       }
-      if (dialect.name === "mysql") {
-        return `json_remove(${renderExpression(base, state, dialect)}, ${segments.map((segment) =>
-          renderMySqlJsonPath([segment], state, dialect)
-        ).join(", ")})`
-      }
       return undefined
     }
     case "jsonSet":
@@ -734,115 +669,54 @@ const renderJsonExpression = (
       const createMissing = ast.createMissing === true
       const insertAfter = ast.insertAfter === true
       if (dialect.name === "postgres") {
-        const functionName = kind === "jsonInsert" ? "jsonb_insert" : "jsonb_set"
-        const extra =
-          kind === "jsonInsert"
-            ? `, ${insertAfter ? "true" : "false"}`
-            : `, ${createMissing ? "true" : "false"}`
-        return `${functionName}(${renderPostgresJsonValue(base, state, dialect)}, ${renderPostgresJsonPathArray(segments, state, dialect)}, ${renderPostgresJsonValue(nextValue, state, dialect)}${extra})`
-      }
-      if (dialect.name === "mysql") {
-        const functionName = kind === "jsonInsert" ? "json_insert" : "json_set"
-        return `${functionName}(${renderExpression(base, state, dialect)}, ${renderMySqlJsonPath(segments, state, dialect)}, ${renderExpression(nextValue, state, dialect)})`
-      }
-      return undefined
-    }
-    case "jsonPathExists": {
-      if (!isExpression(base)) {
-        return undefined
-      }
-      const path = ast.path ?? ast.query ?? ast.right
-      if (path === undefined) {
-        return undefined
-      }
-      if (dialect.name === "postgres") {
-        return `(${renderPostgresJsonValue(base, state, dialect)} @? ${renderJsonOpaquePath(path, state, dialect)})`
-      }
-      if (dialect.name === "mysql") {
-        return `json_contains_path(${renderExpression(base, state, dialect)}, ${dialect.renderLiteral("one", state)}, ${renderJsonOpaquePath(path, state, dialect)})`
+        const document = renderPostgresJsonValue(base, state, dialect)
+        const path = renderPostgresJsonPathArray(segments, state, dialect)
+        const value = renderPostgresJsonValue(nextValue, state, dialect)
+        if (kind === "jsonSet") return `jsonb_set(${document}, ${path}, ${value}, ${createMissing})`
+        const last = segments.at(-1)
+        if (last.kind === "index" || typeof last === "number") {
+          return `jsonb_insert(${document}, ${path}, ${value}, ${insertAfter})`
+        }
+        // PostgreSQL rejects jsonb_insert on an existing object key. #>
+        // returns SQL NULL only for a missing path, preserving JSON null.
+        const inline = dialect.renderLiteral === renderPostgresDdlLiteral || expression[Expression.TypeId].kind !== "scalar"
+        return renderJsonDocument(base, document, inline, doc =>
+          `jsonb_set(${doc}, ${path}, coalesce((${doc} #> ${path}), ${value}), true)`
+        )
       }
       return undefined
     }
+    case "jsonPathExists":
     case "jsonPathMatch": {
-      if (!isExpression(base)) {
-        return undefined
-      }
+      if (!isExpression(base)) return undefined
       const path = ast.path ?? ast.query ?? ast.right
-      if (path === undefined) {
+      if (path === undefined) return undefined
+      if (dialect.name !== "postgres") {
+        if (kind === "jsonPathMatch") unsupportedJsonFeature(dialect, kind)
         return undefined
       }
-      if (dialect.name === "postgres") {
-        return `(${renderPostgresJsonValue(base, state, dialect)} @@ ${renderJsonOpaquePath(path, state, dialect)})`
-      }
-      unsupportedJsonFeature(dialect, "jsonPathMatch")
+      const operator = kind === "jsonPathExists" ? "@?" : "@@"
+      return `(${renderPostgresJsonValue(base, state, dialect)} ${operator} ${renderJsonOpaquePath(path, state, dialect)})`
     }
   }
 
   return undefined
 }
 
-const renderMutationAssignment = (
-  entry: QueryAst.AssignmentClause,
-  state: RenderState,
-  dialect: SqlDialect,
-  targetTableName?: string
-): string => {
-  const column = entry.tableName && dialect.name === "mysql"
-    ? `${dialect.quoteIdentifier(casedTableReferenceName(entry.tableName, state))}.${quoteColumn(entry.columnName, state, dialect, entry.tableName)}`
-    : quoteColumn(entry.columnName, state, dialect, targetTableName)
-  return `${column} = ${renderExpression(entry.value, state, dialect)}`
-}
-
-const renderJoinSourcesForMutation = (
-  joins: readonly QueryAst.JoinClause[],
+const renderAssignments = (
+  entries: readonly QueryAst.AssignmentClause[],
+  target: QueryAst.FromClause,
   state: RenderState,
   dialect: SqlDialect
-): string => joins.map((join) =>
-  renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)
+): string => entries.map(({ columnName, value }) =>
+  `${quoteColumn(columnName, state, dialect, target.tableName)} = ${renderExpression(value, state, dialect)}`
 ).join(", ")
 
-const renderFromSources = (
-  sources: readonly QueryAst.FromClause[],
+const renderSource = (
+  source: QueryAst.FromClause | QueryAst.JoinClause,
   state: RenderState,
   dialect: SqlDialect
-): string => sources.map((source) =>
-  renderSourceReference(source.source, source.tableName, source.baseTableName, state, dialect)
-).join(", ")
-
-const renderJoinPredicatesForMutation = (
-  joins: readonly QueryAst.JoinClause[],
-  state: RenderState,
-  dialect: SqlDialect
-): readonly string[] =>
-  joins.flatMap((join) =>
-    join.kind === "cross" || !join.on
-      ? []
-      : [renderExpression(join.on, state, dialect)]
-  )
-
-const renderDeleteTargets = (
-  targets: readonly QueryAst.FromClause[],
-  dialect: SqlDialect
-): string => targets.map((target) => dialect.quoteIdentifier(target.tableName)).join(", ")
-
-const renderMysqlMutationLock = (
-  lock: QueryAst.LockClause | undefined,
-  statement: "update" | "delete"
-): string => {
-  if (!lock) {
-    return ""
-  }
-  switch (lock.mode) {
-    case "lowPriority":
-      return " low_priority"
-    case "ignore":
-      return " ignore"
-    case "quick":
-      return statement === "delete" ? " quick" : ""
-    default:
-      return ""
-  }
-}
+): string => renderSourceReference(source.source, source.tableName, source.baseTableName, state, dialect)
 
 const renderTransactionClause = (
   clause: QueryAst.TransactionClause,
@@ -876,50 +750,17 @@ const renderTransactionClause = (
   return "start transaction"
 }
 
-const assertSupportedMutationReturning = (
-  dialect: SqlDialect,
-  selection: Record<string, unknown>
-): void => {
-  if (dialect.name === "standard" && Object.keys(selection).length > 0) {
-    throw new Error("Unsupported standard returning")
-  }
-}
-
-const validateDistinctOnOrdering = (
-  distinctOn: readonly Expression.Any[] | undefined,
-  orderBy: readonly QueryAst.OrderByClause[]
-): void => {
-  if (distinctOn === undefined || distinctOn.length === 0 || orderBy.length === 0) {
-    return
-  }
-  const remainingDistinctKeys = new Set(distinctOn.map(groupingKeyOfExpression))
-  for (const order of orderBy) {
-    const key = groupingKeyOfExpression(order.value)
-    if (remainingDistinctKeys.has(key)) {
-      remainingDistinctKeys.delete(key)
-      continue
-    }
-    if (remainingDistinctKeys.size > 0) {
-      throw new Error("distinctOn(...) expressions must match the leftmost orderBy(...) expressions")
-    }
-    return
-  }
-}
-
 export const renderQueryAst = scopedQuery((ast, state, dialect) => {
   let sql = ""
-  let projections: readonly Projection[] = []
 
   switch (ast.kind) {
     case "select": {
-      validateDistinctOnOrdering(ast.distinctOn, ast.orderBy)
       if (dialect.name === "postgres" && (ast.groupBy.length || ast.distinct || ast.distinctOn?.length)) {
         const terms = [...ast.groupBy, ...ast.distinctOn ?? []]
         if (ast.distinct) terms.push(...ast.orderBy.map((entry) => entry.value))
         state = { ...state, groupedSql: new Map(terms.map((term) => [groupingKeyOfExpression(term), undefined])) }
       }
       const rendered = renderSelectionList(ast, state, dialect)
-      projections = rendered.projections
       const selectList = rendered.sql.length > 0 ? ` ${rendered.sql}` : ""
       const clauses = [
         ast.distinctOn && ast.distinctOn.length > 0
@@ -929,7 +770,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (dialect.name === "standard" && ast.joins.some((join) => join.kind === "full")) {
         throw new Error("Unsupported standard full join")
       }
-      clauses.push(...renderSelectClauses(ast, state, dialect))
+      clauses.push(...renderSelectClauses(ast, state, dialect, rendered.distinctOrder))
       if (ast.lock) {
         if (dialect.name === "standard") {
           throw new Error("Unsupported standard row locking")
@@ -938,8 +779,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
           `${renderSelectLockMode(ast.lock.mode)}${ast.lock.nowait ? " nowait" : ""}${ast.lock.skipLocked ? " skip locked" : ""}`
         )
       }
-      sql = clauses.join(" ")
-      break
+      return { sql: clauses.join(" "), projections: rendered.projections }
     }
     case "set":
       return renderSetQuery(ast, state, dialect)
@@ -948,7 +788,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       const targetSource = insertAst.into!
       const conflict = expectConflictClause(insertAst.conflict)
       if (conflict) state = withConflictAlias(state, targetSource.tableName, dialect)
-      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
+      const target = renderSource(targetSource, state, dialect)
       sql = `insert into ${target} ${renderInsertSource(insertAst, state, dialect)}`
       if (conflict) {
         if (dialect.name === "standard") {
@@ -956,141 +796,48 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
         }
         const targetCasingState = stateWithTableCasing(state, targetSource.source)
         const conflictValueState = { ...state, excludedTarget: targetSource.source as Table.AnyTable }
-        const updateValues = (conflict.values ?? []).map((entry) =>
-          `${quoteColumn(entry.columnName, state, dialect, targetSource.tableName)} = ${renderExpression(entry.value, conflictValueState, dialect)}`
-        ).join(", ")
-        if (dialect.name === "postgres") {
-          const targetSql = conflict.target?.kind === "constraint"
-            ? ` on conflict on constraint ${dialect.quoteIdentifier(conflictConstraintName(
-                conflictValueState.excludedTarget, conflict.target.name,
-                name => Casing.applyCategory(targetCasingState.casing, "constraints", name)
-              ))}`
-            : conflict.target?.kind === "columns"
-              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${conflict.target.where ? ` where ${renderExpression(conflict.target.where, state, dialect)}` : ""}`
-              : " on conflict"
-          sql += targetSql
-          sql += conflict.action === "doNothing"
-            ? " do nothing"
-            : ` do update set ${updateValues}${conflict.where ? ` where ${renderExpression(conflict.where, conflictValueState, dialect)}` : ""}`
-        } else if (conflict.action === "doNothing") {
-          sql = sql.replace(/^insert/, "insert ignore")
-        } else {
-          sql += ` on duplicate key update ${updateValues}`
-        }
-      }
-      assertSupportedMutationReturning(dialect, insertAst.select as Record<string, unknown>)
-      const returning = renderSelectionList(insertAst, state, dialect)
-      projections = returning.projections
-      if (returning.sql.length > 0) {
-        sql += ` returning ${returning.sql}`
+        const updateValues = renderAssignments(conflict.values ?? [], targetSource, conflictValueState, dialect)
+        const predicate = conflict.target?.kind === "columns" && conflict.target.where
+          ? " where " + (conflict.target.indexPredicate
+              ? renderDdlExpression(conflict.target.where, { ...targetCasingState, rowLocalColumns: true }, dialect)
+              : renderExpression(conflict.target.where, state, dialect))
+          : ""
+        const targetSql = conflict.target?.kind === "constraint"
+          ? ` on conflict on constraint ${dialect.quoteIdentifier(conflictConstraintName(
+              conflictValueState.excludedTarget, conflict.target.name,
+              name => Casing.applyCategory(targetCasingState.casing, "constraints", name)
+            ))}`
+          : conflict.target?.kind === "columns"
+            ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${predicate}`
+            : " on conflict"
+        sql += targetSql
+        sql += conflict.action === "doNothing"
+          ? " do nothing"
+          : ` do update set ${updateValues}${conflict.where ? ` where ${renderExpression(conflict.where, conflictValueState, dialect)}` : ""}`
       }
       break
     }
-    case "update": {
-      const updateAst = ast as QueryAst.Ast<Record<string, unknown>, any, "update">
-      const targetSource = updateAst.target!
-      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
-      const targets = updateAst.targets ?? [targetSource]
-      const fromSources = updateAst.fromSources ?? []
-      if (dialect.name === "standard" && (targets.length > 1 || fromSources.length > 0 || updateAst.joins.length > 0)) {
-        throw new Error("Unsupported standard joined mutation")
-      }
-      const assignments = updateAst.set!.map((entry) =>
-        renderMutationAssignment(entry, state, dialect, targetSource.tableName)).join(", ")
-      if (dialect.name === "mysql") {
-        const modifiers = renderMysqlMutationLock(updateAst.lock, "update")
-        const extraSources = renderFromSources(fromSources, state, dialect)
-        const joinSources = updateAst.joins.map((join) =>
-          join.kind === "cross"
-            ? `cross join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)}`
-            : `${join.kind} join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)} on ${renderExpression(join.on!, state, dialect)}`
-        ).join(" ")
-        const targetList = [
-          ...targets.map((entry) =>
-            renderSourceReference(entry.source, entry.tableName, entry.baseTableName, state, dialect)
-          ),
-          ...(extraSources.length > 0 ? [extraSources] : [])
-        ].join(", ")
-        sql = `update${modifiers} ${targetList}${joinSources.length > 0 ? ` ${joinSources}` : ""} set ${assignments}`
-      } else {
-        sql = `update ${target} set ${assignments}`
-        const mutationSources = [
-          ...(fromSources.length > 0 ? [renderFromSources(fromSources, state, dialect)] : []),
-          ...(updateAst.joins.length > 0 ? [renderJoinSourcesForMutation(updateAst.joins, state, dialect)] : [])
-        ].filter((part) => part.length > 0)
-        if (mutationSources.length > 0) {
-          sql += ` from ${mutationSources.join(", ")}`
-        }
-      }
-      const whereParts = [
-        ...(dialect.name === "postgres" ? renderJoinPredicatesForMutation(updateAst.joins, state, dialect) : []),
-        ...updateAst.where.map((entry: QueryAst.WhereClause) => renderExpression(entry.predicate, state, dialect))
-      ]
-      if (whereParts.length > 0) {
-        sql += ` where ${whereParts.join(" and ")}`
-      }
-      if (dialect.name === "mysql" && updateAst.orderBy.length > 0) {
-        sql += ` order by ${updateAst.orderBy.map((entry: QueryAst.OrderByClause) => `${renderExpression(entry.value, state, dialect)} ${entry.direction}`).join(", ")}`
-      }
-      if (dialect.name === "mysql" && updateAst.limit) {
-        sql += ` limit ${renderExpression(updateAst.limit, state, dialect)}`
-      }
-      assertSupportedMutationReturning(dialect, updateAst.select as Record<string, unknown>)
-      const returning = renderSelectionList(updateAst, state, dialect)
-      projections = returning.projections
-      if (returning.sql.length > 0) {
-        sql += ` returning ${returning.sql}`
-      }
-      break
-    }
+    case "update":
     case "delete": {
-      const deleteAst = ast as QueryAst.Ast<Record<string, unknown>, any, "delete">
-      const targetSource = deleteAst.target!
-      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
-      const targets = deleteAst.targets ?? [targetSource]
-      if (dialect.name === "standard" && (targets.length > 1 || deleteAst.joins.length > 0)) {
+      const targetSource = ast.target!
+      const target = renderSource(targetSource, state, dialect)
+      const fromSources = ast.kind === "update" ? ast.fromSources ?? [] : []
+      if (dialect.name === "standard" && ((ast.targets?.length ?? 1) > 1 || fromSources.length || ast.joins.length)) {
         throw new Error("Unsupported standard joined mutation")
       }
-      if (dialect.name === "mysql") {
-        const modifiers = renderMysqlMutationLock(deleteAst.lock, "delete")
-        const hasJoinedSources = deleteAst.joins.length > 0 || targets.length > 1
-        const targetList = renderDeleteTargets(targets, dialect)
-        const fromSources = targets.map((entry) =>
-          renderSourceReference(entry.source, entry.tableName, entry.baseTableName, state, dialect)
-        ).join(", ")
-        const joinSources = deleteAst.joins.map((join) =>
-          join.kind === "cross"
-            ? `cross join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)}`
-            : `${join.kind} join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)} on ${renderExpression(join.on!, state, dialect)}`
-        ).join(" ")
-        sql = hasJoinedSources
-          ? `delete${modifiers} ${targetList} from ${fromSources}${joinSources.length > 0 ? ` ${joinSources}` : ""}`
-          : `delete${modifiers} from ${fromSources}`
-      } else {
-        sql = `delete from ${target}`
-        if (deleteAst.joins.length > 0) {
-          sql += ` using ${renderJoinSourcesForMutation(deleteAst.joins, state, dialect)}`
-        }
+      sql = ast.kind === "update"
+        ? `update ${target} set ${renderAssignments(ast.set!, targetSource, state, dialect)}`
+        : `delete from ${target}`
+      const sources = [...fromSources, ...ast.joins]
+      if (sources.length) {
+        const clause = ast.kind === "update" ? "from" : "using"
+        sql += ` ${clause} ${sources.map(source => renderSource(source, state, dialect)).join(", ")}`
       }
       const whereParts = [
-        ...(dialect.name === "postgres" ? renderJoinPredicatesForMutation(deleteAst.joins, state, dialect) : []),
-        ...deleteAst.where.map((entry: QueryAst.WhereClause) => renderExpression(entry.predicate, state, dialect))
+        ...ast.joins.flatMap(join => join.kind === "cross" || !join.on ? [] : [renderExpression(join.on, state, dialect)]),
+        ...ast.where.map(entry => renderExpression(entry.predicate, state, dialect))
       ]
-      if (whereParts.length > 0) {
-        sql += ` where ${whereParts.join(" and ")}`
-      }
-      if (dialect.name === "mysql" && deleteAst.orderBy.length > 0) {
-        sql += ` order by ${deleteAst.orderBy.map((entry: QueryAst.OrderByClause) => `${renderExpression(entry.value, state, dialect)} ${entry.direction}`).join(", ")}`
-      }
-      if (dialect.name === "mysql" && deleteAst.limit) {
-        sql += ` limit ${renderExpression(deleteAst.limit, state, dialect)}`
-      }
-      assertSupportedMutationReturning(dialect, deleteAst.select as Record<string, unknown>)
-      const returning = renderSelectionList(deleteAst, state, dialect)
-      projections = returning.projections
-      if (returning.sql.length > 0) {
-        sql += ` returning ${returning.sql}`
-      }
+      if (whereParts.length) sql += ` where ${whereParts.join(" and ")}`
       break
     }
     case "truncate": {
@@ -1102,7 +849,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       const targetSource = truncateAst.target!
       const restartIdentity = truncate.restartIdentity
       const cascade = truncate.cascade
-      sql = `truncate table ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)}`
+      sql = `truncate table ${renderSource(targetSource, state, dialect)}`
       if (restartIdentity) {
         sql += " restart identity"
       }
@@ -1120,7 +867,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       const targetSource = mergeAst.target!
       const usingSource = mergeAst.using!
       const merge = mergeAst.merge!
-      sql = `merge into ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)} using ${renderSourceReference(usingSource.source, usingSource.tableName, usingSource.baseTableName, state, dialect)} on ${renderExpression(merge.on, state, dialect)}`
+      sql = `merge into ${renderSource(targetSource, state, dialect)} using ${renderSource(usingSource, state, dialect)} on ${renderExpression(merge.on, state, dialect)}`
       if (merge.whenMatched) {
         const matchedKind = merge.whenMatched.kind === "delete" ? "delete" : "update"
         sql += " when matched"
@@ -1131,9 +878,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
           sql += " then delete"
         } else {
           const matchedUpdate = merge.whenMatched as Extract<QueryAst.MergeMatchedClause, { readonly kind: "update" }>
-          sql += ` then update set ${matchedUpdate.values.map((entry) =>
-            `${quoteColumn(entry.columnName, state, dialect, targetSource.tableName)} = ${renderExpression(entry.value, state, dialect)}`
-          ).join(", ")}`
+          sql += ` then update set ${renderAssignments(matchedUpdate.values, targetSource, state, dialect)}`
         }
       }
       if (merge.whenNotMatched) {
@@ -1167,7 +912,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (dialect.name !== "postgres" && ifExists) {
         throw new Error(`Unsupported ${dialect.name} drop table options`)
       }
-      sql = `drop table${ifExists ? " if exists" : ""} ${renderSourceReference(dropTableAst.target!.source, dropTableAst.target!.tableName, dropTableAst.target!.baseTableName, state, dialect)}`
+      sql = `drop table${ifExists ? " if exists" : ""} ${renderSource(dropTableAst.target!, state, dialect)}`
       break
     }
     case "createIndex": {
@@ -1198,7 +943,15 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
     }
   }
 
-  return { sql, projections }
+  if (ast.kind === "insert" || ast.kind === "update" || ast.kind === "delete") {
+    if (dialect.name === "standard" && Object.keys(ast.select).length) {
+      throw new Error("Unsupported standard returning")
+    }
+    const returning = renderSelectionList(ast, state, dialect)
+    if (returning.sql.length) sql += ` returning ${returning.sql}`
+    return { sql, projections: returning.projections }
+  }
+  return { sql, projections: [] }
 })
 
 export const renderSourceReference = (
@@ -1212,10 +965,19 @@ export const renderSourceReference = (
     rows: readonly Record<string, Expression.Any>[],
     columnNames: readonly string[]
   ): string => {
-    const renderedRows = rows.map((row) =>
-      `select ${columnNames.map((columnName) =>
-        `${renderProjectedExpression(row[columnName]!, state, dialect)} as ${dialect.quoteIdentifier(columnName)}`
-      ).join(", ")}`
+    const renderedRows = rows.map((row, index) =>
+      `select ${columnNames.map((columnName) => {
+        const value = row[columnName]!
+        let sql = renderProjectedExpression(value, state, dialect)
+        // PostgreSQL resolves UNION ALL left to right. Two initial untyped
+        // NULLs otherwise become text before a later concrete row is seen.
+        if (index === 0 && rows.length > 2 && value[Expression.TypeId].dbType.family === "null" &&
+          rows[1]![columnName]![Expression.TypeId].dbType.family === "null") {
+          const typed = rows.find(candidate => candidate[columnName]![Expression.TypeId].dbType.family !== "null")
+          if (typed) sql = `cast(${sql} as ${postgresParameterType(typed[columnName]![Expression.TypeId].dbType)})`
+        }
+        return `${sql} as ${dialect.quoteIdentifier(columnName)}`
+      }).join(", ")}`
     )
     return `(${renderedRows.join(" union all ")}) as ${dialect.quoteIdentifier(tableName)}(${columnNames.map((columnName) => dialect.quoteIdentifier(columnName)).join(", ")})`
   }
@@ -1231,59 +993,35 @@ export const renderSourceReference = (
     return renderSelectRows(rows, columnNames)
   }
 
-  if (typeof source === "object" && source !== null && "kind" in source && (source as { readonly kind?: string }).kind === "cte") {
-    return dialect.quoteIdentifier(tableName)
-  }
-  if (typeof source === "object" && source !== null && "kind" in source && (source as { readonly kind?: string }).kind === "derived") {
-    const derived = source as unknown as {
-      readonly name: string
-      readonly plan: Query.Plan.Any
+  const input = source as Query.SourceLike
+  if (input && typeof input === "object" && "kind" in input) {
+    switch (input.kind) {
+      case "cte":
+        return dialect.quoteIdentifier(tableName)
+      case "derived":
+      case "lateral": {
+        const lateral = input.kind === "lateral"
+        if (lateral && dialect.name === "standard") throw new Error("Unsupported standard lateral source")
+        const sql = renderNestedQuery(input.plan, state, dialect).sql
+        return `${lateral ? "lateral " : ""}(${sql}) as ${dialect.quoteIdentifier(input.name)}`
+      }
+      case "values":
+        return renderSelectRows(input.rows, Object.keys(input.columns))
+      case "unnest":
+        return renderUnnestRows(input.arrays, Object.keys(input.columns))
+      case "tableFunction": {
+        if (dialect.name !== "postgres") throw new Error("Unsupported table function source for SQL rendering")
+        const functionName = renderFunctionName(input.functionName)
+        const columnNames = Object.keys(input.columns)
+        const args = input.args.map(arg => {
+          const sql = renderExpression(arg, state, dialect)
+          // Unknown parameters are ambiguous among the integer, decimal and
+          // temporal overloads. Numeric also supports fractional series steps.
+          return functionName === "generate_series" ? `cast(${sql} as numeric)` : sql
+        })
+        return `${functionName}(${args.join(", ")}) as ${dialect.quoteIdentifier(input.name)}(${columnNames.map(columnName => dialect.quoteIdentifier(columnName)).join(", ")})`
+      }
     }
-    return `(${renderNestedQuery(derived.plan, state, dialect).sql}) as ${dialect.quoteIdentifier(derived.name)}`
-  }
-  if (typeof source === "object" && source !== null && "kind" in source && (source as { readonly kind?: string }).kind === "lateral") {
-    const lateral = source as unknown as {
-      readonly name: string
-      readonly plan: Query.Plan.Any
-    }
-    if (dialect.name === "standard") {
-      throw new Error("Unsupported standard lateral source")
-    }
-    return `lateral (${renderNestedQuery(lateral.plan, state, dialect).sql}) as ${dialect.quoteIdentifier(lateral.name)}`
-  }
-  if (typeof source === "object" && source !== null && (source as { readonly kind?: string }).kind === "values") {
-    const values = source as unknown as {
-      readonly columns: Record<string, Expression.Any>
-      readonly rows: readonly Record<string, Expression.Any>[]
-    }
-    return renderSelectRows(values.rows, Object.keys(values.columns))
-  }
-  if (typeof source === "object" && source !== null && (source as { readonly kind?: string }).kind === "unnest") {
-    const unnest = source as unknown as {
-      readonly columns: Record<string, Expression.Any>
-      readonly arrays: Readonly<Record<string, readonly Expression.Any[]>>
-    }
-    return renderUnnestRows(unnest.arrays, Object.keys(unnest.columns))
-  }
-  if (typeof source === "object" && source !== null && (source as { readonly kind?: string }).kind === "tableFunction") {
-    const tableFunction = source as unknown as {
-      readonly name: string
-      readonly columns: Record<string, Expression.Any>
-      readonly functionName: string
-      readonly args: readonly Expression.Any[]
-    }
-    if (dialect.name !== "postgres") {
-      throw new Error("Unsupported table function source for SQL rendering")
-    }
-    const functionName = renderFunctionName(tableFunction.functionName)
-    const columnNames = Object.keys(tableFunction.columns)
-    const args = tableFunction.args.map((arg) => {
-      const sql = renderExpression(arg, state, dialect)
-      // Unknown parameters are ambiguous among the integer, decimal and
-      // temporal overloads. Numeric also supports fractional series steps.
-      return functionName === "generate_series" ? `cast(${sql} as numeric)` : sql
-    })
-    return `${functionName}(${args.join(", ")}) as ${dialect.quoteIdentifier(tableFunction.name)}(${columnNames.map((columnName) => dialect.quoteIdentifier(columnName)).join(", ")})`
   }
   return renderPhysicalTable(source, tableName, baseTableName, state, dialect)
 }
@@ -1492,119 +1230,41 @@ const renderExpressionSql = (
       }
       return renderFunctionCall(ast.name, ast.args, state, dialect)
     case "add":
-      return renderNumericBinaryExpression("add", "+", ast.left, ast.right, state, dialect)
     case "subtract":
-      return renderNumericBinaryExpression("subtract", "-", ast.left, ast.right, state, dialect)
     case "multiply":
-      return renderNumericBinaryExpression("multiply", "*", ast.left, ast.right, state, dialect)
     case "divide":
-      return renderNumericBinaryExpression("divide", "/", ast.left, ast.right, state, dialect)
     case "modulo":
-      return renderNumericBinaryExpression("modulo", "%", ast.left, ast.right, state, dialect)
+      return renderNumericBinaryExpression(ast.kind, numericOperators[ast.kind], ast.left, ast.right, state, dialect)
     case "ilike": {
       const [left, right] = expectBinaryExpressions("ilike", ast.left, ast.right)
       return dialect.name === "postgres"
         ? `(${renderExpression(left, state, dialect)} ilike ${renderExpression(right, state, dialect)})`
         : `(lower(${renderExpression(left, state, dialect)}) like lower(${renderExpression(right, state, dialect)}))`
     }
-    case "regexMatch": {
-      const [left, right] = expectBinaryExpressions("regexMatch", ast.left, ast.right)
-      if (dialect.name === "standard") {
-        throw new Error("Unsupported standard regular-expression predicates")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} ~ ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} regexp ${renderExpression(right, state, dialect)})`
-    }
-    case "regexIMatch": {
-      const [left, right] = expectBinaryExpressions("regexIMatch", ast.left, ast.right)
-      if (dialect.name === "standard") {
-        throw new Error("Unsupported standard regular-expression predicates")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} ~* ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} regexp ${renderExpression(right, state, dialect)})`
-    }
-    case "regexNotMatch": {
-      const [left, right] = expectBinaryExpressions("regexNotMatch", ast.left, ast.right)
-      if (dialect.name === "standard") {
-        throw new Error("Unsupported standard regular-expression predicates")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} !~ ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} not regexp ${renderExpression(right, state, dialect)})`
-    }
+    case "regexMatch":
+    case "regexIMatch":
+    case "regexNotMatch":
     case "regexNotIMatch": {
-      const [left, right] = expectBinaryExpressions("regexNotIMatch", ast.left, ast.right)
       if (dialect.name === "standard") {
         throw new Error("Unsupported standard regular-expression predicates")
       }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} !~* ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} not regexp ${renderExpression(right, state, dialect)})`
+      return renderBinaryExpression(ast.kind, regexOperators[ast.kind], ast.left, ast.right, state, dialect)
     }
-    case "isDistinctFrom": {
-      const [left, right] = expectBinaryExpressions("isDistinctFrom", ast.left, ast.right)
-      return dialect.name === "mysql"
-        ? `(not (${renderExpression(left, state, dialect)} <=> ${renderExpression(right, state, dialect)}))`
-        : `(${renderExpression(left, state, dialect)} is distinct from ${renderExpression(right, state, dialect)})`
-    }
+    case "isDistinctFrom":
     case "isNotDistinctFrom": {
-      const [left, right] = expectBinaryExpressions("isNotDistinctFrom", ast.left, ast.right)
-      return dialect.name === "mysql"
-        ? `(${renderExpression(left, state, dialect)} <=> ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} is not distinct from ${renderExpression(right, state, dialect)})`
+      const operator = ast.kind === "isDistinctFrom" ? "is distinct from" : "is not distinct from"
+      return renderBinaryExpression(ast.kind, operator, ast.left, ast.right, state, dialect)
     }
-    case "contains": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("contains", ast.left, ast.right)
-      if (dialect.name === "postgres") {
-        assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} @> ${right})`
-      }
-      if (dialect.name === "mysql" && isJsonExpression(leftExpression) && isJsonExpression(rightExpression)) {
-        return `json_contains(${renderExpression(leftExpression, state, dialect)}, ${renderExpression(rightExpression, state, dialect)})`
-      }
-      throw new Error("Unsupported container operator for SQL rendering")
-    }
-    case "containedBy": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("containedBy", ast.left, ast.right)
-      if (dialect.name === "postgres") {
-        assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} <@ ${right})`
-      }
-      if (dialect.name === "mysql" && isJsonExpression(leftExpression) && isJsonExpression(rightExpression)) {
-        return `json_contains(${renderExpression(rightExpression, state, dialect)}, ${renderExpression(leftExpression, state, dialect)})`
-      }
-      throw new Error("Unsupported container operator for SQL rendering")
-    }
+    case "contains":
+    case "containedBy":
     case "overlaps": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("overlaps", ast.left, ast.right)
-      if (dialect.name === "postgres") {
-        assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} && ${right})`
-      }
-      if (dialect.name === "mysql" && isJsonExpression(leftExpression) && isJsonExpression(rightExpression)) {
-        return `json_overlaps(${renderExpression(leftExpression, state, dialect)}, ${renderExpression(rightExpression, state, dialect)})`
-      }
-      throw new Error("Unsupported container operator for SQL rendering")
+      const [left, right] = expectBinaryExpressions(ast.kind, ast.left, ast.right)
+      if (dialect.name !== "postgres") throw new Error("Unsupported container operator for SQL rendering")
+      assertCompatiblePostgresRangeOperands(left, right)
+      const operand = (value: Expression.Any) => isJsonExpression(value)
+        ? renderPostgresJsonValue(value, state, dialect)
+        : renderExpression(value, state, dialect)
+      return `(${operand(left)} ${containerOperators[ast.kind]} ${operand(right)})`
     }
     case "sum":
     case "avg":
@@ -1615,21 +1275,14 @@ const renderExpressionSql = (
       return `round(${renderNumericExpression(expectValueExpression("round", ast.value), state, dialect)})`
     case "negate":
       return `(-${renderNumericExpression(expectValueExpression("negate", ast.value), state, dialect)})`
-    case "comparisonAny": {
-      const left = expectValueExpression("compareAny", ast.left)
-      const operator = renderComparisonOperator(ast.operator)
-      if (dialect.name === "standard") {
-        throw new Error("Unsupported standard quantified comparison")
-      }
-      return `(${renderExpression(left, state, dialect)} ${operator} any (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
-    }
+    case "comparisonAny":
     case "comparisonAll": {
-      const left = expectValueExpression("compareAll", ast.left)
+      const quantifier = ast.kind === "comparisonAny" ? "any" : "all"
       const operator = renderComparisonOperator(ast.operator)
       if (dialect.name === "standard") {
         throw new Error("Unsupported standard quantified comparison")
       }
-      return `(${renderExpression(left, state, dialect)} ${operator} all (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
+      return `(${renderExpression(ast.left, state, dialect)} ${operator} ${quantifier} (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
     }
     case "window": {
       const argument = (value: Expression.Any) => mapArrayItem

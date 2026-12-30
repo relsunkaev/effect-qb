@@ -3,10 +3,9 @@ import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
 import type * as Expression from "../internal/scalar.js"
 import { makeColumnDefinition, type ColumnDefinition } from "../internal/column-state.js"
-import type { NonEmptyStringInput } from "../internal/table-options.js"
-import { renderIdentifier, type RenderIdentifier } from "./internal/schema-identifier.js"
+import { type IdentifierInput, renderIdentifier, type RenderIdentifier, validateIdentifier } from "./internal/schema-identifier.js"
 import type { DomainDefinition } from "./domain.js"
-import { sequence, type SequenceDefinition, type AnySequenceDefinition, type SequenceOptions } from "./sequence.js"
+import { sequence, type SequenceDefinition, type AnySequenceDefinition, type SequenceInput, type SequenceOptions } from "./sequence.js"
 
 export * from "./sequence.js"
 
@@ -15,7 +14,7 @@ export const EnumTypeId: unique symbol = Symbol.for("effect-qb/SchemaManagement/
 type QualifiedName<
   Name extends string,
   SchemaName extends string | undefined
-> = SchemaName extends string
+> = string extends Name | SchemaName ? string : SchemaName extends string
   ? SchemaName extends "public"
     ? Name
     : `${SchemaName}.${Name}`
@@ -24,7 +23,7 @@ type QualifiedName<
 type RenderQualifiedTypeName<
   Name extends string,
   SchemaName extends string | undefined
-> = SchemaName extends string
+> = string extends Name | SchemaName ? string : SchemaName extends string
   ? SchemaName extends "public"
     ? RenderIdentifier<Name>
     : `${RenderIdentifier<SchemaName>}.${RenderIdentifier<Name>}`
@@ -33,19 +32,22 @@ type RenderQualifiedTypeName<
 type EnumColumn<
   Name extends string,
   Values extends readonly [string, ...string[]],
-  SchemaName extends string | undefined
+  SchemaName extends string | undefined,
+  Kind extends string
 > = ColumnDefinition<
   Values[number],
   Values[number],
   Values[number],
-  Expression.DbType.Enum<"postgres", RenderQualifiedTypeName<Name, SchemaName>>,
+  Expression.DbType.Enum<"postgres", Kind>,
   false,
   false,
   false,
   false,
   false,
   undefined
->
+> & {
+  readonly metadata: { readonly enum: { readonly name: Name; readonly values: Values; readonly schemaName: SchemaName } }
+}
 
 const renderQualifiedTypeName = (
   name: string,
@@ -97,7 +99,9 @@ const EnumProto = {
 export interface EnumDefinition<
   Name extends string = string,
   Values extends readonly [string, ...string[]] = readonly [string, ...string[]],
-  SchemaName extends string | undefined = undefined
+  SchemaName extends string | undefined = undefined,
+  Qualified extends string = QualifiedName<Name, SchemaName>,
+  Kind extends string = RenderQualifiedTypeName<Name, SchemaName>
 > extends Pipeable {
   readonly name: Name
   readonly values: Values
@@ -108,35 +112,53 @@ export interface EnumDefinition<
     readonly values: Values
     readonly schemaName: SchemaName
   }
-  readonly qualifiedName: () => QualifiedName<Name, SchemaName>
-  readonly type: () => Expression.DbType.Enum<"postgres", RenderQualifiedTypeName<Name, SchemaName>>
-  readonly column: () => EnumColumn<Name, Values, SchemaName>
+  readonly qualifiedName: () => Qualified
+  readonly type: () => Expression.DbType.Enum<"postgres", Kind>
+  readonly column: () => EnumColumn<Name, Values, SchemaName, Kind>
 }
 
 export type AnyEnumDefinition = EnumDefinition<string, readonly [string, ...string[]], string | undefined>
 export type AnyDefinition = AnyEnumDefinition | AnySequenceDefinition | DomainDefinition
 
+// Index concrete labels by their tuple positions. Duplicate labels produce
+// a union of positions. Dynamic values are checked by the runtime Set.
+type IsUnion<T, All = T> = T extends unknown ? [All] extends [T] ? false : true : never
+type KnownLabel<T extends string> =
+  {} extends Record<T, never> ? never : IsUnion<T> extends true ? never : T
+type LabelPositions<Values extends readonly string[]> = {
+  [I in keyof Values & `${number}` as KnownLabel<Values[I]>]: I
+}
+type HasDuplicate<Positions> = {
+  [Label in keyof Positions]: IsUnion<Positions[Label]>
+}[keyof Positions]
+
+export type EnumValues<Values extends readonly [string, ...string[]]> =
+  Values & (true extends HasDuplicate<LabelPositions<NoInfer<Values>>> ? never : unknown)
+
 export function enumType<
   Name extends string,
   const Values extends readonly [string, ...string[]]
 >(
-  name: NonEmptyStringInput<Name>,
-  values: Values
+  name: IdentifierInput<Name>,
+  values: EnumValues<Values>
 ): EnumDefinition<Name, Values, undefined>
 export function enumType<
   Name extends string,
   const Values extends readonly [string, ...string[]],
   SchemaName extends string
 >(
-  name: NonEmptyStringInput<Name>,
-  values: Values,
-  schemaName: NonEmptyStringInput<SchemaName>
+  name: IdentifierInput<Name>,
+  values: EnumValues<Values>,
+  schemaName: IdentifierInput<SchemaName>
 ): EnumDefinition<Name, Values, SchemaName>
 export function enumType(
   name: string,
   values: readonly [string, ...string[]],
   schemaName?: string
 ): EnumDefinition<string, readonly [string, ...string[]], string | undefined> {
+  validateIdentifier(name)
+  if (schemaName !== undefined) validateIdentifier(schemaName)
+  if (new Set(values).size !== values.length) throw new TypeError("Duplicate PostgreSQL enum label")
   const definition = Object.create(EnumProto)
   definition.name = name
   definition.values = values
@@ -151,22 +173,22 @@ export function enumType(
 }
 
 export const schema = <SchemaName extends string>(
-  schemaName: NonEmptyStringInput<SchemaName>
+  schemaName: IdentifierInput<SchemaName>
 ) => ({
   schemaName,
   enumType: <
     Name extends string,
     const Values extends readonly [string, ...string[]]
   >(
-    name: NonEmptyStringInput<Name>,
-    values: Values
+    name: IdentifierInput<Name>,
+    values: EnumValues<Values>
   ): EnumDefinition<Name, Values, SchemaName> =>
     enumType(name, values, schemaName) as EnumDefinition<Name, Values, SchemaName>,
   sequence: <
-    Name extends string
+    Name extends string, const O extends SequenceOptions = SequenceOptions
   >(
-    name: NonEmptyStringInput<Name>,
-    options?: SequenceOptions
+    name: IdentifierInput<Name>,
+    options?: SequenceInput<O>
   ): SequenceDefinition<Name, SchemaName> =>
     sequence(name, schemaName, options) as SequenceDefinition<Name, SchemaName>
 })

@@ -1,3 +1,4 @@
+import type { BoundedNumber } from "../../internal/literal-number.js"
 import { isDomain } from "../../internal/datatypes/guards.js"
 import type * as Ast from "../../internal/expression-ast.js"
 import type { AstBackedExpression } from "../../internal/query/dsl-expression-types.js"
@@ -11,23 +12,34 @@ type Input = Scalar.Scalar<unknown, Scalar.DbType.Base<"postgres" | "standard", 
 type Numeric<Db> = Db extends { readonly base: infer Base } ? Numeric<Base>
   : Db extends { readonly family: "integer" | "real" | "numeric" } ? true : false
 type Float = typeof profile.numericDb
-type Fraction = AstBackedExpression<number, Float, "never", "postgres", "scalar", never, Ast.LiteralNode<number>>
+type Fraction<F extends number> = AstBackedExpression<number, Float, "never", "postgres", "scalar", never, Ast.LiteralNode<F>>
 
-export interface Percentile<V extends Input> extends AstBackedExpression<
+type Order = "asc" | "desc"
+
+export interface Percentile<V extends Input, F extends number = number, Direction extends Order = Order> extends AstBackedExpression<
   number, Float, "maybe", "postgres", "aggregate", Scalar.DependenciesOf<V>,
-  Ast.FunctionCallNode<"percentile_cont", readonly [Fraction, V]> & {
+  Ast.FunctionCallNode<"percentile_cont", readonly [Fraction<F>, V]> & {
     readonly aggregateCall: true
-    readonly withinGroup: "asc" | "desc"
+    readonly withinGroup: Direction
     readonly readOnly: true
   }
 > {}
 
+type NumericInput<V extends Input> = V & (Numeric<Scalar.DbTypeOf<NoInfer<V>>> extends true ? unknown : never)
+
 /** Interpolated PostgreSQL percentile. Returns NULL when no non-null values remain. */
-export const percentileCont = <V extends Input>(
-  fraction: number,
-  value: V & (Numeric<Scalar.DbTypeOf<NoInfer<V>>> extends true ? unknown : never),
-  direction: "asc" | "desc" = "asc"
-): Percentile<V> => {
+export function percentileCont<V extends Input, const F extends number = number>(
+  fraction: BoundedNumber<F, 1>, value: NumericInput<V>, direction?: undefined
+): Percentile<V, F, "asc">
+export function percentileCont<V extends Input, const F extends number = number, D extends Order | undefined = Order | undefined>(
+  fraction: BoundedNumber<F, 1>, value: NumericInput<V>, direction: D
+): Percentile<V, F, D extends Order ? D : "asc">
+export function percentileCont<V extends Input, const F extends number = number>(
+  fraction: BoundedNumber<F, 1>, value: NumericInput<V>, direction?: Order
+): Percentile<V, F>
+export function percentileCont<V extends Input, F extends number>(
+  fraction: BoundedNumber<F, 1>, value: NumericInput<V>, direction: Order = "asc"
+): Percentile<V, F> {
   if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) throw new RangeError("Expected a fraction between zero and one")
   const state = value?.[Scalar.TypeId]
   let db: Scalar.DbType.Any = state?.dbType

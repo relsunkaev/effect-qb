@@ -66,7 +66,7 @@ const variantPayloadSchema = Schema.Union([
 
 const variantDocs = Std.Table.make("variant_docs", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey),
-  payload: PgColumn.jsonb(variantPayloadSchema)
+  payload: PgColumn.jsonb(variantPayloadSchema).pipe(Std.Column.exactStringEquality)
 })
 
 const nestedVariantPayloadSchema = Schema.Struct({
@@ -84,7 +84,7 @@ const nestedVariantPayloadSchema = Schema.Struct({
 
 const nestedVariantDocs = Std.Table.make("nested_variant_docs", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey),
-  payload: PgColumn.jsonb(nestedVariantPayloadSchema)
+  payload: PgColumn.jsonb(nestedVariantPayloadSchema).pipe(Std.Column.exactStringEquality)
 })
 
 const dottedPathPayloadSchema = Schema.Struct({
@@ -107,7 +107,7 @@ const collisionPayloadSchema = Schema.Struct({
 
 const dottedPathDocs = Std.Table.make("dotted_path_docs", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey),
-  payload: PgColumn.jsonb(dottedPathPayloadSchema)
+  payload: PgColumn.jsonb(dottedPathPayloadSchema).pipe(Std.Column.exactStringEquality)
 })
 
 const jsonPathCollisionDocs = Std.Table.make("json_path_collision_docs", {

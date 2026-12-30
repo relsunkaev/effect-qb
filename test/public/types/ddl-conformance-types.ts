@@ -11,7 +11,7 @@ type Engines = keyof Cases[keyof Cases]["supported"]
 type Supported<K extends keyof Cases> = {
   [D in Engines]: Cases[K]["supported"][D] extends true ? D : never
 }[Engines]
-type Required<K extends keyof Cases> = K | (K extends "transactionIsolation" ? "transactionOptions" : never)
+type Required<K extends keyof Cases> = K | (K extends "transactionIsolation" ? "transactionOptions" : K extends "forwardGenerated" ? "chainedGenerated" : never)
 type Checks = {
   [K in keyof Cases]:
     Equal<Query.DialectsOf<Cases[K]["plan"]>, Supported<K>> extends false ? `${K} dialects` :

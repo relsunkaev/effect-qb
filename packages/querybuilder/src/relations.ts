@@ -1,4 +1,5 @@
 import { isDomain } from "./internal/datatypes/guards.js"
+import { keyMatch, type MatchesKey, type RequiredMatch } from "./internal/key-proof.js"
 import type { PredicateResult } from "./internal/query/dsl-selection-types.js"
 import type { ClauseSource, ForeignColumn, SelectFromResult, TableBinding } from "./internal/query/dsl-source-types.js"
 import type { Plan } from "./internal/query/plan.js"
@@ -68,6 +69,29 @@ const define = <Kind extends Cardinality>(kind: Kind) =>
 export const one = define("one")
 /** Describe a to-many association. Joining it preserves every matching row. */
 export const many = define("many")
+
+export interface CheckedOne<From extends Table.AnyTable, To extends Table.AnyTable, On extends Predicate>
+  extends Relation<From, To, On, "one"> {
+  /** Every source row matches under the declared, enforced foreign key. */
+  readonly required: RequiredMatch<From, To, On>
+}
+
+/**
+ * Require equality on every column of an immediate primary or unique key.
+ * Extra filters preserve uniqueness but can turn a required match into an optional one.
+ */
+export const checkedOne = <From extends Table.AnyTable, To extends Table.AnyTable, On extends Predicate>(
+  link: Checked<{ readonly from: From; readonly to: To; readonly on: On }> &
+    ([MatchesKey<From, To, On>] extends [true] ? unknown : {
+      readonly __effect_qb_error__: "effect-qb: checkedOne requires equality on a full immediate key of the target"
+    })
+): CheckedOne<From, To, On> => {
+  checkPredicate(link, link.on, "on")
+  const { from, to, on } = link
+  const match = keyMatch(from, to, on)
+  if (!match) throw new Error("checkedOne requires equality on a full immediate key of the target")
+  return Object.freeze({ kind: "one", from, to, on, required: (match === "required") as RequiredMatch<From, To, On> })
+}
 
 type Filter<R extends Relation, P extends Predicate> = (to: R["to"]) => P &
   ([InvalidReference<NoInfer<P>, R["from"] | R["to"]>] extends [never] ? unknown : never)

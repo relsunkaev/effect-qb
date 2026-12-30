@@ -1,3 +1,4 @@
+import type { ParameterError } from "./execution/outcome.js"
 import * as Effect from "effect/Effect"
 import * as Statement from "../statement.js"
 import { isParameter, sameParameter, template, type UnboundPlan } from "./parameter.js"
@@ -46,24 +47,28 @@ export interface BoundQuery<P extends Query.Plan.Any, D extends string, Paramete
 }
 
 type HasInput<Input> = [Input] extends [void] ? false : true
+type Parameterized<Input> = unknown extends Input ? boolean : Input extends void ? false : true
+type ParameterNames<Input> = unknown extends Input ? readonly string[]
+  : Input extends void ? readonly [] : readonly Statement.InputName<Input>[]
 type BindArguments<Input, Supplied extends Input> =
   HasInput<Input> extends true ? [input: Statement.ExactInput<Input, Supplied>] : []
 
 /** Reusable SQL, input encoders and row decoder for a specific renderer. */
-export interface CompiledStatement<Input, P extends Query.Plan.Any, D extends string> {
+export interface CompiledStatement<Input, P extends Query.Plan.Any, D extends string, Count extends number = number> {
   readonly [CompiledId]: true
   readonly dialect: D
   readonly sql: string
   readonly plan: P & UnboundPlan<HasInput<Input>>
   readonly analysis: QueryAnalysis
   readonly projection: Projection.CompiledProjection<Query.ResultRow<P>>
-  readonly parameterized: boolean
-  readonly parameterNames: readonly string[]
-  readonly parameterCount: number
-  readonly bind: <Supplied extends Input>(...args: BindArguments<Input, Supplied>) => BoundQuery<P, D, HasInput<Input>>
-  readonly bindEffect: <Supplied extends Input>(
+  readonly parameterized: Parameterized<Input>
+  readonly parameterNames: ParameterNames<Input>
+  /** Includes repeated occurrences and ordinary SQL literals. */
+  readonly parameterCount: Count
+  readonly bind: <const Supplied extends Input>(...args: BindArguments<Input, Supplied>) => BoundQuery<P, D, HasInput<Input>>
+  readonly bindEffect: <const Supplied extends Input>(
     ...args: BindArguments<Input, Supplied>
-  ) => Effect.Effect<BoundQuery<P, D, HasInput<Input>>, ParameterEncodingError>
+  ) => Effect.Effect<BoundQuery<P, D, HasInput<Input>>, ParameterError<Input>>
 }
 
 export const isBoundQuery = (value: unknown): value is BoundQuery<Query.Plan.Any, string> =>
@@ -75,10 +80,18 @@ export const isCompiledStatement = (value: unknown): value is CompiledStatement<
 type Source = Query.Plan.Any | Statement.Statement<unknown, Query.Plan.Any>
 type PlanOf<S extends Source> = S extends Query.Plan.Any ? Statement.Resolved<S> :
   S extends Statement.Statement<unknown, infer P> ? P : never
-type InputOf<S extends Source> = S extends Query.Plan.Any ? void : Statement.InputOf<S>
+// Keep the internal literal constraints at bind time. Statement.InputOf
+// exposes only the application-facing parameter values.
+type InputOf<S extends Source> = S extends Query.Plan.Any ? void :
+  S extends Statement.Statement<infer Input, Query.Plan.Any> ? Input : never
+// Resolve the checked plan before comparing the statement wrapper. Leaving
+// the conditional inside the property re-expands the resolved row and CTEs.
+// Keep the union intact so all possible plans must satisfy the same check.
 type Compatible<S extends Source, D extends string> =
-  S extends Query.Plan.Any ? Query.DialectCompatiblePlan<S, D>
-    : { readonly plan: Query.DialectCompatiblePlan<PlanOf<S>, D> }
+  [S] extends [infer P extends Query.Plan.Any] ? Query.DialectCompatiblePlan<P, D>
+    : Query.DialectCompatiblePlan<PlanOf<S>, D> extends infer Checked
+      ? { readonly plan: Checked }
+      : never
 
 type Parameters = Statement.Statement<unknown, Query.Plan.Any>[typeof Statement.TypeId]["parameters"]
 
@@ -184,25 +197,36 @@ export const compile = <D extends string, S extends Source>(
     plan,
     analysis,
     projection,
-    parameterized: parameters !== undefined,
-    parameterNames: Object.freeze([...parameters?.keys() ?? []]),
+    parameterized: (parameters !== undefined) as Parameterized<InputOf<S>>,
+    parameterNames: Object.freeze([...parameters?.keys() ?? []]) as ParameterNames<InputOf<S>>,
     parameterCount: rendered.params.length,
     bind,
     bindEffect: <Supplied extends InputOf<S>>(...args: BindArguments<InputOf<S>, Supplied>) => Effect.try({
       try: () => bind<Supplied>(...args),
-      catch: (cause) => cause instanceof ParameterEncodingError ? cause : new ParameterEncodingError("", "invalid", cause)
+      catch: (cause) => (cause instanceof ParameterEncodingError ? cause : new ParameterEncodingError("", "invalid", cause)) as ParameterError<InputOf<S>>
     })
   })
 }
 
+// Named slots may be repeated and ordinary literals also occupy positions.
+// Only a renderer with a statically known parameter tuple proves its length.
+type ParameterCount<Options> = Options extends [{
+  render(...args: never[]): { readonly params: { readonly length: infer Count extends number } }
+}] ? Count : number
+
 export const make = <D extends string>(defaultRenderer: Renderer<D>) =>
-  <S extends Source>(source: S & Compatible<NoInfer<S>, D>, renderer = defaultRenderer) => {
+  <S extends Source, Options extends [renderer?: Renderer<D>] = [renderer?: Renderer<D>]>(
+    source: S & NoInfer<Compatible<S, D>>, ...options: Options
+  ) => {
+    const [renderer = defaultRenderer] = options
     if (renderer.dialect !== defaultRenderer.dialect) throw new Error("Mismatched statement renderer")
-    return compile<D, S>(renderer, source)
+    return compile<D, S>(renderer, source) as CompiledStatement<InputOf<S>, PlanOf<S>, D, ParameterCount<Options>>
   }
 
 export const effect = <D extends string>(compiler: ReturnType<typeof make<D>>) =>
-  <S extends Source>(source: S & Compatible<NoInfer<S>, D>, renderer?: Renderer<D>) => Effect.try({
-    try: () => compiler<S>(source, renderer),
+  <S extends Source, Options extends [renderer?: Renderer<D>] = [renderer?: Renderer<D>]>(
+    source: S & NoInfer<Compatible<S, D>>, ...options: Options
+  ) => Effect.try({
+    try: () => compiler<S, Options>(source, ...options),
     catch: toCompileError
   })

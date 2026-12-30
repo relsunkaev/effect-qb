@@ -13,8 +13,8 @@ import type { AssumptionsOfPlan, AvailableOfPlan, ExpressionOutput, FactsOfPlan,
 
 const posts = Std.Table.make("predicate_invariant_posts", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey),
-  title: Std.Column.text().pipe(Std.Column.nullable),
-  status: PgColumn.custom(Schema.Literals(["draft", "published", "archived"]), Std.Type.text()),
+  title: Std.Column.text().pipe(Std.Column.nullable, Std.Column.exactStringEquality),
+  status: PgColumn.custom(Schema.Literals(["draft", "published", "archived"]), Std.Type.text()).pipe(Std.Column.exactStringEquality),
   category: PgColumn.custom(Schema.Literals(["news", "ops", "meta"]), Std.Type.text())
 })
 

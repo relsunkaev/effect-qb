@@ -16,10 +16,30 @@ export interface Derived {
   readonly diagnostics: readonly Diagnostic[]
 }
 
-export type Report = Derived | {
+export interface Explicit {
   readonly source: "explicit"
   readonly schema: JsonSchema
   readonly diagnostics: readonly []
+}
+
+export type Report = Derived | Explicit
+
+/** Records a caller's review of the generated document and its diagnostics. */
+export interface Reviewed extends Omit<Derived, "source"> {
+  readonly source: "reviewed"
+}
+
+export type Provenance = Report["source"] | Reviewed["source"]
+
+/** All JSON Schema policies installed on this column. An unchecked column yields never. */
+export type ProvenanceOf<Column> = Column extends {
+  readonly metadata: { readonly checks: readonly { readonly source: infer Source extends Provenance }[] }
+} ? Source : never
+
+/** Acknowledge a derived document without discarding its fidelity diagnostics. */
+export const review = (report: Derived): Reviewed => {
+  if (report.source !== "derived") throw new TypeError("Only a derived JSON Schema can be reviewed")
+  return { ...report, source: "reviewed" }
 }
 
 export class JsonSchemaDerivationError extends Error {
@@ -40,7 +60,8 @@ export class JsonSchemaDerivationError extends Error {
  * Diagnostics are conservative. An empty list does not prove decoder equivalence.
  * Throws JsonSchemaDerivationError if Effect cannot generate a document.
  */
-export function derive(codec: Schema.Top): Derived
+export function derive(codec: Schema.Top, options?: { readonly schema?: never }): Derived
+export function derive(codec: Schema.Top, options: { readonly schema: JsonSchema }): Explicit
 export function derive(codec: Schema.Top, options?: Options): Report
 export function derive(codec: Schema.Top, options?: Options): Report {
   const diagnostics: Diagnostic[] = []
@@ -58,8 +79,11 @@ export function derive(codec: Schema.Top, options?: Options): Report {
  * Fail in the Effect error channel on diagnostics or failed generation.
  * Pass the successful report directly to Pg.Column.checkJsonSchema.
  */
-export const deriveStrict = (codec: Schema.Top, options?: Options): Effect.Effect<Report, JsonSchemaDerivationError> =>
-  Effect.try({
+export function deriveStrict(codec: Schema.Top, options?: { readonly schema?: never }): Effect.Effect<Derived, JsonSchemaDerivationError>
+export function deriveStrict(codec: Schema.Top, options: { readonly schema: JsonSchema }): Effect.Effect<Explicit, JsonSchemaDerivationError>
+export function deriveStrict(codec: Schema.Top, options?: Options): Effect.Effect<Report, JsonSchemaDerivationError>
+export function deriveStrict(codec: Schema.Top, options?: Options): Effect.Effect<Report, JsonSchemaDerivationError> {
+  return Effect.try({
     try: () => derive(codec, options),
     catch: (cause) => cause instanceof JsonSchemaDerivationError
       ? cause
@@ -69,3 +93,4 @@ export const deriveStrict = (codec: Schema.Top, options?: Options): Effect.Effec
       ? Effect.succeed(report)
       : Effect.fail(new JsonSchemaDerivationError("lossy", report.diagnostics)))
   )
+}

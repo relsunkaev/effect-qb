@@ -187,3 +187,23 @@ test("a failing suspended codec identifies its location and cause in the typed e
   expect(failure.cause).toBe(cause)
   expect(failure.diagnostics[0]).toMatchObject({ code: "unsupported", path: ["nested"] })
 })
+
+test("a review retains diagnostics and identifies the check installed on a bound field", () => {
+  const report = JsonSchema.derive(line)
+  const reviewed = JsonSchema.review(report)
+  expect(reviewed.diagnostics.length).toBeGreaterThan(0)
+  expect(reviewed.diagnostics).toEqual(report.diagnostics)
+  const source = Table.make("origins", {
+    inferred: Column.json(line).pipe(Pg.Column.checkJsonSchema()),
+    inspected: Column.json(line).pipe(Pg.Column.checkJsonSchema(report)),
+    accepted: Pg.Column.jsonb(line).pipe(Pg.Column.checkJsonSchema(reviewed), Column.nullable),
+    supplied: Pg.Column.jsonb(line).pipe(Pg.Column.checkJsonSchema({ schema: false }))
+  })
+  expect(source.inferred.metadata.checks[0].source).toBe("derived")
+  expect(source.inspected.metadata.checks[0].source).toBe("derived")
+  expect(source.accepted.metadata.checks[0].source).toBe("reviewed")
+  expect(source.supplied.metadata.checks[0].source).toBe("explicit")
+  expect(Pg.Renderer.make().render(Query.createTable(source)).sql).toContain("'false'::json")
+  expect(() => JsonSchema.review(JsonSchema.derive(line, { schema: false }) as unknown as JsonSchema.Derived))
+    .toThrow("Only a derived")
+})

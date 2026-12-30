@@ -10,6 +10,8 @@ export * as Function from "./sqlite/function/index.js"
 export * as Json from "./sqlite/json.js"
 /** SQLite-specialized typed query execution contracts. */
 export * as Executor from "./sqlite/executor.js"
+/** Connection-bound transactions with named savepoints. */
+export * as Transaction from "./sqlite/transaction.js"
 /** SQLite-only query extensions. For portable builders, import { Query } from "effect-qb". */
 export * as Query from "./sqlite/query-extension.js"
 /** SQLite-only database-type constructors for casts and typed references. */

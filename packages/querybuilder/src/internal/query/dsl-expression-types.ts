@@ -1,12 +1,14 @@
+import type { FitsInteger, LiteralNumber } from "../coercion/number.js"
+import type { BranchConstraint, ChangesRepresentation, PromotedBranch } from "../coercion/branch.js"
+import type { CheckedCastTarget } from "../coercion/cast.js"
 import type { StoredJson, WithoutSqlNull } from "../json/storage.js"
 import type { RuntimeOfDbType } from "../coercion/analysis.js"
-import type { CastTargetError,OperandCompatibilityError } from "../coercion/errors.js"
-import type { CanCastDbType,CanCompareDbTypes,CanContainDbTypes,CanTextuallyCoerceDbType } from "../coercion/rules.js"
+import type { OperandCompatibilityError } from "../coercion/errors.js"
+import type { CanCompareDbTypes,CanContainDbTypes,CanTextuallyCoerceDbType } from "../coercion/rules.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import type * as ProjectionAlias from "../projection-alias.js"
 import type * as Expression from "../scalar.js"
-import type { SafeSqlIdentifierInput,SafeSqlIdentifierPathInput } from "../table-options.js"
-import type { DialectLiteralExpression } from "./literal.js"
+import type { DialectLiteralDbType, DialectLiteralExpression } from "./literal.js"
 import type * as CoreQuery from "./plan.js"
 
 /** Normalizes a generic scalar input into the expression form used internally. */
@@ -96,6 +98,10 @@ export type CastTarget<
   TimestampDb extends Expression.DbType.Any
 > = Expression.DbType.Any
 
+type CastDialect<Value, Dialect extends string, Target extends Expression.DbType.Any> =
+  CoreQuery.NormalizeDialect<Dialect | Target["dialect"] |
+    (Value extends Expression.Any ? CoreQuery.DialectOf<Value> | Expression.DbTypeOf<Value>["dialect"] : never)>
+
 export type CastResult<
   Value extends CoreQuery.ExpressionInput,
   Target extends Expression.DbType.Any,
@@ -109,7 +115,7 @@ export type CastResult<
   RuntimeOfDbType<Target>,
   Target,
   Expression.NullabilityOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
-  Dialect,
+  CastDialect<Value, Dialect, Target>,
   CoreQuery.KindOf<DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>,
   DependenciesOfDialectInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 > & {
@@ -128,15 +134,13 @@ export type CastInput<
   BoolDb extends Expression.DbType.Any,
   TimestampDb extends Expression.DbType.Any,
   NullDb extends Expression.DbType.Any
-> = CanCastDbType<
-    DialectDbTypeOfInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    Target,
-    Dialect
-  > extends true ? Target : CastTargetError<
-    DialectDbTypeOfInput<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-    Target,
-    Dialect
-  >
+> = CheckedCastTarget<
+  Value,
+  Value extends Expression.Any ? Expression.DbTypeOf<Value>
+    : DialectLiteralDbType<Extract<Value, CoreQuery.LiteralValue>, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
+  Target,
+  CastDialect<Value, Dialect, Target>
+>
 
 export type ComparableGuard<
   Left extends CoreQuery.ExpressionInput,
@@ -171,6 +175,25 @@ type EncodedComparison<Column, Value, Dialect extends string, Operator extends s
       : false
     : false
 
+// A literal uses the opposite column's encoder even if the native SQL
+// families already match. SQL expressions bypass encoding and must compare
+// in the stored domain.
+type ComparisonLiteral<Value> =
+  Value extends { readonly [ExpressionAst.TypeId]: ExpressionAst.LiteralNode<infer V> } ? V
+  : Value extends CoreQuery.LiteralValue ? Value : never
+
+// Preserve a failed codec check when the opposite operand is a union of columns.
+type AcceptsLiteral<Column, Literal> =
+  Column extends Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode }
+    ? Expression.DbTypeOf<Column> extends StoredJson<unknown>
+      ? Expression.DbTypeOf<Column> extends Expression.DbType.Json<any, any> ? true
+        : [Literal] extends [Expression.RuntimeOf<Column> | null] ? true : false
+      : true
+    : true
+
+type CodecOperand<Column, Value> = [ComparisonLiteral<Value>] extends [never] ? unknown
+  : false extends AcceptsLiteral<Column, ComparisonLiteral<Value>> ? never : unknown
+
 export type ComparableInput<
   Left extends CoreQuery.ExpressionInput,
   Right extends CoreQuery.ExpressionInput,
@@ -182,7 +205,9 @@ export type ComparableInput<
   NullDb extends Expression.DbType.Any,
   Operator extends string
 > = ComparableGuard<Left, Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator> extends infer Guard
-  ? Guard extends true ? Right
+  ? Guard extends true ? Operator extends "match" ? Right
+      : Right & CodecOperand<Left, Right> &
+          (Operator extends "in" | "notIn" | "between" ? unknown : CodecOperand<Right, Left>)
     : Operator extends "match" ? Guard
     : EncodedComparison<Left, Right, Dialect, Operator> extends true ? Right
     : Operator extends "in" | "notIn" | "between" ? Guard
@@ -290,8 +315,8 @@ export type BetweenArgs<
   NullDb extends Expression.DbType.Any
 > = readonly [
   value: Value,
-  lower: Lower & ComparableInput<NoInfer<Value>, NoInfer<Lower>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "between">,
-  upper: Upper & ComparableInput<NoInfer<Value>, NoInfer<Upper>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "between">
+  lower: Lower & NoInfer<ComparableInput<Value, Lower, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "between">>,
+  upper: Upper & NoInfer<ComparableInput<Value, Upper, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, "between">>
 ]
 
 /** Dialect carried by a dialect-specialized scalar input. */
@@ -400,11 +425,25 @@ export type CoalesceNullability<
         ? "maybe"
         : "always"
 
-/** Untyped SQL NULL affects nullability but contributes no concrete result type. */
+type ConcreteBranch<Values extends Expression.Any> =
+  Exclude<Expression.DbTypeOf<Values>, { readonly family: "null" }>
+
 export type BranchDbType<Values extends Expression.Any> =
-  Expression.DbTypeOf<Values> extends { readonly family: "null" }
-    ? Expression.DbTypeOf<Values>
-    : Exclude<Expression.DbTypeOf<Values>, { readonly family: "null" }>
+  [ConcreteBranch<Values>] extends [never] ? Expression.DbTypeOf<Values> : PromotedBranch<ConcreteBranch<Values>>
+
+type NumericLiteral = { readonly [ExpressionAst.TypeId]: ExpressionAst.LiteralNode<number> }
+
+type TypedBranches<Values extends Expression.Any> = PromotedBranch<ConcreteBranch<Exclude<Values, NumericLiteral>>>
+
+/** SQL NULL is neutral. A parameter fitting the existing integer result
+ * keeps that type. Fractions and unanchored numbers use a floating witness. */
+export type ConditionalDbType<Values extends Expression.Any> =
+  [ConcreteBranch<Values>] extends [never] ? Expression.DbTypeOf<Values>
+    : [LiteralNumber<Values>] extends [never] ? PromotedBranch<ConcreteBranch<Values>>
+    : [TypedBranches<Values>] extends [never] ? PromotedBranch<ConcreteBranch<Values>>
+    : number extends LiteralNumber<Values> ? TypedBranches<Values> | PromotedBranch<ConcreteBranch<Values>>
+    : FitsInteger<LiteralNumber<Values>, TypedBranches<Values>["kind"]> extends true
+      ? TypedBranches<Values> : PromotedBranch<ConcreteBranch<Values>>
 
 /** Result nullability for variadic `coalesce(...)`. */
 export type CoalesceNullabilityTuple<
@@ -421,9 +460,9 @@ export type CoalesceNullabilityTuple<
 /** Remove SQL null per operand, before combining their different codecs. */
 export type CoalesceRuntimeTuple<
   Values extends readonly Expression.Any[]
-> = {
-  [K in keyof Values]: WithoutSqlNull<Values[K], Expression.RuntimeOf<Values[K]>>
-}[number]
+> = ChangesRepresentation<Values[number], ConditionalDbType<Values[number]>> extends true
+  ? RuntimeOfDbType<ConditionalDbType<Values[number]>>
+  : { [K in keyof Values]: WithoutSqlNull<Values[K], Expression.RuntimeOf<Values[K]>> }[number]
 
 /** Normalized expression tuple for generic scalar operator inputs. */
 export type DialectExpressionTuple<
@@ -449,52 +488,6 @@ export type DialectExpressionArray<
 > = DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer Tuple extends readonly Expression.Any[]
   ? Tuple
   : never
-
-export type ExtractFunctionFieldInput<
-  Value extends CoreQuery.ExpressionInput
-> = Value extends string
-  ? SafeSqlIdentifierInput<Value>
-  : Value extends { readonly [ExpressionAst.TypeId]: ExpressionAst.LiteralNode<infer Field extends string> }
-    ? SafeSqlIdentifierInput<Field> extends never ? never : Value
-  : never
-
-export type GenericFunctionNameInput<Name extends string> =
-  Name extends "current_date" | "extract" ? never : SafeSqlIdentifierPathInput<Name>
-
-type FunctionCall<
-  Dialect extends string,
-  Name extends string,
-  Inputs extends readonly CoreQuery.ExpressionInput[],
-  Args extends readonly Expression.Any[] = {
-    readonly [K in keyof Inputs]: Inputs[K] extends Expression.Any ? Inputs[K] : Expression.Scalar<Inputs[K], Expression.DbType.Any>
-  }
-> = AstBackedExpression<
-  unknown,
-  Expression.DbType.Any,
-  "maybe",
-  Dialect | CoreQuery.DialectOf<Extract<Inputs[number], Expression.Any>>,
-  MergeAggregationTuple<Args>,
-  CoreQuery.TupleDependencies<Args>,
-  ExpressionAst.FunctionCallNode<Name, Args> & { readonly readOnly: Name extends "current_date" | "extract" ? true : false }
->
-
-export type FunctionCallApi<Dialect extends string> = {
-  (name: "current_date"): FunctionCall<Dialect, "current_date", []>
-  <Field extends string, Source extends CoreQuery.ExpressionInput>(
-    name: "extract",
-    field: SafeSqlIdentifierInput<Field>,
-    source: Source
-  ): FunctionCall<Dialect, "extract", [Field, Source]>
-  <Field extends Expression.Any, Source extends CoreQuery.ExpressionInput>(
-    name: "extract",
-    field: Field & ExtractFunctionFieldInput<Field>,
-    source: Source
-  ): FunctionCall<Dialect, "extract", [Field, Source]>
-  <Name extends string, Args extends readonly CoreQuery.ExpressionInput[]>(
-    name: GenericFunctionNameInput<Name>,
-    ...args: Args
-  ): FunctionCall<Dialect, Name, Args>
-}
 
 /** Normalized expression tuple for generic string operator inputs. */
 export type DialectStringExpressionTuple<
@@ -604,16 +597,26 @@ export type CaseResults<Branches extends readonly CaseBranch[], Else extends Exp
 export type CaseInputs<Branches extends readonly CaseBranch[], Else extends Expression.Any> =
   CasePredicateUnion<Branches> | CaseResults<Branches, Else>
 
+type CaseRuntime<Result extends Expression.Any> =
+  ChangesRepresentation<Result, ConditionalDbType<Result>> extends true
+    ? RuntimeOfDbType<ConditionalDbType<Result>> : Expression.RuntimeOf<Result>
+
 export type CaseExpression<Branches extends readonly CaseBranch[], Else extends Expression.Any> = AstBackedExpression<
-  Expression.RuntimeOf<CaseResults<Branches, Else>> |
+  CaseRuntime<CaseResults<Branches, Else>> |
     (CaseNullabilityOfUnion<CaseResults<Branches, Else>> extends "never" ? never : null),
-  BranchDbType<CaseResults<Branches, Else>>,
+  ConditionalDbType<CaseResults<Branches, Else>>,
   CaseNullabilityOfUnion<CaseResults<Branches, Else>>,
   CoreQuery.NormalizeDialect<CoreQuery.DialectOf<CaseInputs<Branches, Else>>>,
   MergeAggregationUnion<CaseInputs<Branches, Else>>,
   CoreQuery.DependenciesOf<CaseInputs<Branches, Else>>,
   ExpressionAst.CaseNode<Branches, Else>
 >
+
+export type CaseResultConstraint<
+  Branches extends readonly CaseBranch[],
+  Result extends Expression.Any,
+  Dialect extends string
+> = BranchConstraint<CaseResultUnion<Branches> | Result, Dialect>
 
 export type CaseBuilder<
   Branches extends readonly [CaseBranch<any, any>, ...CaseBranch<any, any>[]],
@@ -626,7 +629,8 @@ export type CaseBuilder<
 > = {
   when<Predicate extends CoreQuery.HavingPredicateInput, Then extends CoreQuery.ExpressionInput>(
     predicate: Predicate,
-    result: Then
+    result: Then & CaseResultConstraint<Branches,
+      DialectAsExpression<NoInfer<Then>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>, Dialect>
   ): CaseBuilder<
     [...Branches, CaseBranch<
       DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
@@ -640,7 +644,8 @@ export type CaseBuilder<
     NullDb
   >
   else<Else extends CoreQuery.ExpressionInput>(
-    fallback: Else
+    fallback: Else & CaseResultConstraint<Branches,
+      DialectAsExpression<NoInfer<Else>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>, Dialect>
   ): CaseExpression<
     Branches,
     DialectAsExpression<Else, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
@@ -756,7 +761,8 @@ export type NumberWindowDependenciesOf<
 export type WindowedExpression<
   Value extends Expression.Any,
   PartitionBy extends readonly WindowPartitionInput[],
-  OrderBy extends readonly WindowOrderTermInput[]
+  OrderBy extends readonly WindowOrderTermInput[],
+  Feature extends string = never
 > = AstBackedExpression<
   Expression.RuntimeOf<Value>,
   Expression.DbTypeOf<Value>,
@@ -764,7 +770,7 @@ export type WindowedExpression<
   WindowDialectOf<Value, PartitionBy, OrderBy>,
   "window",
   WindowDependenciesOf<Value, PartitionBy, OrderBy>,
-  WindowNodeOf<"over", Value, PartitionBy, OrderBy>
+  WindowNodeOf<"over", Value, PartitionBy, OrderBy> & { readonly _frameFeature?: Feature }
 >
 
 export type RuntimeCaseBranch = {

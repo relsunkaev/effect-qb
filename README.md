@@ -902,8 +902,8 @@ const plan = Query.select({
 
 #### Common Table Expressions
 
-Pipe `Query.with(name)` onto a complete plan to name it, then reference it like
-any other source. `Query.withRecursive(name)` builds recursive CTEs.
+Use `Query.with(name)` to name a read or a PostgreSQL write with `RETURNING`.
+For writes without rows use `Pg.Query.withEffect`. See [query guarantees](docs/query-guarantees.md).
 
 <details>
 <summary>Show example</summary>

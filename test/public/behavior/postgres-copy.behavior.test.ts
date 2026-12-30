@@ -13,6 +13,19 @@ const logs = Table.make("logs", { message: Column.text(), id: Column.int().pipe(
 const bytes = () => Sink.collect<Uint8Array>()
 const text = (chunks: Uint8Array[]) => chunks.map(chunk => new TextDecoder().decode(chunk)).join("")
 
+test("COPY can require a validated producer and still checks selected columns", async () => {
+  const sink = Copy.into(logs, { columns: ["message"], driver: bytes, validated: true })
+  const row = { message: "hello" }
+  const source = Stream.make(row).pipe(Pg.Bulk.validateRows(logs))
+  expect(text(await Effect.runPromise(Stream.run(source, sink)))).toBe("hello\n")
+  const unchecked = await Effect.runPromise(Stream.make(row as never).pipe(Stream.run(sink), Effect.flip))
+  expect(unchecked).toMatchObject({ _tag: "CopyError", reason: "invalid-row", rowIndex: 0 })
+  const hidden = { ...row, typo: true }
+  const wide: Stream.Stream<typeof row> = Stream.make(hidden)
+  const failure = await Effect.runPromise(wide.pipe(Pg.Bulk.validateRows(logs), Stream.run(sink), Effect.flip))
+  expect(failure).toMatchObject({ _tag: "BulkRowError", rowIndex: 0 })
+})
+
 test("insertStream preserves the driver result and rejects extra fields hidden by a widened type", async () => {
   const copy = Copy.insertStream(logs, { columns: ["message"], driver: bytes })
   const chunks = await Effect.runPromise(Stream.make({ message: "one" }, { message: "two" }).pipe(copy))

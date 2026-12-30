@@ -1,6 +1,9 @@
+import { rowBounds } from "./row-count.js"
+import { requirementsVisitor } from "./inspect-expression.js"
+import { assertInequality } from "../datatypes/capabilities.js"
 import type * as Ast from "../expression-ast.js"
 import * as RowSet from "../row-set.js"
-import { projectionColumns } from "../projection-model.js"
+import { projectionColumns, scalarMode } from "../projection-model.js"
 import * as Expression from "../scalar.js"
 import type {
   AstBackedExpression,
@@ -54,7 +57,8 @@ type Quantified<D extends Profile, Kind extends "comparisonAny" | "comparisonAll
 // Use the inner query's resolved output, including outer joins that can
 // introduce nullable collection elements. No matching row yields SQL NULL.
 type ScalarValue<P extends Q.Plan.Any, Row = Q.ProjectionRow<P>> =
-  Row extends unknown ? Row[keyof Row] | null : never
+  [Q.RowCount<P>] extends [0] ? null
+  : Row extends unknown ? Row[keyof Row] | (0 extends Q.RowCount<P> ? null : never) : never
 
 // Keep the function signatures generic until a consumer calls them. Deriving this
 // object from the factory's ReturnType instantiates every dialect type on import.
@@ -66,7 +70,7 @@ export interface SubqueryApi<D extends Profile> {
   scalar: <P extends Q.Plan.Any>(plan: ScalarSubqueryInput<P, D["dialect"]>) => AstBackedExpression<
     ScalarValue<P>,
     Expression.DbTypeOf<Q.ScalarOutputOfPlan<P>>,
-    "maybe", Q.MergeDialect<D["dialect"], Q.PlanDialectOf<P>>,
+    Q.ScalarMode<P>, Q.MergeDialect<D["dialect"], Q.PlanDialectOf<P>>,
     "scalar", Q.OutstandingOfPlan<P>, Ast.ScalarSubqueryNode<P>
   >
   inSubquery: <L extends Q.ExpressionInput, P extends Q.Plan.Any>(
@@ -87,11 +91,11 @@ export const makeScalar = <D extends Profile>({ dialect }: D): SubqueryApi<D>["s
       dbType: state.dbType as Expression.DbTypeOf<Q.ScalarOutputOfPlan<P>>,
       runtimeSchema: state.codec,
       driverValueMapping: state.driverValueMapping,
-      nullability: "maybe",
+      nullability: scalarMode(rowBounds(plan), state.nullability) as Q.ScalarMode<P>,
       dialect: dialectOf<P, D["dialect"]>(plan, dialect),
       kind: "scalar",
       dependencies: dependencies(plan)
-    }, { kind: "scalarSubquery", plan, visitQuery })
+    }, { kind: "scalarSubquery", plan, visitQuery, requirementsVisitor, rowBounds })
   }
 
 export const bindSubqueries = <
@@ -117,7 +121,7 @@ export const bindSubqueries = <
     dialect: dialectOf<P, Dialect>(plan, profile.dialect),
     kind: "scalar",
     dependencies: dependencies(plan)
-  }, { kind: "exists", plan, visitQuery })
+  }, { kind: "exists", plan, visitQuery, requirementsVisitor })
 
   const predicate = <L extends Expression.Any, P extends Q.Plan.Any, Node extends Ast.Any>(
     left: L, plan: P, node: Node
@@ -138,7 +142,7 @@ export const bindSubqueries = <
     value: L, plan: Operand<D, L, P, "in">
   ) => {
     const left = toExpression(value)
-    return predicate<Input<D, L>, P, Ast.InSubqueryNode<Input<D, L>, P>>(left, plan, { kind: "inSubquery", left, plan, visitQuery })
+    return predicate<Input<D, L>, P, Ast.InSubqueryNode<Input<D, L>, P>>(left, plan, { kind: "inSubquery", left, plan, visitQuery, requirementsVisitor, rowBounds })
   }
 
   const quantified = <Kind extends "comparisonAny" | "comparisonAll">(kind: Kind) =>
@@ -146,8 +150,12 @@ export const bindSubqueries = <
       value: L, plan: Operand<D, L, P, Op>, operator: Op
     ) => {
       const left = toExpression(value)
+      if (operator !== "eq" && operator !== "neq") {
+        assertInequality(left[Expression.TypeId].dbType)
+        assertInequality(Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection)[Expression.TypeId].dbType)
+      }
       return predicate<Input<D, L>, P, Ast.QuantifiedComparisonNode<Kind, Op, Input<D, L>, P>>(
-        left, plan, { kind, operator, left, plan, visitQuery }
+        left, plan, { kind, operator, left, plan, visitQuery, requirementsVisitor, rowBounds }
       )
     }
 

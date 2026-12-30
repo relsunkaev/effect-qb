@@ -52,6 +52,17 @@ const columns = projection.columns
 const metadata = projection.metadata
 const details = Projection.describe(products.details)
 
+import * as Effect from "effect/Effect"
+
+const checked = Pg.Executor.fromClient().pipe(Executor.preciseErrors)
+const findSku = checked.prepare(bySku).execute({ sku: "a" })
+const onPostgres = findSku.pipe(Effect.provide(Pg.Executor.clientLayer()))
+
+const rawText = Pg.Executor.valueMappings({
+  text: { fromDriver: input => String(input), toDriver: value => value.trim() }
+})
+const mapped = Pg.Executor.make({ valueMappings: rawText })
+
 const target = {
   dialect: "postgres", serverVersion: [16], extensions: ["pg_trgm"]
 } as const
@@ -68,6 +79,7 @@ const result = reader.prepare(bySku).execute({ sku: "a" })
 const writer = executor.pipe(Executor.requireMutationFilter)
 
 const purge = Query.delete(products)
+// @ts-expect-error The DELETE lacks a filter or explicit full-table intent.
 const blocked = writer.execute(purge)
 const approved = writer.execute(purge.pipe(Query.allowAllRows))
 

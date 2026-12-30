@@ -2,13 +2,14 @@ import {
   bindColumn,
   BoundColumnTypeId,
   type AnyBoundColumn,
+  type DdlPredicate,
   type AnyColumnDefinition,
   type IsNullable
 } from "./column-state.js"
-import type * as Casing from "./casing.js"
+import * as Casing from "./casing.js"
 import * as Expression from "./scalar.js"
 import type { Any as AnyExpression } from "./scalar.js"
-import * as SchemaExpression from "./schema-expression-value.js"
+import { IndexCheck, type ValidIndexShape } from "./index-validation.js"
 import type { Any as AnySchemaExpression } from "./schema-expression-value.js"
 import type { TableFieldMap } from "./schema-derivation.js"
 
@@ -43,31 +44,11 @@ const validateReferentialAction = (action: unknown): void => {
   }
 }
 
-const requireColumnArray = (
-  value: unknown,
-  message: string
-): readonly string[] => {
-  if (!Array.isArray(value) || value.some((column) => typeof column !== "string" || column.length === 0)) {
-    throw new Error(message)
-  }
-  return value
-}
-
-const requireOptionalColumnArray = (
-  value: unknown,
-  message: string
-): readonly string[] =>
-  value === undefined ? [] : requireColumnArray(value, message)
-
-const isDdlExpressionLike = (value: unknown): value is DdlExpressionLike =>
-  typeof value === "object" &&
-  value !== null &&
-  (Expression.TypeId in value || SchemaExpression.TypeId in value)
-
 export type IndexKeySpec =
   | {
       readonly kind: "column"
       readonly column: string
+      readonly expression?: never
       readonly order?: "asc" | "desc"
       readonly nulls?: "first" | "last"
       readonly operatorClass?: string
@@ -76,6 +57,7 @@ export type IndexKeySpec =
   | {
       readonly kind: "expression"
       readonly expression: DdlExpressionLike
+      readonly column?: never
       readonly order?: "asc" | "desc"
       readonly nulls?: "first" | "last"
       readonly operatorClass?: string
@@ -124,6 +106,7 @@ export type TableOptionSpec =
       }
       readonly onUpdate?: ReferentialAction
       readonly onDelete?: ReferentialAction
+      readonly strictActions?: boolean
       readonly deferrable?: boolean
       readonly initiallyDeferred?: boolean
     }
@@ -132,9 +115,32 @@ export type TableOptionSpec =
       /** False for an existing PostgreSQL NOT VALID constraint. */
       readonly validated?: boolean
       readonly name: string
-      readonly predicate: DdlExpressionLike
+      readonly predicate: DdlPredicate
       readonly noInherit?: boolean
     }
+
+/** True flags need a real DEFERRABLE clause. Unknown values are checked on construction. */
+export type ValidDeferral<Spec> = Spec extends { readonly initiallyDeferred: true }
+  ? Spec extends { readonly deferrable: true } ? unknown : never
+  : unknown
+
+// Repetition is legal in an index (different opclasses, for example), but
+// not in a PRIMARY KEY, UNIQUE, or either side of a REFERENCES declaration.
+type DistinctColumns<Names extends readonly string[], Seen extends string = never> =
+  Names extends readonly [infer Head extends string, ...infer Tail extends string[]]
+    ? string extends Head ? DistinctColumns<Tail, Seen>
+      : Head extends Seen ? never : DistinctColumns<Tail, Seen | Head>
+    : unknown
+
+export type ValidKeySpec<Spec> = Spec extends { readonly kind: "index" } ? ValidIndexShape<Spec> : Spec extends {
+  readonly kind: "unique" | "primaryKey" | "foreignKey"
+  readonly columns: infer Columns extends ColumnList
+} ? ValidDeferral<Spec> & DistinctColumns<Columns> & (Spec extends {
+    readonly references: () => { readonly columns: infer Targets extends ColumnList }
+  } ? DistinctColumns<Targets> & (number extends Columns["length"] | Targets["length"]
+      ? unknown : MatchingColumnArityInput<Columns, Targets>)
+    : unknown)
+  : unknown
 
 /** Thin wrapper used by the public `Table.*` option builders. */
 export interface TableOptionBuilder<Spec extends TableOptionSpec = TableOptionSpec> {
@@ -257,17 +263,6 @@ type AssertKnownColumns<Fields extends TableFieldMap, Columns extends readonly s
   ? Columns
   : never
 
-type IndexKeyColumnNames<Keys> = Keys extends readonly (infer Key)[]
-  ? Key extends { readonly kind: "column"; readonly column: infer Column extends string }
-    ? Column
-    : never
-  : never
-
-type IndexOptionColumnNames<Spec> =
-  | (Spec extends { readonly columns: infer Columns extends readonly string[] } ? Columns[number] : never)
-  | (Spec extends { readonly include: infer Include extends readonly string[] } ? Include[number] : never)
-  | (Spec extends { readonly keys: infer Keys } ? IndexKeyColumnNames<Keys> : never)
-
 type ForeignKeyReferencedColumnNames<Spec> = Spec extends { readonly references: () => infer Reference }
   ? Reference extends { readonly columns: infer Columns extends readonly string[] }
     ? Columns[number]
@@ -279,14 +274,6 @@ type ForeignKeyKnownReferencedColumnNames<Spec> = Spec extends { readonly refere
     ? KnownColumns[number]
     : string
   : string
-
-type AssertKnownColumnNames<Fields extends TableFieldMap, Columns extends string> = [Columns] extends [never]
-  ? true
-  : string extends Columns
-    ? true
-    : Exclude<Columns, ColumnNameUnion<Fields>> extends never
-      ? true
-      : false
 
 type AssertKnownReferenceColumnNames<KnownColumns extends string, Columns extends string> = [Columns] extends [never]
   ? true
@@ -359,6 +346,9 @@ export const collectInlineOptions = <Fields extends TableFieldMap>(
         references: () => {
           const targetColumn = column.metadata.references.target() as AnyBoundColumn
           const bound = targetColumn[BoundColumnTypeId]
+          if (!allowsForeignKey(column.metadata.dbType, targetColumn.metadata.dbType)) {
+            throw new Error(`Incompatible foreign key column '${columnName}' referencing '${bound.columnName}'`)
+          }
           return {
             tableName: bound.baseTableName,
             schemaName: bound.schemaName,
@@ -369,6 +359,7 @@ export const collectInlineOptions = <Fields extends TableFieldMap>(
         name: column.metadata.references.name,
         onUpdate: column.metadata.references.onUpdate,
         onDelete: column.metadata.references.onDelete,
+        strictActions: column.metadata.references.strictActions,
         deferrable: column.metadata.references.deferrable,
         initiallyDeferred: column.metadata.references.initiallyDeferred
       })
@@ -376,6 +367,7 @@ export const collectInlineOptions = <Fields extends TableFieldMap>(
     if (column.metadata.index) {
       options.push({
         kind: "index",
+        ...(IndexCheck in column.metadata.index ? { [IndexCheck]: column.metadata.index[IndexCheck] } : {}),
         keys: [{
           kind: "column",
           column: columnName,
@@ -415,23 +407,128 @@ export const resolvePrimaryKeyColumns = <Fields extends TableFieldMap>(
   return tablePrimaryKey
 }
 
-/** A primary key cannot silently change the nullability of its field codecs. */
+const uniqueColumns = (columns: readonly string[], casing?: Casing.Options): void => {
+  if (columns.length <= 1) return
+  if (new Set(columns).size !== columns.length) throw new Error("Key columns must be distinct")
+  Casing.assertDistinct(casing, "columns", columns)
+}
+
+// Normalize aliases and exact cross-width integer equality. Key proofs
+// rely on this stricter equivalence, independently of FK conversion.
+const postgresKeyGroups = {
+  int: "integer", int2: "integer", int4: "integer", int8: "integer", bigint: "integer",
+  decimal: "numeric", numeric: "numeric", real: "real", float4: "real", float8: "float8",
+  text: "text", varchar: "text", char: "char", name: "name",
+  date: "date", datetime: "timestamp", timestamp: "timestamp", timestamptz: "timestamptz",
+  time: "time", timetz: "timetz", blob: "bytea", bytea: "bytea",
+  bit: "bit", varbit: "varbit", oid: "oid", regclass: "regclass"
+} as const
+
+// Further PostgreSQL 16 B-tree operator-family matches and implicit casts.
+// These go from the referencing column to the referenced key. The reverse
+// need not exist, and a cast need not preserve uniqueness in a join.
+const foreignKeyTargets = {
+  integer: ["numeric", "real", "float8", "oid", "regclass"],
+  numeric: ["real", "float8"], real: ["float8"], float8: ["real"],
+  text: ["char", "name"], char: ["text", "name"], name: ["text"],
+  date: ["timestamp", "timestamptz"], timestamp: ["date", "timestamptz"], timestamptz: ["date", "timestamp"],
+  time: ["timetz"], bit: ["varbit"], varbit: ["bit"], oid: ["regclass"], regclass: ["oid"]
+} as const
+
+export type ForeignKeyTargets<Local> = Local extends keyof typeof foreignKeyTargets
+  ? typeof foreignKeyTargets[Local][number] : never
+
+export type ReferenceStorage<Db extends Expression.DbType.Any> =
+  Db extends { readonly base: infer Base extends Expression.DbType.Any } ? ReferenceStorage<Base> :
+  Db extends { readonly dialect: "standard" | "postgres"; readonly kind: infer Kind extends keyof typeof postgresKeyGroups }
+    ? typeof postgresKeyGroups[Kind]
+    : Db
+
+const storageKind = (db: Expression.DbType.Any): string =>
+  (db.dialect === "standard" || db.dialect === "postgres") && Object.hasOwn(postgresKeyGroups, db.kind)
+    ? postgresKeyGroups[db.kind as keyof typeof postgresKeyGroups] : db.kind
+
+export const compatibleForeignKeyTypes = (local: Expression.DbType.Any, target: Expression.DbType.Any): boolean => {
+  if (local.dialect !== target.dialect && local.dialect !== "standard" && target.dialect !== "standard") return false
+  if ("base" in local) return compatibleForeignKeyTypes(local.base as Expression.DbType.Any, target)
+  if ("base" in target) return compatibleForeignKeyTypes(local, target.base as Expression.DbType.Any)
+  return storageKind(local) === storageKind(target)
+}
+
+export const allowsForeignKey = (local: Expression.DbType.Any, target: Expression.DbType.Any): boolean => {
+  if (compatibleForeignKeyTypes(local, target)) return true
+  if ((local.dialect !== "standard" && local.dialect !== "postgres") ||
+      (target.dialect !== "standard" && target.dialect !== "postgres")) return false
+  if ("base" in local) return allowsForeignKey(local.base as Expression.DbType.Any, target)
+  if ("base" in target) return allowsForeignKey(local, target.base as Expression.DbType.Any)
+  const kind = storageKind(local)
+  if (!Object.hasOwn(foreignKeyTargets, kind)) return false
+  const targets: readonly string[] = foreignKeyTargets[kind as keyof typeof foreignKeyTargets]
+  return targets.includes(storageKind(target))
+}
+
+// References stay lazy for self-references and mutually dependent tables.
+export const checkedReference = (option: TableOptionSpec): TableOptionSpec => {
+  if (option?.kind !== "foreignKey" || typeof option.references !== "function") return option
+  return {
+    ...option,
+    references: () => {
+      const target = option.references()
+      if (Array.isArray(target?.columns)) {
+        if (option.columns.length !== target.columns.length) {
+          throw new Error("Foreign key and referenced key must have the same number of columns")
+        }
+        uniqueColumns(target.columns, target.casing)
+      }
+      return target
+    }
+  }
+}
+
 export const validateOptions = <Fields extends TableFieldMap>(
   tableName: string,
   fields: Fields,
-  options: unknown
+  options: unknown,
+  casing?: Casing.Options
 ): void => {
-  const tableOptions = (Array.isArray(options)
-    ? options
-    : [options]) as readonly TableOptionSpec[]
+  const tableOptions = (Array.isArray(options) ? options : [options]) as readonly TableOptionSpec[]
+  Casing.assertDistinct(casing, "columns", Object.keys(fields))
+  if (tableOptions.length === 0) return
+  const names = new Set<string>()
+  const indexes = new Set<string>()
+  let primary = false
   for (const option of tableOptions) {
-    if (option?.kind !== "primaryKey" || !Array.isArray(option.columns)) continue
-    for (const name of option.columns) {
-      if (Object.hasOwn(fields, name) && fields[name]?.metadata.nullable) {
-        throw new Error(`Primary key column '${tableName}.${name}' cannot be nullable`)
+    if (typeof option?.name === "string") {
+      const namespace = option.kind === "index" ? indexes : names
+      if (namespace.has(option.name)) throw new Error(`Duplicate ${option.kind === "index" ? "index" : "constraint"} name '${option.name}' on '${tableName}'`)
+      namespace.add(option.name)
+    }
+    if (option?.kind !== "primaryKey" && option?.kind !== "unique" && option?.kind !== "foreignKey") continue
+    if (option.initiallyDeferred && !option.deferrable) throw new Error("INITIALLY DEFERRED requires DEFERRABLE")
+    if (!Array.isArray(option.columns)) continue
+    uniqueColumns(option.columns, casing)
+    if (option.kind === "primaryKey") {
+      if (primary) throw new Error(`Table '${tableName}' cannot declare multiple primary keys`)
+      primary = true
+      for (const name of option.columns) {
+        if (Object.hasOwn(fields, name) && fields[name]?.metadata.nullable) {
+          throw new Error(`Primary key column '${tableName}.${name}' cannot be nullable`)
+        }
+      }
+    }
+    if (option.kind === "foreignKey" && option.strictActions) {
+      const actions = [option.onDelete, option.onUpdate]
+      for (const name of option.columns) {
+        const field = fields[name]?.metadata
+        if (field && !field.nullable &&
+            (actions.includes("setNull") || (actions.includes("setDefault") && !field.hasDefault))) {
+          throw new Error(`Foreign key action would set required column '${tableName}.${name}' to NULL`)
+        }
       }
     }
   }
+  Casing.assertDistinct(casing, "constraints", names)
+  Casing.assertDistinct(casing, "indexes", indexes)
 }
 
 /** Compile-time validation that option columns exist on the table. */
@@ -450,11 +547,30 @@ export type ValidatePrimaryKeyColumns<
   string extends Columns[number] ? readonly [ColumnNameUnion<Fields>] : AssertKnownColumns<Fields, Columns>
 >
 
-/** Compile-time validation that index columns, included columns, and column keys exist on the table. */
-export type ValidateIndexOptionColumns<
-  Fields extends TableFieldMap,
-  Spec
-> = AssertKnownColumnNames<Fields, IndexOptionColumnNames<Spec>> extends true ? Spec : never
+// A nullable field has an implicit NULL default. The database still has
+// to check that an explicit non-null default has a corresponding parent.
+type ActionConflict<Field extends AnyColumnDefinition, Action> =
+  Field["metadata"]["nullable"] extends false
+    ? Action extends "setNull" ? true :
+      Action extends "setDefault" ? Field["metadata"]["hasDefault"] extends false ? true : never : never
+    : never
+
+export type ValidInlineActions<Fields extends TableFieldMap> =
+  [Extract<Fields[keyof Fields]["metadata"]["references"], { readonly strictActions: true }>] extends [never] ? Fields :
+  true extends {
+    [K in keyof Fields]: Fields[K]["metadata"]["references"] extends infer R extends { readonly strictActions: true }
+      ? ActionConflict<Fields[K], R[keyof R & ("onUpdate" | "onDelete")]>
+      : never
+  }[keyof Fields] ? never : Fields
+
+export type ValidActions<Fields extends TableFieldMap, Spec> =
+  Spec extends { readonly strictActions: true; readonly columns: infer Keys extends ColumnList }
+    ? true extends {
+        [K in Extract<string extends Keys[number] ? keyof Fields : Keys[number], keyof Fields>]:
+          ActionConflict<Fields[K], Spec[keyof Spec & ("onUpdate" | "onDelete")]>
+      }[Extract<string extends Keys[number] ? keyof Fields : Keys[number], keyof Fields>]
+      ? never : unknown
+    : unknown
 
 /** Compile-time validation that foreign keys reference known local and target columns. */
 export type ValidateForeignKeyOptionColumns<

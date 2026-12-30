@@ -1,4 +1,5 @@
 import * as Chunk from "effect/Chunk"
+import * as Equal from "effect/Equal"
 import * as Exit from "effect/Exit"
 import * as Formatter from "effect/Formatter"
 import * as Option from "effect/Option"
@@ -7,7 +8,7 @@ import * as SchemaIssue from "effect/SchemaIssue"
 
 import type * as Expression from "./scalar.js"
 import {
-  applicationProjection, projectionColumns, projectionMetadata, resultOperands,
+  applicationProjection, hasSetColumns, projectionColumns, projectionKey, projectionMetadata,
   type ProjectionColumn, type ProjectionMetadata
 } from "./projection-model.js"
 import { setProjectionPath, validateProjections, type Projection } from "./projections.js"
@@ -44,6 +45,17 @@ export interface CompiledProjection<Row> {
 }
 
 const projections = new WeakMap<Query.Plan.Any, CompiledProjection<unknown>>()
+const applications = new WeakMap<Query.Plan.Any, ReturnType<typeof applicationProjection>>()
+
+// Asking for a result schema never needs the driver layout, decoder or its
+// error paths. Reuse the same application schema if the row is later decoded.
+const applicationOf = (plan: Query.Plan.Any) => {
+  const cached = applications.get(plan)
+  if (cached) return cached
+  const application = applicationProjection(plan)
+  applications.set(plan, application)
+  return application
+}
 
 // Resolve parent presence bits first, even when a driver changes column order.
 // Missing groups have no application values to normalize or decode.
@@ -70,45 +82,79 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
   if (cached) return cached as CompiledProjection<Query.ResultRow<P>>
   const columns = projectionColumns(plan)
   const grouped = columns.some(column => column.presence)
-  const application = grouped ? applicationProjection(plan) : undefined
-  const byPath = new Map((application?.columns ?? columns).map((column) => [JSON.stringify(column.path), compileColumn(column)]))
-  const layouts = new WeakMap<readonly Projection[], readonly BoundColumn[]>()
-  const bind = (layout: readonly Projection[]): readonly BoundColumn[] => {
+  const application = grouped || hasSetColumns(plan) ? applicationOf(plan) : undefined
+  const arms = application?.arms
+  // With overlapping encodings, the first successful column transform may
+  // belong to a different set arm. Compile whole-row alternatives only when
+  // the wire and application types differ. SQL transport is shared by all.
+  const wire = arms && arms.length > 1 ? new Map(columns.map(c => [projectionKey(c), c])) : undefined
+  const alternatives = wire && arms?.some(arm => arm.columns.some(column => {
+    const shared = wire.get(projectionKey(column))!
+    return (column.codec.ast !== shared.codec.ast || column.nullability !== shared.nullability)
+      && Schema.toType(column.codec).ast !== column.codec.ast
+  })) ? arms : undefined
+  const readers = (alternatives ?? [application ?? { columns }]).map(branch => {
+    const byPath = new Map(branch.columns.map(column => [projectionKey(column), compileColumn(column, wire?.get(projectionKey(column)))]))
+    return { byPath, accepts: "schema" in branch ? Schema.is(branch.schema) : undefined }
+  })
+  type Layout = readonly (readonly BoundColumn[])[]
+  const layouts = new WeakMap<readonly Projection[], Layout>()
+  const bind = (layout: readonly Projection[]): Layout => {
     const existing = layouts.get(layout)
     if (existing) return existing
     validateProjections(layout)
     if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
-    const bound = layout.map((projection) => {
-      const decoder = byPath.get(JSON.stringify(projection.path))
-      if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
-      return { projection, decoder }
+    const bound = readers.map(({ byPath }) => {
+      const fields = layout.map(projection => {
+        const decoder = byPath.get(projectionKey(projection))
+        if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
+        return { projection, decoder }
+      })
+      // Test presence and simple discriminants before attempting transforms.
+      if (grouped || alternatives) fields.sort((a, b) =>
+        presenceOrder(a.decoder.column) - presenceOrder(b.decoder.column) ||
+        (alternatives ? Number(a.decoder.transformed) - Number(b.decoder.transformed) : 0))
+      return fields
     })
-    if (grouped) bound.sort((a, b) => presenceOrder(a.decoder.column) - presenceOrder(b.decoder.column))
     layouts.set(layout, bound)
     return bound
   }
   type Row = Query.ResultRow<P>
-  let schema: Schema.Codec<Row> | undefined
   let metadata: ProjectionMetadata | undefined
-  // Per-column unions lose correlations between fields from the same set arm.
-  const correlated = (resultOperands(plan)?.length ?? 0) > 1
-  let acceptsRow: ((input: unknown) => boolean) | undefined
   const decode = (
-    rendered: Renderer.RenderedQuery<Row>, bound: readonly BoundColumn[],
+    rendered: Renderer.RenderedQuery<Row>, bound: Layout,
     row: FlatRow, options: DecodeOptions, index: number
-  ) => {
-    const value = decodeRow(rendered, bound, row, options, index, grouped)
-    if ((correlated || grouped) && bound.length && !(acceptsRow ??= Schema.is(compiled.schema))(value)) {
-      throw makeRowDecodeError(rendered, bound[0]!, index, row, "schema",
-        new Error(correlated ? "Decoded row does not match any set operand" : "Invalid optional selection"))
+  ): Row => {
+    if (!application) return decodeRow(rendered, bound[0]!, row, options, index, grouped)
+    const normalized = alternatives && new Map<Projection, unknown>()
+    let accepted: Row | undefined, failure: unknown
+    for (const [i, fields] of bound.entries()) {
+      let value: Row
+      try {
+        value = decodeRow(rendered, fields, row, options, index, grouped, normalized)
+        if (fields.length && readers[i]!.accepts?.(value) === false) {
+          throw makeRowDecodeError(rendered, fields[0]!, index, row, "schema",
+            new Error(arms ? "Decoded row does not match any set operand" : "Invalid optional selection"))
+        }
+      } catch (cause) {
+        if (!alternatives || (cause as RowDecodeError)?._tag !== "RowDecodeError") throw cause
+        failure ??= cause
+        continue
+      }
+      if (accepted !== undefined && !Equal.equals(value, accepted)) {
+        throw makeRowDecodeError(rendered, fields[0]!, index, row, "schema",
+          new Error("Ambiguous set codecs. Select a distinct tag for each operand"))
+      }
+      accepted = value
     }
-    return value
+    if (accepted === undefined) throw failure
+    return accepted
   }
   const compiled: CompiledProjection<Row> = {
     columns,
     get metadata() { return metadata ??= projectionMetadata(columns) },
     get schema() {
-      return schema ??= (application ?? applicationProjection(plan)).schema as Schema.Codec<Row>
+      return resultSchema(plan)
     },
     decode(rendered, row, options = {}) {
       return decode(rendered, bind(rendered.projections), row, options, options.rowOffset ?? 0)
@@ -125,7 +171,7 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
 
 /** Schema of an application's decoded query result row. No driver or renderer needed. */
 export const resultSchema = <P extends Query.Plan.Any>(plan: P): Schema.Codec<Query.ResultRow<P>> =>
-  compileProjection(plan).schema
+  applicationOf(plan).schema as Schema.Codec<Query.ResultRow<P>>
 
 export const makeRowDecoder = <P extends Query.Plan.Any>(
   rendered: Renderer.RenderedQuery<Query.ResultRow<P>, string>,
@@ -219,11 +265,11 @@ export const formatRowDecodeError = (
   })}`
 }
 
-const compileColumn = (column: ProjectionColumn) => {
+const compileColumn = (column: ProjectionColumn, transport = column) => {
   const application = Schema.toType(column.codec)
   return {
-    column,
-    json: isJsonDbType(column.dbType),
+    column, transport,
+    json: isJsonDbType(transport.dbType),
     transformed: application.ast !== column.codec.ast,
     accepts: Schema.is(column.codec),
     decode: Schema.decodeUnknownExit(column.codec as Schema.Decoder<unknown>),
@@ -244,7 +290,8 @@ const decodeRow = <Row>(
   row: FlatRow,
   options: DecodeOptions,
   rowIndex: number,
-  grouped: boolean
+  grouped: boolean,
+  normalized?: Map<Projection, unknown>
 ): Row => {
   const decoded: Record<string, unknown> = {}
   for (const column of columns) {
@@ -254,7 +301,7 @@ const decodeRow = <Row>(
         new Error(`Missing required projection alias '${alias}'`))
     }
     if (grouped && isAbsent(decoded, path)) continue
-    const value = decodeValue(rendered, column, rowIndex, row[alias], options)
+    const value = decodeValue(rendered, column, rowIndex, row[alias], options, normalized)
     if (column.decoder.narrowed && !column.decoder.narrowed(value)) {
       throw makeRowDecodeError(rendered, column, rowIndex, row[alias], "schema",
         new Error("Decoded value does not match the query result schema"), value)
@@ -305,21 +352,26 @@ const decodeValue = (
   bound: BoundColumn,
   rowIndex: number,
   raw: unknown,
-  options: DecodeOptions
+  options: DecodeOptions,
+  cache?: Map<Projection, unknown>
 ): unknown => {
-  const { column, json, transformed, accepts, decode } = bound.decoder
+  const { column, transport, json, transformed, accepts, decode } = bound.decoder
   let normalized = raw
   let driver: DriverValueContext | undefined
   if (options.driverMode !== "normalized") {
     try {
       driver = {
         dialect: rendered.dialect,
-        dbType: column.dbType,
-        runtimeSchema: column.codec,
-        driverValueMapping: column.driverValueMapping,
+        dbType: transport.dbType,
+        runtimeSchema: transport.codec,
+        driverValueMapping: transport.driverValueMapping,
         valueMappings: options.valueMappings ?? rendered.valueMappings
       }
-      normalized = fromDriverValue(raw, driver)
+      if (cache?.has(bound.projection)) normalized = cache.get(bound.projection)
+      else {
+        normalized = fromDriverValue(raw, driver)
+        cache?.set(bound.projection, normalized)
+      }
     } catch (cause) {
       throw makeRowDecodeError(rendered, bound, rowIndex, raw, "normalize", cause)
     }

@@ -12,14 +12,20 @@ test("PostgreSQL executes schema-qualified pg_trgm functions and operators with 
     const sql = yield* SqlClient.SqlClient
     yield* sql.unsafe("create schema qb_trigram")
     yield* sql.unsafe("create extension if not exists pg_trgm with schema qb_trigram")
-    const [extension] = yield* sql.unsafe<{ name: string }>(
-      "select nspname as name from pg_extension join pg_namespace on extnamespace = pg_namespace.oid where extname = 'pg_trgm'"
+    const [extension] = yield* sql.unsafe<{ name: string; version: string }>(
+      "select nspname as name, extversion as version from pg_extension join pg_namespace on extnamespace = pg_namespace.oid where extname = 'pg_trgm'"
     )
     const trigram = Trigram.make(extension!.name)
     const docs = Table.make("qb_trigram_docs", {
       title: Column.text().pipe(Column.nullable)
     })
     const executor = Pg.Executor.make().pipe(Pg.Executor.readOnly)
+    const installed = Pg.Extension.install({ name: "pg_trgm", schema: extension!.name, version: extension!.version })
+    const similarity = Pg.Function.define({
+      ...installed.declaration, name: "similarity", parameters: [Type.text(), Type.text()], returns: Pg.Type.float4(),
+      supportedVersions: [extension!.version], readOnly: true, volatility: "immutable", returnsSet: false
+    })
+    expect(yield* executor.execute(Query.select({ score: similarity("hello", "hello") }))).toEqual([{ score: 1 }])
     yield* sql.unsafe("create temporary table qb_trigram_docs (title text) on commit drop")
     yield* sql.unsafe("insert into qb_trigram_docs values ('hello'), (null)")
     const same = Query.select({
@@ -72,6 +78,10 @@ test("PostgreSQL decodes defined types from a column, cast and scalar function",
     const sql = yield* SqlClient.SqlClient
     const encoded = Pg.Type.define({ name: "pg_catalog.text", schema: Schema.NumberFromString })
     const keys = Table.make("qb_codec_keys", { id: encoded.column() })
+    const checked = Pg.Type.checked({
+      name: "pg_catalog.text", schema: Schema.NumberFromString, storage: Type.text(), wire: Schema.String
+    })
+    const checkedKeys = Table.make("qb_codec_keys", { id: checked.column() })
     const trim = Pg.Function.define({
       schema: "pg_catalog", name: "btrim", parameters: [Type.text()], returns: encoded, nullability: "propagate"
     })
@@ -90,6 +100,9 @@ test("PostgreSQL decodes defined types from a column, cast and scalar function",
       Query.select({ id: keys.id }).pipe(Query.from(keys), Query.where(equals(keys.id, target)))))
     expect(yield* find.execute({ target: 42 })).toEqual([{ id: 42 }])
     expect(yield* find.execute({ target: 43 })).toEqual([])
+    yield* executor.execute(Query.insert(checkedKeys, { id: 73 }))
+    const ids = Query.select({ id: checkedKeys.id }).pipe(Query.from(checkedKeys), Query.orderBy(checkedKeys.id))
+    expect(yield* executor.execute(ids)).toEqual([{ id: 42 }, { id: 73 }])
   }))))
 
 test("PostgreSQL resolves declared overloads and preserves the full literal input", () =>

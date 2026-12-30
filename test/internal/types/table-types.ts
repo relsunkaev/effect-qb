@@ -61,6 +61,7 @@ void badSchemaTableOptionColumn
 
 const badSchemaTablePrimaryKeyNullableBase = analytics.table("bad_schema_table_primary_key_nullable", { slug: Std.Column.text().pipe(Std.Column.nullable) })
 const badSchemaTablePrimaryKeyNullable = badSchemaTablePrimaryKeyNullableBase.pipe(
+  // @ts-expect-error applying the invalid option also fails at the table boundary
   Std.Table.primaryKey<
     typeof badSchemaTablePrimaryKeyNullableBase,
     // @ts-expect-error a schema-scoped primary key cannot include a nullable column
@@ -452,8 +453,20 @@ const groupedByBaseButSelectingDerived = Q.select({
   Q.groupBy(users.email)
 )
 
-// @ts-expect-error grouping a base column does not cover a derived expression
-const badBaseGroupingComplete: Q.CompletePlan<typeof groupedByBaseButSelectingDerived> = groupedByBaseButSelectingDerived
+const baseGroupingComplete: Q.CompletePlan<typeof groupedByBaseButSelectingDerived> = groupedByBaseButSelectingDerived
+void baseGroupingComplete
+
+const mixedGroupedInputs = Q.select({
+  label: Postgres.Function.lower(F.concat(users.email, posts.title)),
+  postCount: F.count(posts.id)
+}).pipe(
+  Q.from(users),
+  Q.innerJoin(posts, Q.eq(users.id, posts.userId)),
+  Q.groupBy(users.email)
+)
+
+// @ts-expect-error The derived expression also reads posts.title, which has not been grouped.
+const mixedGroupingComplete: Q.CompletePlan<typeof mixedGroupedInputs> = mixedGroupedInputs
 
 // @ts-expect-error nullable columns cannot become primary keys
 const badNullablePrimaryKey = Std.Column.text().pipe(Std.Column.nullable, Std.Column.primaryKey)
@@ -494,6 +507,7 @@ const badForeignKeyArityBase = Std.Table.make("bad_fk_arity", {
   role: Std.Column.text()
 })
 const badForeignKeyArity = badForeignKeyArityBase.pipe(
+  // @ts-expect-error applying the invalid option also fails at the table boundary
   Std.Table.foreignKey<
     typeof badForeignKeyArityBase,
     readonly [typeof badForeignKeyArityBase.orgId, typeof badForeignKeyArityBase.role],
@@ -540,6 +554,7 @@ const badRichPrimaryKeyNullableBase = Std.Table.make("bad_rich_primary_key_nulla
   slug: Std.Column.text().pipe(Std.Column.nullable)
 })
 const badRichPrimaryKeyNullable = badRichPrimaryKeyNullableBase.pipe(
+  // @ts-expect-error applying the invalid option also fails at the table boundary
   Std.Table.primaryKey<
     typeof badRichPrimaryKeyNullableBase,
     // @ts-expect-error a primary key cannot include a nullable column
@@ -604,6 +619,7 @@ const badCompositePrimaryKeyBase = Std.Table.make("bad_pk", {
   slug: Std.Column.text().pipe(Std.Column.nullable)
 })
 const badCompositePrimaryKey = badCompositePrimaryKeyBase.pipe(
+  // @ts-expect-error applying the invalid option also fails at the table boundary
   Std.Table.primaryKey<
     typeof badCompositePrimaryKeyBase,
     // @ts-expect-error each part of a composite primary key must be non-nullable

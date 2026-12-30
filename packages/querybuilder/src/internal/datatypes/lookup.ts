@@ -1,3 +1,4 @@
+import type { PostgresInequality } from "./capabilities.js"
 import type { portableDatatypeDdlTypeByDialect, postgresAdditionalCastTargets, postgresStringCastKinds, postgresAdditionalComparisonTargets, postgresNonComparableKinds, mysqlUnsupportedCastKinds } from "./matrix.js"
 import type * as Expression from "../scalar.js"
 import type { RuntimeOfTag, RuntimeTag } from "./shape.js"
@@ -197,6 +198,13 @@ type NullSafeTest<Operator extends string, Left extends string, Right extends st
     ? [Left, Right] extends ["null", string] | [string, "null"] ? true : false
     : false
 
+type MissingInequality<Left, Right, Dialect extends string, Operator extends string> =
+  Operator extends "lt" | "lte" | "gt" | "gte" | "between"
+    ? Exclude<Dialect, "standard"> extends "postgres"
+      ? false extends PostgresInequality<Left | Right> ? true : false
+      : false
+    : false
+
 export type CanCompareDbTypes<
   Left extends Expression.DbType.Any,
   Right extends Expression.DbType.Any,
@@ -205,6 +213,7 @@ export type CanCompareDbTypes<
 > = DbTypeCompatibleWithDialect<Left, Dialect> extends true
   ? DbTypeCompatibleWithDialect<Right, Dialect> extends true
     ? NullSafeTest<Operator, Left["kind"], Right["kind"]> extends true ? true
+      : true extends MissingInequality<Left, Right, Dialect, Operator> ? false
       : NativeComparisonDecision<Left, Right, Dialect> extends false ? false
       : HaveSameComparableGroup<Left, Right> extends true
       ? true
@@ -282,7 +291,8 @@ type NativeCastDecision<Source extends Expression.DbType.Any, Target extends Exp
   Exclude<Dialect, "standard"> extends "postgres"
     ? PostgresCastDecision<PostgresKindOf<Source>, PostgresKindOf<Target>>
     : Exclude<Dialect, "standard"> extends "mysql"
-      ? Target["kind"] extends typeof mysqlUnsupportedCastKinds[number] ? false : "unmodeled"
+      ? Target["kind"] extends typeof mysqlUnsupportedCastKinds[number] ? false
+        : Source["kind"] extends "null" ? true : "unmodeled"
       : "unmodeled"
 
 type StructuredDb =

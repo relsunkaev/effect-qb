@@ -3,7 +3,7 @@ import type { TableOptionSpec } from "../internal/table-options.js"
 
 type UniqueSpec = Extract<TableOptionSpec, { readonly kind: "unique" }>
 
-export const deferrable = <Spec extends UniqueSpec, TableContext extends BaseTable.TableDefinition<any, any, any, "schema", any>>(
+export const deferrable = <Spec extends UniqueSpec, TableContext extends BaseTable.SchemaTableDefinition>(
   option: BaseTable.TableOption<Spec, TableContext>
 ): BaseTable.TableOption<Spec & { readonly deferrable: true }, TableContext> =>
   BaseTable.mapOption(option, (spec) => ({
@@ -11,7 +11,7 @@ export const deferrable = <Spec extends UniqueSpec, TableContext extends BaseTab
     deferrable: true
   } as Spec & { readonly deferrable: true }))
 
-export const initiallyDeferred = <Spec extends UniqueSpec, TableContext extends BaseTable.TableDefinition<any, any, any, "schema", any>>(
+export const initiallyDeferred = <Spec extends UniqueSpec, TableContext extends BaseTable.SchemaTableDefinition>(
   option: BaseTable.TableOption<Spec, TableContext>
 ): BaseTable.TableOption<Spec & {
   readonly deferrable: true
@@ -23,7 +23,7 @@ export const initiallyDeferred = <Spec extends UniqueSpec, TableContext extends 
     initiallyDeferred: true
   } as Spec & { readonly deferrable: true; readonly initiallyDeferred: true }))
 
-export const nullsNotDistinct = <Spec extends UniqueSpec, TableContext extends BaseTable.TableDefinition<any, any, any, "schema", any>>(
+export const nullsNotDistinct = <Spec extends UniqueSpec, TableContext extends BaseTable.SchemaTableDefinition>(
   option: BaseTable.TableOption<Spec, TableContext>
 ): BaseTable.TableOption<Spec & { readonly nullsNotDistinct: true }, TableContext> =>
   BaseTable.mapOption(option, (spec) => ({

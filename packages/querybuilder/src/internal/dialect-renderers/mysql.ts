@@ -1,5 +1,7 @@
-import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
-import { renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
+import { mysqlExpressionDefault } from "../ddl-validation.js"
+import { expressionNode } from "../query/visitor.js"
+import { renderJsonDocument, unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
+import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
 import { renderNestedQuery, scopedQuery } from "./query-scope.js"
 import { isJsonb, expressionDriverContext, renderAggregate, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderBinaryExpression, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
@@ -35,7 +37,7 @@ const renderDbType = (
   return renderDbTypeName(renderPortableDatatypeDdlType(dialect.name, dbType.kind) ?? dbType.kind)
 }
 
-const renderCastType = (
+export const renderCastType = (
   dialect: SqlDialect,
   dbType: unknown
 ): string => {
@@ -121,6 +123,20 @@ const renderDdlExpression = (
   })
 }
 
+// MySQL treats BOOLEAN storage as TINYINT. CHECK requires a predicate,
+// even for a Boolean column or CASE. A comparison preserves UNKNOWN.
+const renderCheck = (value: DdlExpressionLike, state: RenderState, dialect: SqlDialect): string => {
+  const sql = renderDdlExpression(value, state, dialect)
+  if (SchemaExpression.isSchemaExpression(value)) return sql
+  const node = expressionNode(value)
+  switch (node.kind) {
+    case "column": case "case": case "coalesce": case "function": case "customSql": case "cast":
+      return `(${sql}) <> 0`
+    case "literal": return node.value === null ? "null <> 0" : sql
+    default: return sql
+  }
+}
+
 const renderMysqlMutationLimit = (
   expression: Expression.Any,
   state: RenderState,
@@ -129,10 +145,11 @@ const renderMysqlMutationLimit = (
   const ast = (expression as Expression.Any & {
     readonly [ExpressionAst.TypeId]: ExpressionAst.Any
   })[ExpressionAst.TypeId]
-  if (ast.kind === "literal" && typeof ast.value === "number" && Number.isInteger(ast.value) && ast.value >= 0) {
+  if (ast.kind === "parameter") return renderExpression(expression, state, dialect)
+  if (ast.kind === "literal" && typeof ast.value === "number" && Number.isSafeInteger(ast.value) && ast.value >= 0) {
     return String(ast.value)
   }
-  return renderExpression(expression, state, dialect)
+  throw new RangeError("MySQL mutation LIMIT requires a parameter or nonnegative integer")
 }
 
 const renderColumnDefinition = (
@@ -158,7 +175,10 @@ const renderColumnDefinition = (
   } else if (column.metadata.generatedValue) {
     clauses.push(`generated always as (${renderDdlExpression(column.metadata.generatedValue, expressionState, dialect)}) stored`)
   } else if (column.metadata.defaultValue) {
-    clauses.push(`default ${renderDdlExpression(column.metadata.defaultValue, expressionState, dialect)}`)
+    const value = column.metadata.defaultValue
+    const sql = renderDdlExpression(value, expressionState, dialect)
+    const expression = mysqlExpressionDefault(value, column.metadata.dbType)
+    clauses.push(expression ? `default (${sql})` : `default ${sql}`)
   }
   if (!column.metadata.nullable) {
     clauses.push("not null")
@@ -181,7 +201,7 @@ const renderCreateTableSql = (
   )
   const options = table[Table.OptionsSymbol] as unknown
   const tableOptions = (Array.isArray(options) ? options : [options]) as readonly TableOptionSpec[]
-  validateOptions(table[Table.TypeId].name, fields, tableOptions)
+  validateOptions(table[Table.TypeId].name, fields, tableOptions, tableCasing)
   for (const option of tableOptions) {
     if (typeof option !== "object" || option === null || !("kind" in option)) {
       continue
@@ -216,7 +236,7 @@ const renderCreateTableSql = (
           throw new Error("Unsupported mysql check constraint options")
         }
         definitions.push(
-          `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} check (${renderDdlExpression(option.predicate, { ...state, casing: tableCasing, rowLocalColumns: true }, dialect)})${option.noInherit ? " no inherit" : ""}`
+          `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} check (${renderCheck(option.predicate, { ...state, casing: tableCasing, rowLocalColumns: true }, dialect)})${option.noInherit ? " no inherit" : ""}`
         )
         break
       case "index":
@@ -270,24 +290,8 @@ const isExpression = (value: unknown): value is Expression.Any =>
 const isJsonExpression = (value: unknown): value is Expression.Any =>
   isExpression(value) && isJsonDbType(value[Expression.TypeId].dbType)
 
-const renderMySqlJsonIndex = (index: number): string =>
-  index >= 0 ? String(index) : index === -1 ? "last" : `last-${Math.abs(index) - 1}`
-
-const renderMySqlJsonPathSegment = (segment: JsonPath.AnySegment | string | number): string => {
-  if (typeof segment === "number") {
-    return `[${renderMySqlJsonIndex(segment)}]`
-  }
-  if (typeof segment === "object" && segment !== null && segment.kind === "index") {
-    return `[${renderMySqlJsonIndex(segment.index)}]`
-  }
-  if (typeof segment === "object" && segment !== null && segment.kind === "slice") {
-    return `[${renderMySqlJsonIndex(segment.start ?? 0)} to ${segment.end === undefined ? "last" : renderMySqlJsonIndex(segment.end)}]`
-  }
-  if (typeof segment === "object" && segment !== null && segment.kind === "descend") {
-    return "**"
-  }
-  return renderJsonPathSegment(segment)
-}
+const renderMySqlJsonPathSegment = (segment: JsonPath.AnySegment | string | number): string =>
+  segment?.kind === "descend" ? "**" : renderJsonPathSegment(segment)
 
 const renderJsonPathStringLiteral = (
   segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
@@ -332,14 +336,11 @@ const renderMySqlJsonInsertPath = (
     return renderMySqlJsonPath(segments, state, dialect)
   }
   const last = segments[segments.length - 1]
-  const nextSegments = segments.slice(0, -1)
-  if (typeof last === "number") {
-    return renderMySqlJsonPath([...nextSegments, last + 1], state, dialect)
-  }
-  if (typeof last === "object" && last !== null && last.kind === "index") {
-    return renderMySqlJsonPath([...nextSegments, { ...last, index: last.index + 1 }], state, dialect)
-  }
-  return renderMySqlJsonPath(segments, state, dialect)
+  const index = typeof last === "number" ? last : last.index
+  // There is no last+1 path. An out-of-range position appends, keeping
+  // non-array parents untouched (JSON_ARRAY_APPEND would wrap scalars).
+  const after = index === -1 ? 4294967295 : Math.min(index + 1, 4294967295)
+  return renderMySqlJsonPath([...segments.slice(0, -1), after], state, dialect)
 }
 
 const renderPostgresJsonPathArray = (
@@ -481,9 +482,6 @@ const renderFunctionCall = (
 ): string => {
   const functionName = renderFunctionName(name)
   const functionArgs = args as readonly Expression.Any[]
-  if (functionName === "array") {
-    return `ARRAY[${functionArgs.map((arg) => renderExpression(arg, state, dialect)).join(", ")}]`
-  }
   if (functionName === "extract") {
     const field = functionArgs[0]!
     const source = functionArgs[1]!
@@ -687,7 +685,14 @@ const renderJsonExpression = (
         return `(case when ${typeOf}(${baseSql}) = 'array' then ${arrayLength}(${baseSql}) when ${typeOf}(${baseSql}) = 'object' then (select count(*)::int from ${objectKeys}(${baseSql})) else null end)`
       }
       if (dialect.name === "mysql") {
-        return `json_length(${renderExpression(base, state, dialect)})`
+        const document = renderExpression(base, state, dialect)
+        // Native JSON_LENGTH counts a scalar as one. Portable JSON length
+        // counts only array elements and object members on all engines.
+        if (ast.native === true) return `json_length(${document})`
+        const inline = dialect.renderLiteral === renderMysqlDdlLiteral || expression[Expression.TypeId].kind !== "scalar"
+        return renderJsonDocument(base, document, inline, doc =>
+          `(case when json_type(${doc}) in ('ARRAY', 'OBJECT') then json_length(${doc}) else null end)`
+        )
       }
       return undefined
     case "jsonKeys":
@@ -895,7 +900,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (dialect.name === "mysql" && ast.joins.some((join) => join.kind === "full")) {
         throw new Error("Unsupported mysql full join")
       }
-      clauses.push(...renderSelectClauses(ast, state, dialect))
+      clauses.push(...renderSelectClauses(ast, state, dialect, rendered.distinctOrder))
       if (ast.lock) {
         clauses.push(
           `${renderSelectLockMode(ast.lock.mode)}${ast.lock.nowait ? " nowait" : ""}${ast.lock.skipLocked ? " skip locked" : ""}`
@@ -1180,7 +1185,7 @@ export const renderSourceReference = (
   ): string => {
     const renderedRows = rows.map((row) =>
       `select ${columnNames.map((columnName) =>
-        `${renderExpression(row[columnName]!, state, dialect)} as ${dialect.quoteIdentifier(columnName)}`
+        `${renderProjectedExpression(row[columnName]!, state, dialect)} as ${dialect.quoteIdentifier(columnName)}`
       ).join(", ")}`
     )
     return `(${renderedRows.join(" union all ")}) as ${dialect.quoteIdentifier(tableName)}(${columnNames.map((columnName) => dialect.quoteIdentifier(columnName)).join(", ")})`

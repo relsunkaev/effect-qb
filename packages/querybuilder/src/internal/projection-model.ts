@@ -13,9 +13,10 @@ import { columnResultSchema } from "./result-schema.js"
 import { flattenSelection, validateProjections, type Projection } from "./projections.js"
 import { inspectExpression } from "./query/inspect-expression.js"
 import * as Query from "./query/plan.js"
+import type { rowBounds } from "./query/row-count.js"
 import type { SqlFeature } from "./query/requirements.js"
 import * as RowSet from "./row-set.js"
-import { resultTypes, setOperands } from "./runtime/branch-type.js"
+import { changesRepresentation, orderSetColumns, resultTypes, setOperands } from "./runtime/branch-type.js"
 import { expressionRuntimeSchema, runtimeSchemaForDbType } from "./runtime/schema.js"
 
 /** Logical source of a result column. Column references retain their SQL binding name. */
@@ -63,7 +64,7 @@ export interface ProjectionScope extends ImplicationScope {
   readonly facts: RuntimeContext
   readonly nullabilityOf: (value: Expression.Any) => Expression.Nullability
   readonly branches: (ast: ExpressionAst.CaseNode) => readonly CaseResult[]
-  readonly source: (value: Expression.Any) => ProjectionColumn | undefined
+  readonly source: (value: Expression.Any, operand?: Query.Plan.Any) => ProjectionColumn | undefined
   readonly aggregate: (value: Expression.Any) => ProjectionScope
 }
 interface CaseResult {
@@ -88,9 +89,10 @@ export const projectionScope = (
     parent,
     get facts() { return facts ??= analyzeFormula(scope.assumptions) },
     nullabilityOf: (value) => effectiveNullability(value, scope),
-    source: (value) => {
+    source: (value, operand) => {
       const ast = astOf(value)
-      const source = ast?.kind === "scalarSubquery" ? { plan: ast.plan, index: 0 } : inherited.get(value[Expression.TypeId])
+      const source = operand ? { plan: operand, index: 0 }
+        : ast?.kind === "scalarSubquery" ? { plan: ast.plan, index: 0 } : inherited.get(value[Expression.TypeId])
       if (!source) return
       const { plan, index } = source
       const required = Query.currentRequiredList(plan[RowSet.TypeId].required)
@@ -151,6 +153,11 @@ export const projectionScope = (
 // An alternative can be chosen per row. Only identical modes give a guarantee.
 const alternativeNullability = (modes: readonly Expression.Nullability[]) =>
   modes.every(mode => mode === modes[0]) ? modes[0]! : "maybe"
+
+// SQL scalar subqueries yield NULL on an empty result.
+export const scalarMode = ([min, max]: ReturnType<typeof rowBounds>, input: Expression.Nullability): Expression.Nullability => {
+  return !max || input === "always" ? "always" : min ? input : "maybe"
+}
 
 /** Mirrors expression nullability after the join and predicate facts of this scope. */
 const effectiveNullability = (
@@ -256,6 +263,12 @@ const effectiveNullability = (
       return alternativeNullability(inputs)
     }
     case "window":
+      if ((ast.function === "lag" || ast.function === "lead") && ast.value) {
+        const offset = ast.offset && astOf(ast.offset)
+        if (offset?.kind === "literal" && offset.value === 0) return resolve(ast.value)
+        return ast.defaultValue && ast.defaultValue[Expression.TypeId].runtime != null &&
+          (scope.window ?? scope).nullabilityOf(ast.value) === "never" ? "never" : "maybe"
+      }
       if ((ast.function === "firstValue" || ast.function === "lastValue") &&
         ast.value && nullability === "never" && (scope.window ?? scope).nullabilityOf(ast.value) !== "never") return "maybe"
       return nullability
@@ -263,13 +276,17 @@ const effectiveNullability = (
     case "max":
     case "sum":
     case "avg":
+      return nullability
     case "inSubquery":
     case "comparisonAny":
-    case "comparisonAll":
+    case "comparisonAll": {
+      const right = scope.source(expression, ast.plan)?.nullability ?? "maybe"
+      // Even a NULL operand yields a boolean against an empty set.
+      if (!ast.rowBounds(ast.plan)[1]) return "never"
+      return resolve(ast.left) === "never" && right === "never" ? "never" : "maybe"
+    }
     case "scalarSubquery":
-      // A missing outer source doesn't preclude a correlated count or an
-      // empty set, where even NULL IN (...) is FALSE and NULL = ALL (...) TRUE.
-      return nullability
+      return scalarMode(ast.rowBounds(ast.plan), scope.source(expression)?.nullability ?? "maybe")
     case "case": {
       const modes = scope.branches(ast).map(({ expression, context }) => context.nullabilityOf(expression))
       return alternativeNullability(modes)
@@ -307,6 +324,10 @@ export const inheritProjection = <A extends Expression.Any>(value: A, plan: Quer
 }
 
 const columnsByPlan = new WeakMap<Query.Plan.Any, readonly ProjectionColumn[]>()
+// Mark compound origins once when binding columns. A chain of wide derived
+// tables must not re-walk the complete parent plan for every selected field.
+const compound = new WeakSet<Query.Plan.Any>()
+export const hasSetColumns = (plan: Query.Plan.Any) => compound.has(plan)
 
 export const resultOperands = (plan: Query.Plan.Any) => setOperands(Query.getAst(plan))
 
@@ -328,13 +349,23 @@ export const projectionMetadata = (columns: readonly ProjectionColumn[]): Projec
 // Including its NULLs in the codec union would hide a present JSON null.
 type ScopedColumn = ProjectionColumn & { readonly unreachable?: boolean }
 
-const setColumns = (plan: Query.Plan.Any, branches: readonly (readonly ScopedColumn[])[]): readonly ScopedColumn[] => {
-  if (branches.length === 1) return branches[0]!
-  const types = resultTypes(Query.getAst(plan))
+const promotedColumn = (column: ScopedColumn, target?: Expression.DbType.Any): ScopedColumn => {
+  if (!target || !changesRepresentation(column.dbType, target)) return column
+  const codec = runtimeSchemaForDbType(target) ?? Schema.Unknown
+  const value = Schema.toType(codec)
+  const resultSchema = column.nullability === "always" ? Schema.Null
+    : column.nullability === "maybe" ? Schema.NullOr(value) : value
+  return { ...column, dbType: target, codec, resultSchema }
+}
+
+const setColumns = (plan: Query.Plan.Any, operands: readonly (readonly ScopedColumn[])[]): readonly ScopedColumn[] => {
+  const ast = Query.getAst(plan)
+  const branches = orderSetColumns(ast, operands)
+  const types = resultTypes(ast)
   return Object.freeze(branches[0]!.map((first, index) => {
-    const members = branches.map((branch) => branch[index]!).filter(column => !column.unreachable)
-    if (!members.length) return first
     const { dbType, driverValueMapping } = types[index]!
+    const members = branches.map((branch) => promotedColumn(branch[index]!, dbType)).filter(column => !column.unreachable)
+    if (!members.length) return first
     const nullability = alternativeNullability(members.map(part => part.nullability))
     let schema: Schema.Top | undefined
     let metadata: ProjectionMetadata | undefined
@@ -371,7 +402,11 @@ const describe = <Binding extends object>(
     ...binding,
     codec: codec ?? Schema.Unknown,
     get resultSchema(): Schema.Top {
-      if (ast?.kind === "case") {
+      if (ast?.kind === "window" && ast.value && (ast.function === "lag" || ast.function === "lead")) {
+        const offset = ast.offset && astOf(ast.offset)
+        if (offset?.kind === "literal" && offset.value === 0) return schema ??= describe(ast.value, scope, {}).resultSchema
+      }
+      if (ast?.kind === "case" && !state.runtimeSchema) {
         return schema ??= unionSchema(scope.branches(ast).map((branch) =>
           describe(branch.expression, branch.context, {}).resultSchema
         ))
@@ -395,6 +430,8 @@ const describe = <Binding extends object>(
       ? { kind: "column", tableName: ast.tableName, columnName: ast.columnName }
       : { kind: "expression", operation: ast?.kind ?? "unboundColumn" })
   }
+  const bindingSource = inherited.get(state)
+  if (bindingSource && hasSetColumns(bindingSource.plan)) inherited.set(column, bindingSource)
   return Object.freeze(column)
 }
 
@@ -427,28 +464,69 @@ export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColu
   const columns = operands
     ? setColumns(plan, operands.map(projectionColumns))
     : describeColumns(plan, projectionScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions))
+  if (operands || columns.some(column => inherited.has(column))) compound.add(plan)
   columnsByPlan.set(plan, columns)
   return columns
 }
+
+type InputColumns = Readonly<Record<string, readonly ScopedColumn[]>>
+
+// Keep the bound alias as well as the plan. Two aliases of the same set
+// are independent when joined, and either one can be absent.
+const inheritedSet = (
+  plan: Query.Plan.Any, input?: InputColumns
+): { readonly name: string; readonly plan: Query.Plan.Any } | undefined => {
+  for (const column of projectionColumns(plan)) {
+    const source = inherited.get(column)?.plan
+    const { origin } = column
+    if (source && origin.kind === "column" && !(input && Object.hasOwn(input, origin.tableName))) {
+      return { name: origin.tableName, plan: source }
+    }
+  }
+}
+
+interface ApplicationProjection {
+  readonly columns: readonly ScopedColumn[]
+  readonly schema: Schema.Top
+  readonly arms?: readonly ApplicationProjection[]
+}
+
+export const projectionKey = (column: Projection) => JSON.stringify(column.path)
+
+const combineApplications = (
+  columns: readonly ScopedColumn[], branches: readonly ApplicationProjection[]
+): ApplicationProjection => ({
+  columns,
+  schema: unionSchema(branches.map(branch => branch.schema)),
+  arms: branches.flatMap(branch => branch.arms ?? [branch])
+})
 
 /**
  * Traverse in the same order as flattenSelection. Ordinary leaves reuse their
  * compiled column. A presence check adds evidence only inside its own object,
  * so derived SQL columns and siblings retain their outer nullability.
  */
-export const applicationProjection = (plan: Query.Plan.Any): {
-  readonly columns: readonly ScopedColumn[]
-  readonly schema: Schema.Top
-} => {
+export const applicationProjection = (
+  plan: Query.Plan.Any, targets?: ReadonlyMap<string, Expression.DbType.Any>, input?: InputColumns
+): ApplicationProjection => {
   const operands = resultOperands(plan)
   if (operands) {
-    const branches = operands.map(applicationProjection)
-    return {
-      columns: setColumns(plan, branches.map(branch => branch.columns)),
-      schema: unionSchema(branches.map(branch => branch.schema))
-    }
+    // Keep whole-row constraints, replacing only codecs whose representation
+    // has changed. Positions can differ even in the inner arms of nested sets.
+    const output = targets ?? new Map(projectionColumns(plan).map(column => [projectionKey(column), column.dbType]))
+    const branches = operands.map(operand => applicationProjection(operand, output))
+    return combineApplications(setColumns(plan, branches.map(branch => branch.columns)), branches)
   }
   const columns = projectionColumns(plan).slice()
+  const source = hasSetColumns(plan) && inheritedSet(plan, input)
+  if (source) {
+    const arms = applicationProjection(source.plan).arms!.map(arm => {
+      const byPath = new Map(arm.columns.map(column => [projectionKey(column), column]))
+      const ordered = projectionColumns(source.plan).map(column => byPath.get(projectionKey(column))!)
+      return applicationProjection(plan, targets, { ...input, [source.name]: ordered })
+    })
+    return combineApplications(columns, arms)
+  }
   const available = plan[RowSet.TypeId].available
   let index = 0
   const visit = (value: Query.SelectionShape, scope?: ProjectionScope, unreachable = false): Schema.Top => {
@@ -457,6 +535,20 @@ export const applicationProjection = (plan: Query.Plan.Any): {
         const { path, alias } = columns[index]!
         columns[index] = describe(value, scope, { path, alias, unreachable })
       }
+      let column = columns[index]!
+      if (input && column.origin.kind === "column") {
+        const name = column.origin.tableName
+        const member = input[name]?.[inherited.get(column)?.index ?? -1]
+        if (member && !member.unreachable) {
+          const optional = available[name]?.mode === "optional"
+          const schema = optional ? Schema.NullOr(member.resultSchema) : member.resultSchema
+          column = {
+            ...column, codec: member.codec, nullability: optional ? column.nullability : member.nullability,
+            resultSchema: schema.check(Schema.makeFilter(Schema.is(column.resultSchema)))
+          }
+        }
+      }
+      columns[index] = targets ? promotedColumn(column, targets.get(projectionKey(column))) : column
       return columns[index++]!.resultSchema
     }
     const test = hasPresence(value) ? value.$present : undefined

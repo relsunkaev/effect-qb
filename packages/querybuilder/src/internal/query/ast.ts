@@ -7,6 +7,7 @@ export type TypeId = typeof TypeId
 
 /** Identity shared only by a recursive definition and its callback's self source. */
 export const RecursiveId: unique symbol = Symbol.for("effect-qb/QueryAst/recursive")
+export const RecursiveRestrictions: unique symbol = Symbol.for("effect-qb/QueryAst/recursiveRestrictions")
 
 /** Statement kinds supported by the current query AST. */
 export type QueryStatement =
@@ -203,6 +204,7 @@ export type ConflictTargetClause =
   | {
       readonly kind: "columns"
       readonly columns: readonly [string, ...string[]]
+      readonly indexPredicate?: true
       readonly where?: Expression.Any
     }
   | {
@@ -214,6 +216,7 @@ export type ConflictTargetClause =
 export interface ConflictClause {
   readonly kind: "conflict"
   readonly target?: ConflictTargetClause
+  readonly checkDuplicateKeys?: true
   readonly action: "doNothing" | "doUpdate"
   readonly values?: readonly AssignmentClause[]
   readonly where?: Expression.Any
@@ -250,6 +253,9 @@ export type SetOperatorKind = "union" | "intersect" | "except"
 
 /** Compound-query clause recorded by the query AST. */
 export interface SetOperationClause {
+  /** For each output position, the corresponding position in this operand. */
+  readonly order?: readonly number[] | undefined
+  readonly types: readonly Expression.DbType.Any[]
   readonly kind: SetOperatorKind
   readonly all?: boolean
   readonly query: unknown
@@ -273,6 +279,7 @@ export interface Ast<
   readonly distinctOn?: readonly Expression.Any[]
   readonly setBase?: unknown
   readonly recursive?: boolean
+  readonly effectCtes?: readonly import("./visitor.js").Cte[]
   readonly from?: FromClause
   readonly fromSources?: readonly FromClause[]
   readonly into?: FromClause

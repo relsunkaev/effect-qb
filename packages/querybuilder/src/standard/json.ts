@@ -160,7 +160,9 @@ type JsonPredicateExpression<
   Query extends Expression.Any ? MergeDialect<DialectOf<Base>, DialectOf<Query>> : DialectOf<Base>,
   Query extends Expression.Any ? MergeAggregation<JsonKindOf<Base>, JsonKindOf<Query>> : JsonKindOf<Base>,
   Expression.DependenciesOf<Base> | (Query extends Expression.Any ? Expression.DependenciesOf<Query> : never),
-  ExpressionAst.JsonKeyPredicateNode<ExpressionAst.JsonKeyPredicateKind, Base> | ExpressionAst.JsonQueryPredicateNode<"jsonPathExists", Base, Extract<Query, Expression.Any | string>>
+  ExpressionAst.JsonKeyPredicateNode<ExpressionAst.JsonKeyPredicateKind, Base> |
+    ExpressionAst.JsonQueryPredicateNode<"jsonPathExists", Base,
+      Query extends JsonPathInput ? JsonPath.Path<JsonPathSegmentsOf<Query>> : Extract<Query, Expression.Any | string>>
 >
 
 type NotJsonAccess<Value> = Value extends JsonAccessExpression ? never : unknown
@@ -248,8 +250,8 @@ const segmentOperation = <Segment extends JsonPath.CanonicalSegment>(
 export const key = <const Key extends string>(value: Key): SegmentOperation<JsonPath.KeySegment<Key>> =>
   segmentOperation(JsonPath.key(value))
 
-export const index = <const Index extends number>(value: Index): SegmentOperation<JsonPath.IndexSegment<Index>> =>
-  segmentOperation(JsonPath.index(value))
+export const index = <const Index extends number>(value: JsonPath.IndexInput<Index>): SegmentOperation<JsonPath.IndexSegment<Index>> =>
+  segmentOperation(JsonPath.index<Index>(value))
 
 export const wildcard = (): SegmentOperation<JsonPath.WildcardSegment> =>
   segmentOperation(JsonPath.wildcard())
@@ -258,10 +260,10 @@ export const slice = <
   const Start extends number | undefined = undefined,
   const End extends number | undefined = undefined
 >(
-  start?: Start,
-  end?: End
+  start?: JsonPath.IndexInput<Start, -4294967296, 4294967295>,
+  end?: JsonPath.IndexInput<End, -4294967296, 4294967295>
 ): SegmentOperation<JsonPath.SliceSegment<Start, End>> =>
-  segmentOperation(JsonPath.slice(start, end))
+  segmentOperation(JsonPath.slice<Start, End>(start, end))
 
 export const descend = (): SegmentOperation<JsonPath.DescendSegment> =>
   segmentOperation(JsonPath.descend())
@@ -488,8 +490,8 @@ type PathExistsResult<Args extends PathExistsArgs> =
   Args extends readonly [infer Base extends JsonExpression<any>, infer Query]
     ? JsonPredicateExpression<Base, Query>
     : Args extends readonly [infer Access extends JsonExpression<any>]
-      ? JsonPredicateExpression<JsonAccessBase<Access>>
-      : <Base extends JsonExpression<any>>(base: Base) => JsonPredicateExpression<Base>
+      ? JsonPredicateExpression<JsonAccessBase<Access>, JsonPath.Path<JsonAccessSegments<Access>>>
+      : <Base extends JsonExpression<any>>(base: Base) => JsonPredicateExpression<Base, Args[0]>
 
 export const pathExists = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
   if (args.length === 1) {

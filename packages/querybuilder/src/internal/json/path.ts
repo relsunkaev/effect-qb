@@ -1,10 +1,12 @@
 import type * as Expression from "../scalar.js"
+import type { IntegerInRange } from "../literal-number.js"
 import type { CheckJsonPath } from "./errors.js"
 import type {
   JsonBuildArray as JsonBuildArrayResult,
   JsonBuildObject as JsonBuildObjectResult,
   JsonDeleteAtPath,
   JsonInsertAtPath,
+  JsonIndexNumber,
   JsonLiteralInput,
   JsonStripNullsResult as JsonStripNullsResultValue,
   JsonValueAtPath,
@@ -97,13 +99,24 @@ export const key = <Key extends string>(value: Key): KeySegment<Key> =>
     key: value
   } as KeySegment<Key>)
 
+export type IndexInput<
+  Index extends number | undefined,
+  Low extends number = -9007199254740991,
+  High extends number = 9007199254740991
+> = Index & (IntegerInRange<JsonIndexNumber<Extract<NoInfer<Index>, number>>, Low, High> extends true ? unknown : never)
+
+const checkedIndex = <Index extends number>(value: Index): Index => {
+  if (!Number.isSafeInteger(value)) throw new RangeError("JSON positions must be safe integers")
+  return value
+}
+
 export const index = <Index extends number>(value: Index): IndexSegment<Index> =>
   makeSegment({
     [SegmentTypeId]: {
       kind: "index"
     },
     kind: "index",
-    index: value
+    index: checkedIndex(value)
   } as IndexSegment<Index>)
 
 export const wildcard = (): WildcardSegment =>
@@ -113,6 +126,11 @@ export const wildcard = (): WildcardSegment =>
     },
     kind: "wildcard"
   })
+
+const checkedSliceIndex = (value: number): number => {
+  if (value < -4294967296 || value > 4294967295) throw new RangeError("JSON slice offset is outside the 32-bit range")
+  return checkedIndex(value)
+}
 
 export const slice = <
   Start extends number | undefined = undefined,
@@ -126,8 +144,8 @@ export const slice = <
       kind: "slice"
     },
     kind: "slice",
-    start: start as Start,
-    end: end as End
+    start: start === undefined ? undefined : checkedSliceIndex(start),
+    end: end === undefined ? undefined : checkedSliceIndex(end)
   } as SliceSegment<Start, End>)
 
 export const descend = (): DescendSegment =>
@@ -221,7 +239,7 @@ export type JsonValueOfInput<Input> =
 /** Reusable exact location; its input shape is inferred when an operation uses it. */
 export interface Focus<Segments extends readonly ExactSegment[]> extends Path<Segments> {
   key<const Key extends string>(value: Key): Focus<readonly [...Segments, KeySegment<Key>]>
-  index<const Index extends number>(value: Index): Focus<readonly [...Segments, IndexSegment<Index>]>
+  index<const Index extends number>(value: IndexInput<Index>): Focus<readonly [...Segments, IndexSegment<Index>]>
 }
 
 const makeFocus = <Segments extends readonly ExactSegment[]>(segments: Segments): Focus<Segments> => ({

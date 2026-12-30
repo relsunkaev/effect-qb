@@ -1,10 +1,12 @@
 import type * as Effect from "effect/Effect"
 import type * as SqlClient from "effect/sql/SqlClient"
 
-import { sqlClientDriver } from "../internal/execution/sql-client.js"
+import type { Builtin, DriverTransport, Transport } from "../internal/execution/outcome.js"
+import { checkedMappings, type CheckedMappings, type ValidatedMappings as CheckedValueMappings } from "../internal/execution/value-mappings.js"
+import { dialectClient, sqlClientDriver, type ClientLayer as CheckedLayer, type DialectClient } from "../internal/execution/sql-client.js"
 import * as CoreExecutor from "../internal/executor.js"
 import type { ErrorFor } from "../internal/execution/contract.js"
-import { driverExecutor, driverFor, type DialectDriver } from "../internal/execution/driver.js"
+import { checkRendererOptions, driverExecutor, driverFor, type DialectDriver, type RendererOptions, type StreamDriver } from "../internal/execution/driver.js"
 import * as RowDecoder from "../internal/row-decoder.js"
 import type * as CoreQuery from "../internal/query/plan.js"
 import * as CoreRenderer from "../internal/renderer.js"
@@ -25,24 +27,36 @@ export type RowDecodeError = RowDecoder.RowDecodeError
 /** Safe by default; input reporting is an explicit debugging opt-in. */
 export const formatRowDecodeError = RowDecoder.formatRowDecodeError
 /** Postgres-specialized rendered-query driver. */
-export type Driver<Error = never, Context = never> = CoreExecutor.Driver<"postgres", Error, Context>
+export type Driver<Error = never, Context = never> = StreamDriver<"postgres", Error, Context>
 /** Postgres-specialized executor contract. */
 export type Executor<Error = never, Context = never> = CoreExecutor.Executor<"postgres", Error, Context>
 /** Postgres-specialized renderer contract. */
 export type Renderer = CoreRenderer.Renderer<"postgres">
+export { preciseErrors, type Guarded, type Precise } from "../internal/execution/contract.js"
+export type { DialectClient, ClientMismatch } from "../internal/execution/sql-client.js"
+export type { Builtin, DriverTransport, Streaming } from "../internal/execution/outcome.js"
+type Kinds = typeof import("./datatypes/spec.js").postgresDatatypeKinds
+
+export interface ValidatedMappings<Mode extends RowDecoder.DriverMode>
+  extends CheckedValueMappings<ValueMappings, "postgres", Mode> {}
+
+/** The decoder maps raw wire data to stored values. Normalized rows skip that step. */
+export const valueMappings = <Mode extends RowDecoder.DriverMode = "raw">(
+  mappings: CheckedMappings<Kinds, NoInfer<Mode>>,
+  ...mode: [mode: Mode] | ([Mode] extends ["raw"] ? [] : never)
+): ValidatedMappings<Mode> =>
+  checkedMappings<Kinds, "postgres", Mode>("postgres", mappings, mode[0])
+
 export type ValueMappings = Expression.DriverValueMappingsFor<PostgresDatatypeKind, PostgresDatatypeFamily>
 /** PostgreSQL EXPLAIN options. ANALYZE executes the read query. */
-export type ExplainOptions = CoreExecutor.ExplainOptions
+export type ExplainOptions = import("../internal/execution/explain.js").ExplainOptionsFor<"postgres">
 /** Optional renderer / driver overrides for the standard Postgres executor pipeline. */
-export interface MakeOptions<Error = never, Context = never> {
-  readonly renderer?: Renderer
-  readonly driver?: Driver<Error, Context>
-  readonly driverMode?: RowDecoder.DriverMode
+type Options = RendererOptions<"postgres", ValueMappings> & {
   /** Retain rejected values in schema issues for local debugging. */
   readonly reportInput?: boolean
-  /** Mappings for the default renderer. Explicit renderers and compiled statements carry their own. */
-  readonly valueMappings?: ValueMappings
 }
+
+export type MakeOptions<Error = never, Context = never> = Options & { readonly driver?: Driver<Error, Context> }
 /** Standard composed error shape for Postgres executors. */
 export type PostgresExecutorError = PostgresDriverError | RowDecodeError | CoreExecutor.CompileError
 /** Read-query error surface emitted by built-in Postgres executors. */
@@ -65,19 +79,19 @@ export { withTransaction, withNormalizedTransaction, type TransactionIsolationEr
 export { insertMany, type BulkInsertError, type InsertManyOptions } from "./bulk-insert.js"
 
 /** Postgres executor whose error channel narrows based on the query plan. */
-export interface QueryExecutor<Context = never> extends CoreExecutor.Executor<
+export interface QueryExecutor<Context = never, T extends Transport = Transport> extends CoreExecutor.Executor<
   "postgres", PostgresExecutorError, Context, PostgresReadQueryError | RowDecodeError | CoreExecutor.CompileError,
-  ExplainOptions
+  ExplainOptions, T
 > {}
 
 /** Constructs a Postgres-specialized SQL driver. */
 export const driver: DialectDriver<"postgres"> = driverFor("postgres")
 
-const fromDriver = <Error, Context>(
+const fromDriver = <Error, Context, T extends Transport = Transport>(
   renderer: Renderer,
   driver: Driver<Error, Context>,
   decode: RowDecoder.DecodeOptions
-): QueryExecutor<Context> => driverExecutor(renderer, driver, {
+): QueryExecutor<Context, T> => driverExecutor(renderer, driver, {
   dialect: "postgres",
   decode,
   normalize(error, rendered, write) {
@@ -97,6 +111,24 @@ const toResult = (raw: unknown): CoreExecutor.DriverResult => {
   }
 }
 
+const rendererFor = (options: Options) => {
+  checkRendererOptions(options)
+  return options.renderer ?? CoreRenderer.makeTrusted(
+    "postgres",
+    (plan) => renderPostgresPlan(plan, { valueMappings: options.valueMappings })
+  )
+}
+
+const checked = /* @__PURE__ */ dialectClient("postgres")
+export interface ClientLayer extends CheckedLayer<"postgres"> {}
+/** Validate a matching Effect SQL client when the layer is built. */
+export const clientLayer = (): ClientLayer => checked.layer
+
+/** Require this dialect's validated service instead of an ambient SQL client. */
+export const fromClient = (options: Options & { readonly driver?: never } = {}):
+  QueryExecutor<DialectClient<"postgres">, Builtin<"incremental">> =>
+  fromDriver(rendererFor(options), checked.driver(toResult), options)
+
 /**
  * Creates the standard Postgres executor pipeline.
  *
@@ -104,19 +136,17 @@ const toResult = (raw: unknown): CoreExecutor.DriverResult => {
  * `effect/sql` `SqlClient`. Advanced callers can override the renderer,
  * driver, or both.
  */
-export function make<Error = never, Context = never>(
-  options: MakeOptions<Error, Context> & { readonly driver: Driver<Error, Context> }
-): QueryExecutor<Context>
+export function make<Error = never, Context = never, D extends Driver<Error, Context> = Driver<Error, Context>>(
+  options: MakeOptions<Error, Context> & { readonly driver: D }
+): QueryExecutor<Context, DriverTransport<D>>
+export function make(options?: Options & { readonly driver?: undefined }): QueryExecutor<SqlClient.SqlClient, Builtin<"driver">>
 export function make<Error = never, Context = never>(
   options?: MakeOptions<Error, Context>
 ): QueryExecutor<SqlClient.SqlClient | Context>
 export function make<Error = never, Context = never>(
   options: MakeOptions<Error, Context> = {}
 ): QueryExecutor<SqlClient.SqlClient | Context> {
-  const renderer = options.renderer ?? CoreRenderer.makeTrusted(
-    "postgres",
-    (plan) => renderPostgresPlan(plan, { valueMappings: options.valueMappings })
-  )
+  const renderer = rendererFor(options)
   if (options.driver) return fromDriver(renderer, options.driver, options)
   return fromDriver(renderer, sqlClientDriver("postgres", toResult), options)
 }
@@ -129,5 +159,5 @@ export const custom = <
   execute: <PlanValue extends CoreQuery.Plan.Any>(
     plan: CoreQuery.DialectCompatiblePlan<PlanValue, "postgres">
   ) => Effect.Effect<CoreQuery.ResultRows<PlanValue>, Error, Context>
-): Executor<Error, Context> =>
+): CoreExecutor.Executor<"postgres", Error, Context, Error, never, CoreExecutor.Buffered<Error>> =>
   CoreExecutor.make("postgres", execute)

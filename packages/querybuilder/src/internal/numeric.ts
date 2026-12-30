@@ -1,3 +1,5 @@
+import { promoteDb, type PromotedBranch } from "./coercion/branch.js"
+import { fitsInteger, literalNumber, type FitsInteger, type LiteralNumber } from "./coercion/number.js"
 import * as Schema from "effect/Schema"
 
 import { standardDatatypes } from "../standard/datatypes/index.js"
@@ -29,13 +31,27 @@ type NumberLiteral<Value extends number> = Expression.Scalar<
 type AsExpression<Value extends NumericExpressionInput> =
   Value extends Expression.Any ? Value : NumberLiteral<Extract<Value, number>>
 
+type DbOf<Value extends NumericExpressionInput> = Expression.DbTypeOf<AsExpression<Value>>
+
+type LiteralResult<N extends number, Original extends Expression.DbType.Any, Other extends Expression.DbType.Any> =
+  number extends N ? Original | Other : N extends unknown
+    ? FitsInteger<N, Other["kind"]> extends true ? Other : PromotedBranch<Original | Other>
+    : never
+
+type BinaryDb<Left extends NumericExpressionInput, Right extends NumericExpressionInput> =
+  [LiteralNumber<Left>] extends [never]
+    ? [LiteralNumber<Right>] extends [never] ? PromotedBranch<DbOf<Left> | DbOf<Right>>
+      : LiteralResult<LiteralNumber<Right>, DbOf<Right>, DbOf<Left>>
+    : [LiteralNumber<Right>] extends [never] ? LiteralResult<LiteralNumber<Left>, DbOf<Left>, DbOf<Right>>
+      : PromotedBranch<DbOf<Left> | DbOf<Right>>
+
 export type BinaryResult<
   Kind extends Extract<ExpressionAst.BinaryKind, "add" | "subtract" | "multiply" | "divide">,
   Left extends NumericExpressionInput,
   Right extends NumericExpressionInput
 > = Expression.Scalar<
   number,
-  Expression.DbTypeOf<AsExpression<Left>>,
+  BinaryDb<Left, Right>,
   MergeNullabilityTuple<readonly [AsExpression<Left>, AsExpression<Right>]>,
   TupleDialect<readonly [AsExpression<Left>, AsExpression<Right>]>,
   MergeAggregation<Expression.KindOf<AsExpression<Left>>, Expression.KindOf<AsExpression<Right>>>,
@@ -63,27 +79,13 @@ const toExpression = <Value extends NumericExpressionInput>(
 ): AsExpression<Value> =>
   (typeof value === "number" ? numberLiteral(value) : value) as AsExpression<Value>
 
-const retargetLiteral = (
-  value: Expression.Any,
-  target: Expression.Any
-): Expression.Any => {
-  const ast = (value as Expression.Any & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.Any
-  })[ExpressionAst.TypeId]
-  if (ast.kind !== "literal") {
-    return value
-  }
-  const state = target[Expression.TypeId]
-  return makeExpression({
-    runtime: value[Expression.TypeId].runtime,
-    dbType: state.dbType,
-    runtimeSchema: state.runtimeSchema,
-    driverValueMapping: state.driverValueMapping,
-    nullability: value[Expression.TypeId].nullability,
-    dialect: state.dialect,
-    kind: "scalar",
-    dependencies: {}
-  }, ast)
+// An in-range integer can use the column's integer operator. Keep fractions
+// and wider numbers as floating parameters, even on the left of an operator.
+const alignLiteral = (value: Expression.Any, other: Expression.Any): Expression.Any => {
+  const n = literalNumber(value)
+  const dbType = other[Expression.TypeId].dbType
+  if (n === undefined || literalNumber(other) !== undefined || !fitsInteger(n, dbType.kind)) return value
+  return makeExpression({ ...value[Expression.TypeId], dbType }, { kind: "literal", value: n })
 }
 
 const binary = <
@@ -95,25 +97,17 @@ const binary = <
   left: Left,
   right: Right
 ): BinaryResult<Kind, Left, Right> => {
-  let leftExpression = toExpression(left)
-  let rightExpression = toExpression(right)
-  const leftAst = (leftExpression as Expression.Any & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.Any
-  })[ExpressionAst.TypeId]
-  const rightAst = (rightExpression as Expression.Any & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.Any
-  })[ExpressionAst.TypeId]
-  if (leftAst.kind === "literal" && rightAst.kind !== "literal") {
-    leftExpression = retargetLiteral(leftExpression, rightExpression) as AsExpression<Left>
-  } else if (rightAst.kind === "literal" && leftAst.kind !== "literal") {
-    rightExpression = retargetLiteral(rightExpression, leftExpression) as AsExpression<Right>
-  }
+  const lhs = toExpression(left)
+  const rhs = toExpression(right)
+  const leftExpression = alignLiteral(lhs, rhs)
+  const rightExpression = alignLiteral(rhs, lhs)
+  const dbType = promoteDb(leftExpression[Expression.TypeId].dbType, rightExpression[Expression.TypeId].dbType)
   const values = [leftExpression, rightExpression] as const
   return makeExpression({
     runtime: 0,
-    dbType: leftExpression[Expression.TypeId].dbType,
+    dbType,
     runtimeSchema: Schema.Number,
-    driverValueMapping: leftExpression[Expression.TypeId].driverValueMapping,
+    driverValueMapping: dbType.driverValueMapping,
     nullability: mergeNullabilityManyRuntime(values),
     dialect: values.find((value) => value[Expression.TypeId].dialect !== "standard")?.[Expression.TypeId].dialect ??
       leftExpression[Expression.TypeId].dialect,

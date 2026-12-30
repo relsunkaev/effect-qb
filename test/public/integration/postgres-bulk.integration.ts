@@ -54,7 +54,9 @@ test("streaming inserts honor atomic, per-batch, and enclosing transaction bound
     yield* executor.execute(Query.createTable(events))
     const read = sql.unsafe("select id from qb_bulk_events order by id")
     const failing = Stream.make(item(1), item(2), item(3)).pipe(Stream.concat(Stream.fail("upstream failure")))
-    const chunked = Pg.Bulk.insertSink(events, { transaction: "batch", batchSize: 2, maxParameters: 3 })
+    const chunked = Pg.Bulk.insertSink(events, {
+      transaction: "batch", batchSize: 2, maxParameters: 3, checkRowWidth: true
+    })
     yield* Effect.gen(function*() {
       const upstream = yield* failing.pipe(Stream.run(Pg.Bulk.insertSink(events, { batchSize: 2 })), Effect.flip)
       expect(upstream).toBe("upstream failure")
@@ -66,12 +68,19 @@ test("streaming inserts honor atomic, per-batch, and enclosing transaction bound
       }).pipe(Pg.Executor.withNormalizedTransaction, Effect.flip)
       expect(outer).toBe("abort outer transaction")
       expect(yield* read).toEqual([])
+      const nested = yield* Stream.make(item(1), item(2), item(3), item(1)).pipe(
+        Pg.Bulk.validateRows(events), Stream.run(chunked), Pg.Executor.withNormalizedTransaction, Effect.flip
+      )
+      expect(nested).toMatchObject({ _tag: "BulkBatchError", transaction: "batch", previouslyCommittedBatches: 0 })
+      expect(yield* read).toEqual([])
       expect(yield* failing.pipe(Stream.run(chunked), Effect.flip)).toBe("upstream failure")
       expect(yield* read).toEqual([{ id: 1 }, { id: 2 }])
       const duplicate = yield* Stream.make(item(3), item(4), item(5), item(1)).pipe(Stream.run(chunked), Effect.flip)
       if (duplicate._tag !== "BulkBatchError") throw new Error("Expected a failed batch")
       expect(Errors.isUniqueViolation(duplicate.cause)).toBe(true)
-      expect(duplicate).toMatchObject({ batchIndex: 1, rowIndex: 2, rowCount: 2 })
+      expect(duplicate).toMatchObject({
+        batchIndex: 1, rowIndex: 2, rowCount: 2, transaction: "batch", previouslyCommittedBatches: 1
+      })
       expect(yield* read).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }])
     }).pipe(Effect.ensuring(executor.execute(Query.dropTable(events)).pipe(Effect.orDie)))
   }))))

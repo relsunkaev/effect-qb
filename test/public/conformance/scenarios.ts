@@ -135,6 +135,22 @@ const named = <const Name extends string>(name: Name, cases: Contexts) =>
   }
 
 const direct = {
+  nonPostgresGrouping: {
+    plan: ids.pipe(Query.groupBy(checks.id, checks.data), Query.orderBy(checks.id)),
+    supported: { postgres: false, mysql: true, sqlite: true },
+    requirements: ["nonPostgresGrouping"],
+    sql: selectIds + ' group by "qb_checks"."id", "qb_checks"."data" order by "qb_checks"."id" asc',
+    params: [],
+    rows: [{ id: 1 }, { id: 6 }]
+  },
+  nonPostgresOrdering: {
+    plan: ids.pipe(Query.orderBy(checks.data)),
+    supported: { postgres: false, mysql: true, sqlite: true },
+    requirements: ["nonPostgresOrdering"],
+    sql: selectIds + ' order by "qb_checks"."data" asc',
+    params: [],
+    rows: [{ id: 1 }, { id: 6 }]
+  },
   aggregateFilter: {
     plan: Query.select({
       id: Query.max(checks.id).pipe(Aggregate.filter(Query.lt(checks.id, 5)))

@@ -97,7 +97,7 @@ export const makeRuntimePlan: (...args: Parameters<typeof makePlan>) => any = ma
  */
 export const allowAllRows = <P extends Plan.Any>(
   plan: P & (StatementOfPlan<P> extends "update" | "delete" | "truncate" ? unknown : never)
-): P => {
+): import("./dsl-selection-types.js").WithPlanRequirements<P, "allowAllRows"> => {
   const ast = plan?.[QueryAst.TypeId]
   if (!ast || (ast.kind !== "update" && ast.kind !== "delete" && ast.kind !== "truncate")) {
     throw new TypeError("allowAllRows requires an UPDATE, DELETE or TRUNCATE statement")

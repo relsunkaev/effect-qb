@@ -119,7 +119,7 @@ test("grouped left joins preserve PostgreSQL aggregate types in metadata, schema
   expect(isSummary({ ...row, customer: null })).toBe(false)
 })
 
-test("SQLite NOCASE cannot leak an incompatible spelling through a narrowed result", () => {
+test("SQLite NOCASE preserves the stored spelling unless exact equality is asserted", () => {
   const sqlite = new Database(":memory:")
   try {
     sqlite.exec("create table labels (label text collate nocase not null); insert into labels values ('Open')")
@@ -129,11 +129,16 @@ test("SQLite NOCASE cannot leak an incompatible spelling through a narrowed resu
     const rows = sqlite.query<Projection.FlatRow, string[]>(rendered.sql).all(...rendered.params.map(String))
     const compiled = Projection.compile(plan)
     expect(rows).toEqual([{ label: "Open" }])
-    expect(() => compiled.decodeRows(rendered, rows)).toThrow(expect.objectContaining({
+    expect(compiled.decodeRows(rendered, rows)).toEqual([{ label: "Open" }])
+    expect(Schema.is(compiled.schema)(rows[0])).toBe(true)
+    const exact = Table.make("labels", { label: Column.text().pipe(Column.exactStringEquality) })
+    const exactPlan = Q.select({ label: exact.label }).pipe(Q.from(exact), Q.where(Q.eq(exact.label, "open")))
+    const strict = Projection.compile(exactPlan)
+    expect(() => strict.decodeRows(Sqlite.Renderer.make().render(exactPlan), rows)).toThrow(expect.objectContaining({
       _tag: "RowDecodeError", stage: "schema", projection: { alias: "label", path: ["label"] }
     }))
-    expect(Schema.is(compiled.schema)(rows[0])).toBe(false)
-    expect(Schema.is(compiled.schema)({ label: "open" })).toBe(true)
+    expect(Schema.is(strict.schema)(rows[0])).toBe(false)
+    expect(Schema.is(strict.schema)({ label: "open" })).toBe(true)
   } finally {
     sqlite.close()
   }

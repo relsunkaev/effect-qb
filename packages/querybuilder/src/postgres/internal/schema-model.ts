@@ -1,9 +1,10 @@
-import { domainOf, isDomainDefinition, type DomainDefinition } from "../domain.js"
-import { isSequenceDefinition, toSequenceModel, type SequenceModel } from "../sequence.js"
-import { isViewDefinition, toViewModel, type ViewModel } from "./view-model.js"
+import { domainOf, DomainTypeId, isDomainDefinition, type DomainDefinition } from "../domain.js"
+import { isSequenceDefinition, SequenceTypeId, toSequenceModel, type SequenceModel, type SequenceSource } from "../sequence.js"
+import { isViewDefinition, toViewModel, type ViewModel, ViewTypeId } from "./view-model.js"
 import { postgresColumnType } from "../../internal/datatypes/postgres-type.js"
 import { isArray } from "../../internal/datatypes/guards.js"
 import * as Table from "../../internal/table.js"
+import type * as RowSet from "../../internal/row-set.js"
 import type { AnyColumnDefinition } from "../../internal/column-state.js"
 import { quoteDoubleQuotedIdentifier as quote, type RenderState } from "../../internal/dialect.js"
 import * as Casing from "../../internal/casing.js"
@@ -12,7 +13,8 @@ import { inspectExpression, typeExtensions } from "../../internal/query/inspect-
 import * as SchemaExpression from "../../internal/schema-expression.js"
 import { renderDdlExpressionSql } from "./schema-ddl.js"
 import { validateOptions, type ColumnList, type DdlExpressionLike, type IndexKeySpec, type TableOptionSpec } from "../../internal/table-options.js"
-import { isEnumDefinition, type EnumDefinition } from "../schema-management.js"
+import { type EscapeIdentifier, validateIdentifier } from "./schema-identifier.js"
+import { EnumTypeId, isEnumDefinition, type EnumDefinition } from "../schema-management.js"
 
 export interface EnumModel {
   readonly kind: "enum"
@@ -120,7 +122,7 @@ const applyCasing = (
   category: Casing.Category,
   name: string
 ): string =>
-  Casing.applyCategory(casing, category, name)
+  validateIdentifier(Casing.applyCategory(casing, category, name))
 
 const mapColumnList = (
   columns: ColumnList,
@@ -397,7 +399,75 @@ export const toEnumModel = <
   values: [...definition.values]
 })
 
-export const fromDiscoveredValues = (values: ReadonlyArray<unknown>): SchemaModel => {
+// A table or view reserves both a relation and its row type. Match the
+// quoted spelling of domain kinds, including embedded dots and quotes.
+type Identity<Space extends "relation" | "type", S, N, Definition> =
+  S extends string | undefined ? N extends string
+    ? {} extends Record<N, never> ? never
+      : S extends string ? {} extends Record<S, never> ? never
+        : { key: `${Space}:"${EscapeIdentifier<S>}"."${EscapeIdentifier<N>}"`; definition: Definition }
+      : { key: `${Space}:"public"."${EscapeIdentifier<N>}"`; definition: Definition }
+    : never : never
+
+type EnumEntry<E> = E extends { readonly name: infer N; readonly schemaName: infer S; readonly values: infer Labels }
+  ? Identity<"type", S, N, ["enum", Labels]> : never
+
+type DomainTypes<Db, Depth extends string = ""> = Depth extends "................" ? never
+  : Db extends { readonly element: infer Element } ? DomainTypes<Element, `${Depth}.`>
+  : Db extends {
+      readonly kind: infer Kind extends string; readonly domainNotNull: infer Required
+      readonly base: infer Base extends { readonly kind: string }
+    } ? ({} extends Record<Kind, never> ? never : { key: `type:${Kind}`; definition: ["domain", Base["kind"], Required] }) |
+        DomainTypes<Base, `${Depth}.`> | (Db extends { readonly baseEnum: infer E } ? EnumEntry<E> : never)
+    : never
+
+type ColumnTypes<Meta> = Meta extends { readonly dbType: infer Db }
+  ? DomainTypes<Db> | (Meta extends { readonly enum: infer E } ? EnumEntry<E> : never)
+  : never
+
+type BackingIndex<Arbiter> = Arbiter extends { readonly constraint: true; readonly name?: infer N extends string }
+  ? string extends N ? never : N
+  : never
+
+type TableEntries<
+  T extends Table.AnyTable, State extends T[typeof Table.TypeId] = T[typeof Table.TypeId],
+  S extends string = Casing.Name<Casing.Of<T>, "schemas", Exclude<State["schemaName"], undefined>>,
+  Name extends string = Casing.Name<Casing.Of<T>, "tables", State["baseName"]>
+> = Identity<"relation" | "type", S, Name, [
+    "table", State["schemaName"], State["baseName"], State["fields"], Table.DeclaredNames<T>, State["conflictArbiters"]
+  ]> |
+  Identity<"relation", S, Casing.Name<Casing.Of<T>, "indexes", Table.KnownIndexNames<T>>, ["index", Name]> |
+  Identity<"relation", S, Casing.Name<Casing.Of<T>, "constraints", BackingIndex<State["conflictArbiters"][number]>>, ["constraint", Name]> |
+  ColumnTypes<State["fields"][keyof State["fields"]]["metadata"]>
+
+type Entries<V> =
+  V extends { readonly [ViewTypeId]: infer M extends ViewModel }
+    ? Identity<"relation" | "type", "schemaName" extends keyof M ? M["schemaName"] : undefined, M["name"],
+        ["view", M["materialized"], V extends {
+          readonly [Table.TypeId]: { readonly name: infer N }
+          readonly [RowSet.TypeId]: { readonly selection: infer Columns }
+        } ? [N, Columns] : M["sql"]]>
+    : V extends { readonly [SequenceTypeId]: { readonly name: infer N; readonly schemaName: infer S } }
+      ? Identity<"relation" | "type", S, N, ["sequence", SequenceSource<V>]>
+    : V extends { readonly [EnumTypeId]: infer E } ? EnumEntry<E>
+    : V extends { readonly [DomainTypeId]: true; readonly type: () => infer Db; readonly base: { readonly metadata: infer Meta } }
+      ? DomainTypes<Db> | ColumnTypes<Meta>
+    : V extends Table.AnyTable ? TableEntries<V>
+    : never
+
+type Definitions<E extends { key: string; definition: unknown }> = { [Item in E as Item["key"]]: Item["definition"] }
+type IsUnion<T, All = T> = T extends unknown ? [All] extends [T] ? false : true : never
+type Conflicts<D> = { [K in keyof D]: IsUnion<D[K]> }[keyof D]
+// A union in one tuple position represents alternatives, never two objects
+// being declared together. Check its actual value during discovery.
+type KnownEntries<V> = true extends IsUnion<V> ? never : Entries<V>
+type UniqueDefinitions<Values extends readonly unknown[]> =
+  number extends Values["length"] ? unknown
+    : true extends Conflicts<Definitions<{ [I in keyof Values]: KnownEntries<Values[I]> }[number]>> ? never : unknown
+
+export const fromDiscoveredValues = <const Values extends readonly unknown[]>(
+  values: Values & NoInfer<UniqueDefinitions<Values>>
+): SchemaModel => {
   const tables: TableModel[] = []
   const sequences: SequenceModel[] = []
   const views: ViewModel[] = []
@@ -427,7 +497,7 @@ export const fromDiscoveredValues = (values: ReadonlyArray<unknown>): SchemaMode
     const baseEnum = domain.base.metadata.enum
     if (baseEnum) addEnum({ kind: "enum", ...baseEnum })
   }
-  for (const value of values) {
+  for (const value of new Set(values)) {
     if (isSequenceDefinition(value)) {
       sequences.push(toSequenceModel(value))
     } else if (isViewDefinition(value)) {
@@ -445,16 +515,32 @@ export const fromDiscoveredValues = (values: ReadonlyArray<unknown>): SchemaMode
       }
     }
   }
-  // Check relation names after casing, and include transitively discovered
-  // types. A table or view also creates a PostgreSQL row type of that name.
-  const names = new Set<string>()
-  for (const item of [...tables, ...views, ...sequences, ...domains.values(), ...enums.values()]) {
-    const key = modelIdentityKey(item.schemaName, item.name)
-    if (names.has(key)) {
-      throw new Error(`Duplicate discovered ${item.kind} identity '${tableKey(item.schemaName, item.name)}'`)
-    }
-    names.add(key)
+  // Tables and views reserve a row type. PostgreSQL also rejects CREATE
+  // SEQUENCE after a same-named type, even though the sequence has no row
+  // type of its own. Only indexes can safely share an enum or domain name.
+  const relations = new Set<string>()
+  const types = new Set<string>()
+  const reserve = (space: Set<string>, kind: string, schema: string | undefined, name: string) => {
+    const key = modelIdentityKey(schema, name)
+    if (space.has(key)) throw new Error(`Duplicate discovered ${kind} identity '${tableKey(schema, name)}'`)
+    space.add(key)
   }
+  for (const item of [...tables, ...views]) {
+    reserve(relations, item.kind, item.schemaName, item.name)
+    reserve(types, item.kind, item.schemaName, item.name)
+  }
+  for (const sequence of sequences) {
+    reserve(relations, sequence.kind, sequence.schemaName, sequence.name)
+    reserve(types, sequence.kind, sequence.schemaName, sequence.name)
+  }
+  for (const table of tables) {
+    for (const option of table.options) {
+      if ((option.kind === "index" || option.kind === "unique" || option.kind === "primaryKey") && option.name) {
+        reserve(relations, "index", table.schemaName, option.name)
+      }
+    }
+  }
+  for (const item of [...domains.values(), ...enums.values()]) reserve(types, item.kind, item.schemaName, item.name)
   return {
     dialect: "postgres",
     enums: [...enums.values()],

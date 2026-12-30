@@ -23,6 +23,9 @@ export const incompleteInsert = ({ id, ast }: QueryScope): QueryAnalysis["incomp
 export const assertComplete = (analysis: QueryAnalysis): void => {
   const missing = analysis.incompleteInsert
   if (missing) throw new Error(`Missing required insert columns for '${missing.table}': ${missing.columns.join(", ")}`)
+  if (analysis.nullableObjectKey) {
+    throw new Error(`${analysis.nullableObjectKey} requires a non-null key after joins. Exclude NULL keys with WHERE or FILTER.`)
+  }
   // Query.column is an explicitly unqualified SQL name, including in DDL expressions.
   const unresolved = analysis.dependencies.find(({ source, sourceScope }) => source !== "" && sourceScope === undefined)
   if (unresolved) throw new Error(`Unbound source '${unresolved.source}' for column '${unresolved.column}'`)

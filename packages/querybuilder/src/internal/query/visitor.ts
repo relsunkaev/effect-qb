@@ -6,7 +6,10 @@ import type { Plan, SourceLike } from "./plan.js"
 
 type QueryAst = Ast.Ast<Record<string, unknown>, string, Ast.QueryStatement>
 type Source = Extract<SourceLike, { readonly kind: string }>
-type Cte = Extract<Source, { readonly kind: "cte" }> & { readonly [Ast.RecursiveId]?: symbol }
+export type Cte = Extract<Source, { readonly kind: "cte" }> & {
+  readonly [Ast.RecursiveId]?: symbol
+  readonly [Ast.RecursiveRestrictions]?: ReadonlySet<string>
+}
 export const isRecursiveReference = (entry: Cte): entry is Cte & { readonly [Ast.RecursiveId]: symbol } =>
   !entry.recursive && entry[Ast.RecursiveId] !== undefined
 type SourceClause = Ast.FromClause | Ast.JoinClause
@@ -31,7 +34,7 @@ export const structuredSource = (source: unknown): Source | undefined =>
 
 /** CTEs owned directly by a statement, excluding nested query scopes. */
 export const directCtes = (ast: QueryAst): readonly Cte[] => {
-  const definitions = new Set<Cte>()
+  const definitions = new Set<Cte>(ast.effectCtes)
   eachSource(ast, ({ source }) => {
     const definition = structuredSource(source)
     if (definition?.kind === "cte") definitions.add(definition)
@@ -60,6 +63,7 @@ export const registerCtes = <Scope>(
 }
 
 export interface QueryScope {
+  readonly plan: Plan.Any
   readonly id: number
   readonly ast: QueryAst
   readonly parent: QueryScope | undefined
@@ -108,7 +112,9 @@ export const expressionChildren = (
   }
   switch (node.kind) {
     case "function":
-      for (const arg of node.args) expression(arg)
+      // The first argument is a SQL field keyword, never a parameter.
+      if (node.name === "extract") expression(node.args[1])
+      else for (const arg of node.args) expression(arg)
       break
     case "case":
       for (const branch of node.branches) {
@@ -144,9 +150,10 @@ export const expressionWalker = (
 }
 
 /** Visit every occurrence, sharing CTE definitions only within their lexical scope. */
-export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
+export const visitQuery = (root: Plan.Any, visitor: QueryVisitor, recursiveOwner?: symbol): void => {
   const active = new Set<Plan.Any>()
   const recursive = new Set<symbol>()
+  if (recursiveOwner) recursive.add(recursiveOwner)
   const rootCtes = new Map<string, Plan.Any>()
   let rootScope: QueryScope
   let nextScope = 0
@@ -160,10 +167,10 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
     active.add(plan)
     const ast: QueryAst = plan[Ast.TypeId]
     const aliases = new Set<string>()
-    const scope = { id: nextScope++, ast, parent, aliases }
+    const scope = { id: nextScope++, plan, ast, parent, aliases }
     if (plan === root) rootScope = scope
     const definitions: { cte: Cte, owner: QueryScope }[] = []
-    const entries: Cte[] = []
+    const entries: Cte[] = [...ast.effectCtes ?? []]
     eachSource(ast, ({ source }) => {
       const entry = structuredSource(source)
       if (entry?.kind !== "cte") return
@@ -182,7 +189,9 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
     const nested = (child: Plan.Any) => walk(child, scope, new Map(visibleCtes))
     const expression = expressionWalker((value, node, windowCall) => {
       if (visitor.expression?.(scope, value, node, windowCall) === false) return false
-      if (node.kind === "literal" && !ast.ddl) visitor.parameter?.(scope)
+      // SQL NULL is inlined. A non-null JSON value can itself be JSON null.
+      if (node.kind === "literal" && !ast.ddl &&
+        (node.value !== null || value[Expression.TypeId].nullability === "never")) visitor.parameter?.(scope)
       if (node.kind === "parameter") visitor.parameter?.(scope, node.value.name)
     }, (query) => nested(query.plan))
     const selection = (fields: Record<string, unknown>): void => {

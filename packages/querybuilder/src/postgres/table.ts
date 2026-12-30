@@ -1,4 +1,6 @@
 import * as BaseTable from "../internal/table.js"
+import { validateDdlExpression, type ValidDdlExpression } from "../internal/ddl-validation.js"
+import type { TableFieldMap } from "../internal/schema-derivation.js"
 import type { TableOptionSpec } from "../internal/table-options.js"
 
 export type {
@@ -25,9 +27,11 @@ type IndexKeyOptions = {
 type IndexKeyInput<Table extends BaseTable.SchemaTableDefinition = BaseTable.SchemaTableDefinition> =
   | {
       readonly column: BaseTable.TableColumn<Table>
+      readonly expression?: never
     } & IndexKeyOptions
   | {
       readonly expression: BaseTable.DdlExpressionLike
+      readonly column?: never
     } & IndexKeyOptions
 
 type EmptyIndexKeyOperatorClass<Key> = Key extends { readonly operatorClass: infer OperatorClass extends string }
@@ -61,8 +65,11 @@ type WithKeys<Spec extends IndexSpec, Keys extends IndexKeys> = Extract<Omit<Spe
   readonly keys: { readonly [I in keyof Keys]: NormalizedIndexKey<Keys[I]> }
 }, IndexSpec>
 
-const normalizeIndexKey = (table: BaseTable.SchemaTableDefinition, key: IndexKeyInput): BaseTable.IndexKeySpec =>
-  "expression" in key
+const normalizeIndexKey = (table: BaseTable.SchemaTableDefinition, key: IndexKeyInput): BaseTable.IndexKeySpec => {
+  if ((key.expression === undefined) === (key.column === undefined)) {
+    throw new TypeError("An index key needs exactly one column or expression")
+  }
+  return key.expression !== undefined
     ? {
         kind: "expression",
         expression: key.expression,
@@ -79,6 +86,7 @@ const normalizeIndexKey = (table: BaseTable.SchemaTableDefinition, key: IndexKey
         operatorClass: key.operatorClass,
         collation: key.collation
       }
+}
 
 /** Adds a Postgres constraint or index name to a standard table option. */
 export const named = <const Name extends string>(
@@ -166,15 +174,17 @@ export const include = <
 
 /** Adds a Postgres partial-index predicate to a standard index option. */
 export const indexPredicate = <Predicate extends BaseTable.DdlExpressionLike>(
-  predicate: Predicate
-) =>
-  <Spec extends IndexSpec, TableContext extends BaseTable.SchemaTableDefinition>(
+  predicate: Predicate & ValidDdlExpression<NoInfer<Predicate>, TableFieldMap, string, "predicate">
+) => {
+  validateDdlExpression(predicate, undefined, undefined, "predicate")
+  return <Spec extends IndexSpec, TableContext extends BaseTable.SchemaTableDefinition>(
     option: BaseTable.TableOption<Spec, TableContext>
   ): BaseTable.TableOption<Spec & { readonly predicate: Predicate }, TableContext> =>
     BaseTable.mapOption(option, (spec) => ({
       ...spec,
       predicate
     } as Spec & { readonly predicate: Predicate }))
+}
 
 /** Replaces standard index columns with a single Postgres index key. */
 export const key = <

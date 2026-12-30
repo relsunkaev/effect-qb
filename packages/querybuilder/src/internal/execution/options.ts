@@ -46,20 +46,27 @@ export const withTracing = (name = "effect-qb.query") =>
   <E extends Configurable>(executor: E): E =>
     executor[Config].configure((settings) => ({ ...settings, spanName: name })) as E
 
+// Infer E from the incoming executor. Inferring it again through the policy's
+// return type compares every overload of the executor during pipe composition.
 /** Require a predicate over analyzed plans to pass before any driver call. */
 export const withPolicy = (allow: ExecutionPolicy, name = "custom") =>
-  <E extends Configurable>(executor: E): Guarded<E> =>
+  <E extends Configurable>(executor: E): NoInfer<Guarded<E>> =>
     executor[Config].configure((settings) => ({
       ...settings,
       policies: [...settings.policies, { name, allow }]
     })) as Guarded<E>
 
 /** Reject writes, DDL, transaction control, row locks and opaque fragments. */
-export const readOnly = <E extends Configurable>(executor: E): Guarded<E, true> =>
+export const readOnly = <E extends Configurable>(executor: E): NoInfer<Guarded<E, true>> =>
   withPolicy(
     (query) => !query.opaque && query.capabilities.every((capability) => capability === "read"),
     "readOnly"
   )(executor) as Guarded<E, true>
+
+const filterMutations = withPolicy(
+  (query) => query.unboundedMutations.every(mutation => mutation.allowAllRows === true),
+  "requireMutationFilter"
+)
 
 /**
  * Reject each TRUNCATE or unfiltered UPDATE / DELETE, including nested
@@ -67,7 +74,5 @@ export const readOnly = <E extends Configurable>(executor: E): Guarded<E, true> 
  * Recognizes empty filters and simple tautologies over stable operands. A passing
  * predicate can still match every row, depending on the data or SQL functions.
  */
-export const requireMutationFilter = withPolicy(
-  (query) => query.unboundedMutations.every(mutation => mutation.allowAllRows === true),
-  "requireMutationFilter"
-)
+export const requireMutationFilter = <E extends Configurable>(executor: E): NoInfer<Guarded<E, false, true>> =>
+  filterMutations(executor) as Guarded<E, false, true>

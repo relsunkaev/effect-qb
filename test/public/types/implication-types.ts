@@ -13,14 +13,14 @@ const posts = Std.Table.make("posts", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey),
   userId: Std.Column.uuid(),
   status: Std.Column.text(),
-  title: Std.Column.text().pipe(Std.Column.nullable),
+  title: Std.Column.text().pipe(Std.Column.nullable, Std.Column.exactStringEquality),
   publishedAt: Std.Column.datetime().pipe(Std.Column.nullable)
 })
 
 const articles = Std.Table.make("articles", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey),
-  status: PgColumn.custom(Schema.Literals(["draft", "published", "archived"]), Std.Type.text()),
-  previousStatus: PgColumn.custom(Schema.Literals(["draft", "published", "archived"]), Std.Type.text())
+  status: PgColumn.custom(Schema.Literals(["draft", "published", "archived"]), Std.Type.text()).pipe(Std.Column.exactStringEquality),
+  previousStatus: PgColumn.custom(Schema.Literals(["draft", "published", "archived"]), Std.Type.text()).pipe(Std.Column.exactStringEquality)
 })
 
 const articleStatusText = Cast.to(articles.status, Std.Type.text())

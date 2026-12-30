@@ -1,16 +1,16 @@
-import * as Schema from "effect/Schema"
 import * as Expression from "../scalar.js"
 import * as Table from "../table.js"
+import { columnPredicateKey } from "../predicate/runtime.js"
 import * as Query from "../query/plan.js"
 import { isAggregateCall, type Any as ExpressionNode, type Subquery } from "../expression-ast.js"
 import { groupingKeyOfExpression } from "../grouping-key.js"
 import { expressionChildren, expressionNode, expressionWalker, structuredSource, visitQuery, type QueryScope } from "../query/visitor.js"
 import type * as QueryAst from "../query/ast.js"
 import type { RenderState, SqlDialect, RenderedAst } from "../dialect.js"
-import { flattenSelection, type FlattenedProjection, type Projection } from "../projections.js"
+import { flattenSelection, setProjectionPath, type FlattenedProjection, type Projection } from "../projections.js"
+import { assignmentInput } from "../coercion/assignment-input.js"
 import { compileDriverEncoder, renderSelectSql } from "../runtime/driver-value-mapping.js"
 import { resultTypes } from "../runtime/branch-type.js"
-import { normalizeDbValue } from "../runtime/normalize.js"
 import { expressionDriverContext } from "./common-expression.js"
 import { renderNestedQuery, renderSqliteOperand } from "./query-scope.js"
 import { quoteColumn } from "./source-context.js"
@@ -25,15 +25,56 @@ export const renderSetQuery: SqlDialect["renderQueryAst"] = (ast, state, dialect
   const operand = (plan: Query.Plan.Any) => dialect.name === "sqlite"
     ? renderSqliteOperand(plan, { ...state, projection: "server" }, dialect).sql
     : `(${renderNestedQuery(plan, state, dialect).sql})`
-  const parts = [operand(ast.setBase as Query.Plan.Any)]
+  const projections = selectionProjections(flattenSelection(ast.select))
+  const alignedOperand = (
+    plan: Query.Plan.Any, types: QueryAst.SetOperationClause["types"], order?: readonly number[], base = false
+  ) => {
+    const input = Query.getAst(plan)
+    // A nested all-NULL compound is already text by the time PostgreSQL
+    // combines it with another query. Cast at the boundary, even if ordered.
+    if (!order) {
+      if (dialect.name !== "postgres" || input.kind !== "set" ||
+        !resultTypes(input).some((field, i) => field.dbType.family === "null" && types[i]!.family !== "null")) {
+        return operand(plan)
+      }
+      order = types.map((_, i) => i)
+    }
+    // A simple projection can be permuted directly. This keeps recursive
+    // references at the top level and preserves inferred parameter types.
+    if (input.kind === "select" && !input.groupBy.length && !input.orderBy.length) {
+      const fields = flattenSelection(input.select)
+      const select: Record<string, Query.SelectionShape> = {}
+      for (const i of order) setProjectionPath(select, fields[i]!.path, fields[i]!.expression)
+      return operand(Query.updatePlan(plan, { ast: { select }, additionalRequired: [] }))
+    }
+    // An operand can group or order by ordinal, or contain its own set.
+    // Keep it intact and permute its columns in a separate SELECT. Private
+    // ordinal names avoid collisions from case folding of explicit aliases.
+    const sql = renderNestedQuery(plan, state, dialect).sql
+    const names = order.map((_, i) => `c${i}`)
+    const inputTypes = resultTypes(input)
+    const fields = order.map((i, position) => {
+      const target = types[position]!
+      const column = dialect.name === "postgres" && inputTypes[i]!.dbType.family === "null" && target.family !== "null"
+        ? `cast(${names[i]} as ${postgresParameterType(target)})` : names[i]!
+      return base ? `${column} as ${dialect.quoteIdentifier(projections[position]!.alias)}` : column
+    }).join(", ")
+    if (dialect.name === "sqlite") {
+      let alias = "qb_aligned"
+      while (sql.toLowerCase().includes(alias)) alias += "_"
+      return `select * from (with ${alias}(${names.join(", ")}) as (${sql}) select ${fields} from ${alias})`
+    }
+    return `(select ${fields} from (${sql}) as qb_aligned(${names.join(", ")}))`
+  }
+  const parts = [alignedOperand(ast.setBase as Query.Plan.Any, ast.setOperations![0]!.types, undefined, true)]
   for (const entry of ast.setOperations ?? []) {
     if ((dialect.name === "standard" || dialect.name === "sqlite") && entry.all && entry.kind !== "union") {
       throw new Error(`Unsupported ${dialect.name} set operator all variant`)
     }
-    parts.push(entry.kind + (entry.all ? " all" : ""), operand(entry.query as Query.Plan.Any))
+    parts.push(entry.kind + (entry.all ? " all" : ""),
+      alignedOperand(entry.query as Query.Plan.Any, entry.types, entry.order))
   }
   const sql = parts.join(" ")
-  const projections = selectionProjections(flattenSelection(ast.select))
   if (state.projection === "server") return { sql, projections }
 
   // The result aliases are already resolved and must bypass physical casing.
@@ -94,13 +135,8 @@ const renderUnnest = (
       dialect: dialect.name, valueMappings: state.valueMappings,
       dbType, nullable, driverValueMapping, runtimeSchema: column.schema
     })
-    const accepts = Schema.is(column.schema)
-    const decode = Schema.decodeUnknownSync(column.schema as Schema.Codec<unknown, unknown>)
-    const encoded = values.map(value => {
-      if (value === null && nullable) return null
-      const input = accepts(value) ? value : decode(normalizeDbValue(dbType, value))
-      return encode(input, false).sql
-    })
+    const input = assignmentInput(dbType, column.schema, nullable)
+    const encoded = values.map(value => encode(input(value), false).sql)
     return { dbType, values: encoded }
   })
   if (dialect.name === "postgres") {
@@ -142,10 +178,10 @@ export const renderInsertSource = (
   return `(${names}) values ${rows}`
 }
 
-// An untyped PostgreSQL SELECT parameter becomes text before an outer query
-// can infer its type. Preserve numeric comparisons and dates across that
-// boundary, including VALUES sources lowered to UNION ALL. JS numbers use
-// float8 to avoid the precision loss of float4 or integral truncation.
+// An untyped SELECT parameter can become text before an outer query
+// can infer its type. In particular, MySQL validates numeric RANGE frames
+// before binding the parameters in a derived table. Preserve JS double
+// precision for computed columns, including VALUES lowered to UNION ALL.
 export const renderProjectedExpression = (
   expression: Expression.Any,
   state: RenderState,
@@ -153,10 +189,13 @@ export const renderProjectedExpression = (
   target?: "client"
 ): string => {
   const sql = dialect.renderExpression(expression, state, dialect, target)
-  if (dialect.name !== "postgres") return sql
+  if (dialect.name !== "postgres" && (dialect.name !== "mysql" || target === "client")) return sql
   const ast = expressionNode(expression)
   if (ast.kind !== "literal") return sql
   const { kind } = expression[Expression.TypeId].dbType
+  if (dialect.name === "mysql") {
+    return typeof ast.value === "number" && (kind === "real" || kind === "double") ? `cast(${sql} as double)` : sql
+  }
   if (typeof ast.value === "number" && (kind === "real" || kind === "float8")) return `cast(${sql} as float8)`
   if (ast.value instanceof Date && kind === "timestamp") return `cast(${sql} as timestamp)`
   return sql
@@ -181,7 +220,7 @@ const referencesExcluded = (value: Expression.Any): boolean => {
 // a grouped query, as can subqueries aggregating only this SELECT's columns.
 export const validateGrouping = (ast: StatementAst, fields: readonly FlattenedProjection[]): void => {
   const local = (name: string) => ast.kind !== "select" || name === ast.from?.tableName || ast.joins.some(join => join.tableName === name)
-  const correlated = (subquery: Subquery, check?: (value: Expression.Any) => void): boolean => {
+  const correlated = (subquery: Pick<Subquery, "plan" | "visitQuery">, check?: (value: Expression.Any) => void): boolean => {
     let grouped = false
     subquery.visitQuery(subquery.plan, {
       expression(scope, value, node, windowCall) {
@@ -266,6 +305,13 @@ export const validateGrouping = (ast: StatementAst, fields: readonly FlattenedPr
     !ast.distinctOn?.some(containsAggregate) &&
     !ast.orderBy.some(({ value }) => containsAggregate(value))) return
   const keys = new Set(ast.groupBy.map(groupingKeyOfExpression))
+  const determined = (name: string) => {
+    const source = ast.from?.tableName === name ? ast.from.source : ast.joins.find(join => join.tableName === name)?.source
+    const base = source as Table.AnyTable | undefined
+    const table = base?.[Table.TypeId]
+    return table?.primaryKey?.length && table.primaryKey.every(key => keys.has(`column:${columnPredicateKey(name, key)}`)) &&
+      !base?.[Table.OptionsSymbol].some(option => option.kind === "primaryKey" && option.deferrable)
+  }
   const check = (value: Expression.Any | undefined): void => {
     if (!value) return
     const node = expressionNode(value)
@@ -289,7 +335,7 @@ export const validateGrouping = (ast: StatementAst, fields: readonly FlattenedPr
     }
     if (keys.size && keys.has(groupingKeyOfExpression(value))) return
     if (node.kind === "column") {
-      if (!local(node.tableName)) return
+      if (!local(node.tableName) || determined(node.tableName)) return
       throw new Error(`Column '${node.tableName}.${node.columnName}' must appear in GROUP BY or an aggregate`)
     }
     expressionChildren(node, check, subquery => correlated(subquery, check))
@@ -300,32 +346,104 @@ export const validateGrouping = (ast: StatementAst, fields: readonly FlattenedPr
   for (const { value } of ast.orderBy) check(value)
 }
 
+type DistinctOrder = readonly (number | undefined)[]
+
+// ORDER BY and DISTINCT ON resolve a bare output name before an input
+// column. Qualified columns must still match the actual projected value.
+const validateDistinctOrdering = (
+  ast: StatementAst,
+  fields: readonly FlattenedProjection[],
+  dialect: SqlDialect
+): DistinctOrder | undefined => {
+  const key = (value: Expression.Any) => {
+    const node = expressionNode(value)
+    if (node.kind === "column" && !node.tableName) {
+      const alias = fields.find(field => field.alias === node.columnName)
+      if (alias) return groupingKeyOfExpression(alias.expression)
+      const matches = (candidate: Expression.Any) => {
+        const input = expressionNode(candidate)
+        return input.kind === "column" && input.tableName && input.columnName === node.columnName
+      }
+      value = fields.find(field => matches(field.expression))?.expression ?? ast.distinctOn?.find(matches) ??
+        ast.orderBy.find(term => matches(term.value))?.value ?? value
+    }
+    return groupingKeyOfExpression(value)
+  }
+  if (ast.distinctOn?.length) {
+    const all = new Set(ast.distinctOn.map(key))
+    const missing = new Set(all)
+    for (const { value } of ast.orderBy) {
+      if (!missing.size) break
+      const current = key(value)
+      if (!all.has(current)) {
+        throw new Error("distinctOn(...) expressions must match the leftmost orderBy(...) expressions")
+      }
+      missing.delete(current)
+    }
+    return
+  }
+  if (dialect.name !== "postgres" && dialect.name !== "mysql") return
+  const projected = new Map(fields.map((field, index) => [groupingKeyOfExpression(field.expression), index + 1]))
+  const slots: (number | undefined)[] = []
+  for (const { value } of ast.orderBy) {
+    const slot = projected.get(key(value))
+    slots.push(slot)
+    if (slot !== undefined) continue
+    if (dialect.name === "postgres") {
+      throw new TypeError("SELECT DISTINCT requires each ORDER BY expression to be selected")
+    }
+    // An ORDER BY calculation may reference only projected local columns.
+    // A correlated SELECT contributes its outer references, not its own rows.
+    const check = (child: Expression.Any, node: ExpressionNode, scope?: QueryScope) => {
+      if (node.kind !== "column") return
+      for (; scope; scope = scope.parent) if (scope.aliases.has(node.tableName)) return
+      if ((!node.tableName || ast.from?.tableName === node.tableName || ast.joins.some(join => join.tableName === node.tableName)) &&
+        !projected.has(key(child))) {
+        throw new TypeError("SELECT DISTINCT requires ORDER BY columns to be selected")
+      }
+    }
+    expressionWalker((child, node) => check(child, node), subquery => {
+      subquery.visitQuery(subquery.plan, { expression: (scope, child, node) => check(child, node, scope) })
+    })(value)
+  }
+  return slots
+}
+
 export const renderSelectionList = (
   ast: StatementAst,
   state: RenderState,
   dialect: SqlDialect
-): RenderedAst => {
+): RenderedAst & { readonly distinctOrder?: DistinctOrder } => {
   const flattened = flattenSelection(ast.select)
+  if (ast.kind === "select" && !flattened.length && (dialect.name === "sqlite" || dialect.name === "mysql")) {
+    throw new TypeError("SELECT requires at least one field in this dialect")
+  }
+  const slots = ast.distinct && ast.orderBy.length ? validateDistinctOrdering(ast, flattened, dialect) : undefined
+  const mapped = slots && new Set<number>()
   validateGrouping(ast, flattened)
   const projections = selectionProjections(flattened)
-  const sql = flattened.map(({ expression, alias }) => {
+  const sql = flattened.map(({ expression, alias }, index) => {
     const value = renderProjectedExpression(expression, state, dialect, state.projection === "server" ? undefined : "client")
     // Driver transport belongs only at the result boundary. Derived columns,
     // views and insert-select rows must retain database-native values.
     const selected = state.projection === "server" ? value
       : renderSelectSql(value, expressionDriverContext(expression, state, dialect))
+    if (selected !== value) mapped?.add(index + 1)
     return `${selected} as ${dialect.quoteIdentifier(alias)}`
   }).join(", ")
-  return {
-    sql,
-    projections
+  // A mapped output (e.g. upper(label)) no longer matches its source column
+  // in a plain DISTINCT. Sort by the projection only for rewritten terms.
+  if (mapped?.size && slots) {
+    return { sql, projections, distinctOrder: slots.map(slot => slot && mapped.has(slot) ? slot : undefined) }
   }
+  return { sql, projections }
 }
 
 export const renderSelectClauses = (
   ast: QueryAst.Ast<Record<string, unknown>, any, QueryAst.QueryStatement>,
   state: RenderState,
-  dialect: SqlDialect
+  dialect: SqlDialect,
+  distinctOrder?: DistinctOrder
 ): readonly string[] => {
   const clauses: string[] = []
   if (ast.from) {
@@ -349,7 +467,30 @@ export const renderSelectClauses = (
     clauses.push(`having ${ast.having.map((entry: QueryAst.HavingClause) => dialect.renderExpression(entry.predicate, state, dialect)).join(" and ")}`)
   }
   if (ast.orderBy.length > 0) {
-    clauses.push(`order by ${ast.orderBy.map((entry: QueryAst.OrderByClause) => `${dialect.renderExpression(entry.value, state, dialect)} ${entry.direction}`).join(", ")}`)
+    clauses.push(`order by ${ast.orderBy.map((entry: QueryAst.OrderByClause, index) => {
+      // Render even when using an ordinal so the original binding is validated.
+      const sql = dialect.renderExpression(entry.value, state, dialect)
+      return `${distinctOrder?.[index] ?? sql} ${entry.direction}`
+    }).join(", ")}`)
+  }
+  for (const operand of [ast.limit, ast.offset]) {
+    if (!operand) continue
+    const state = operand[Expression.TypeId]
+    if (state.kind !== "scalar" || Object.keys(state.dependencies).some(name =>
+      name === ast.from?.tableName || ast.joins.some(join => join.tableName === name))) {
+      throw new TypeError("LIMIT and OFFSET cannot depend on the current row")
+    }
+    const node = expressionNode(operand)
+    if (dialect.name === "mysql" && node.kind !== "literal" && node.kind !== "parameter") {
+      throw new TypeError("MySQL LIMIT and OFFSET require parameters or integer literals")
+    }
+    if (node.kind === "literal" && typeof node.value === "number" && !Number.isFinite(node.value)) {
+      throw new RangeError("Expected a finite numeric value")
+    }
+    if (node.kind === "literal" && typeof node.value === "number" &&
+      (!Number.isSafeInteger(node.value) || dialect.name !== "sqlite" && node.value < 0)) {
+      throw new RangeError("Invalid LIMIT or OFFSET for this dialect")
+    }
   }
   if (ast.limit) {
     clauses.push(`limit ${dialect.renderExpression(ast.limit, state, dialect)}`)

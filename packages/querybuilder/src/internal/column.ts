@@ -1,9 +1,12 @@
-import type { WithoutStoredJson, WithStoredJson } from "./json/storage.js"
-import type * as Brand from "effect/Brand"
+import { assertPostgresParameters, type PostgresParameters, type PostgresTypeParameters, validatePostgresType } from "./ddl-parameters.js"
+import { validateDdlExpression, type ComputedState, type MatchingCustomCast, type ValidDdlExpression } from "./ddl-validation.js"
+import type { TableFieldMap } from "./schema-derivation.js"
+import type { WithoutStoredJson } from "./json/storage.js"
+import type { MappedWrite, WithColumnCodec } from "./query/preserved-write.js"
 import * as Schema from "effect/Schema"
 
 import * as Expression from "./scalar.js"
-import type { CanCastDbType } from "./datatypes/lookup.js"
+import type { AssignableExpression, AssignmentFeature } from "./coercion/assignment.js"
 import {
   BigIntStringSchema,
   InstantStringSchema,
@@ -25,6 +28,10 @@ import {
   type AnyColumnDefinition,
   type BaseSelectType,
   type BoundColumn,
+  type BrandIdentity,
+  type BrandedValue,
+  type BrandState,
+  type ColumnBrand,
   BoundColumnTypeId,
   ColumnTypeId,
   type DdlExpression,
@@ -38,29 +45,33 @@ import {
   type IsNullable,
   type IsPrimaryKey,
   makeColumnDefinition,
+  type PreserveChecks,
   type ReferencesOf,
   remapColumnDefinition,
   type SelectType,
   type UpdateType
 } from "./column-state.js"
 import type { ExpressionRequirements } from "./query/plan-types.js"
-import type { NonEmptyStringInput } from "./table-options.js"
+import type { ForeignKeyTargets, NonEmptyStringInput, ReferenceStorage, ValidDeferral } from "./table-options.js"
 
 type ReferentialAction = "noAction" | "restrict" | "cascade" | "setNull" | "setDefault"
 
-/** A scalar codec does not change the referenced SQL column type. */
-type ReferenceDb<Column extends AnyColumnDefinition, Db = Column[typeof ColumnTypeId]["dbType"]> =
-  Db extends Expression.DbType.Json<any, any> ? Db :
-    Db extends Expression.DbType.Any ? WithoutStoredJson<Db> : never
+// A codec, input validation, or DDL size annotation does not change
+// the SQL type's equality operator used by a foreign key.
+type InputKeys = "inputLength" | "inputPrecision" | "inputScale" | "__effect_qb_strict_input__" | "__effect_qb_ddl_feature__"
+type Unqualified<Db> = [Extract<keyof Db, InputKeys>] extends [never] ? Db : Omit<Db, InputKeys>
+type ReferenceDb<Column extends AnyColumnDefinition, Db = ReferenceStorage<Column[typeof ColumnTypeId]["dbType"]>> =
+  Db extends Expression.DbType.Json<any, any> ? Unqualified<Db> :
+    Db extends Expression.DbType.Any ? Unqualified<WithoutStoredJson<Db>> : Db
 
-type CompatibleReference<
+export type CompatibleReference<
   Self extends AnyColumnDefinition,
   Target extends AnyBoundColumn
 > = [ReferenceDb<Self>] extends [ReferenceDb<Target>]
   ? [ReferenceDb<Target>] extends [ReferenceDb<Self>]
     ? Self
     : never
-  : never
+  : [ReferenceDb<Target>] extends [ForeignKeyTargets<ReferenceDb<Self>>] ? Self : never
 
 type NullableSelect<Select> = Select | null
 
@@ -103,8 +114,8 @@ type UniqueColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   ReferencesOf<Column>
 > & PreserveColumnModifiers<Column>
 
-type IndexedColumn<Column extends AnyColumnDefinition> = Column & {
-  readonly metadata: { readonly index: ColumnIndexOptions }
+export type IndexedColumn<Column extends AnyColumnDefinition, Options extends ColumnIndexOptions = ColumnIndexOptions> = Column & {
+  readonly metadata: { readonly index: Options }
 }
 
 // Keep exported declarations independent of the expression tree's private symbols.
@@ -112,10 +123,11 @@ type DdlDialect<Value> = Value extends Expression.Any
   ? string extends Value[Expression.TypeId]["dialect"] ? never : Exclude<Value[Expression.TypeId]["dialect"], "standard">
   : never
 
-type DdlRequirements<Value> = [ExpressionRequirements<Value> | DdlDialect<Value>] extends [never]
+type DdlRequirements<Value, Column, Requirements = ExpressionRequirements<Value> | AssignmentFeature<Column, Value>> =
+  [Requirements | DdlDialect<Value>] extends [never]
   ? {}
   : {
-      readonly __effect_qb_ddl_requirements__?: ExpressionRequirements<Value>
+      readonly __effect_qb_ddl_requirements__?: Requirements
       readonly __effect_qb_ddl_dialect__?: DdlDialect<Value>
     }
 
@@ -130,7 +142,7 @@ type HasDefaultColumn<Column extends AnyColumnDefinition, Value extends DdlExpre
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>
-> & PreserveColumnModifiers<Column, true> & DdlRequirements<Value>
+> & PreserveColumnModifiers<Column, true> & DdlRequirements<Value, Column> & ComputedState<Value, "default">
 
 type DdlTypedColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   SelectType<Column>,
@@ -149,7 +161,7 @@ type DriverValueMappedColumn<Column extends AnyColumnDefinition> = ColumnDefinit
   SelectType<Column>,
   InsertType<Column>,
   UpdateType<Column>,
-  Column[typeof ColumnTypeId]["dbType"],
+  MappedWrite<Column[typeof ColumnTypeId]["dbType"]>,
   IsNullable<Column>,
   HasDefault<Column>,
   IsGenerated<Column>,
@@ -170,7 +182,7 @@ type GeneratedColumn<Column extends AnyColumnDefinition, Value extends DdlExpres
   IsPrimaryKey<Column>,
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>
-> & PreserveColumnModifiers<Column, true> & DdlRequirements<Value>
+> & PreserveColumnModifiers<Column, true> & DdlRequirements<Value, Column> & ComputedState<Value, "generated">
 
 const identityKinds = ["int", "int2", "int4", "int8", "integer", "smallint", "bigint"] as const
 
@@ -190,15 +202,13 @@ type IdentityColumn<Column extends AnyColumnDefinition, Generation extends "alwa
 type CompatibleColumnExpression<
   Column extends AnyColumnDefinition,
   Value extends Expression.Any
-> = [Expression.RuntimeOf<Value>] extends [SelectType<Column>]
-  ? Column
-  : CanCastDbType<
-      Expression.DbTypeOf<Value>,
-      Column[typeof ColumnTypeId]["dbType"],
-      Column[typeof ColumnTypeId]["dbType"]["dialect"]
-    > extends true
-    ? Column
-    : never
+> = AssignableExpression<Column, Value> extends true
+  ? Column["metadata"]["dbType"] extends { readonly textSearchConfig: infer Expected }
+    ? Expression.DbTypeOf<Value> extends { readonly textSearchConfig: infer Actual }
+      ? [Actual & Expected] extends [never] ? never : Column
+      : Column
+    : Column
+  : MatchingCustomCast<Column, Value>
 
 type CompatibleDdlExpression<
   Column extends AnyColumnDefinition,
@@ -223,6 +233,7 @@ type ReferencingColumn<
 
 type ForeignKeyOptions<Target extends AnyBoundColumn> = {
   readonly target: () => Target
+  readonly strictActions?: boolean
   readonly name?: string
   readonly onUpdate?: ReferentialAction
   readonly onDelete?: ReferentialAction
@@ -253,12 +264,14 @@ type NonEmptyIndexCollationInput<Options> = Options extends { readonly collation
   ? NonEmptyStringInput<Collation> extends never ? never : unknown
   : unknown
 
-type NonEmptyIndexMetadataInput<Options> =
+export type NonEmptyIndexMetadataInput<Options> =
   & NonEmptyOptionNameInput<Options>
   & NonEmptyIndexMethodInput<Options>
   & NonEmptyIndexIncludeInput<Options>
   & NonEmptyIndexOperatorClassInput<Options>
   & NonEmptyIndexCollationInput<Options>
+  & (Options extends { readonly predicate: infer Predicate }
+      ? ValidDdlExpression<Predicate, TableFieldMap, string, "predicate"> : unknown)
 
 type SchemaCompatibleColumn<
   Column extends AnyColumnDefinition,
@@ -281,7 +294,7 @@ type ColumnWithSchema<
   ColumnSchemaOutput<Column, SchemaType>,
   ColumnSchemaOutput<Column, SchemaType>,
   ColumnSchemaOutput<Column, SchemaType>,
-  WithStoredJson<Column[typeof ColumnTypeId]["dbType"], Schema.Codec.Encoded<SchemaType>, Schema.Schema.Type<SchemaType>>,
+  WithColumnCodec<Column[typeof ColumnTypeId]["dbType"], SchemaType>,
   IsNullable<Column>,
   HasDefault<Column>,
   IsGenerated<Column>,
@@ -291,42 +304,39 @@ type ColumnWithSchema<
   Column[typeof ColumnTypeId]["dependencies"]
 > & PreserveColumnModifiers<Column>
 
-type BrandNameOf<Column extends AnyBoundColumn> =
-  `${Column[typeof BoundColumnTypeId]["tableName"]}.${Column[typeof BoundColumnTypeId]["columnName"]}`
-
-type BrandedValue<
-  Value,
-  BrandName extends string
-> = [Extract<Value, null | undefined>] extends [never]
-  ? Value & Brand.Brand<BrandName>
-  : Exclude<Value, null | undefined> & Brand.Brand<BrandName> | Extract<Value, null | undefined>
-
-type BrandMetadata<Column extends AnyColumnDefinition> = PreserveColumnModifiers<Column> & {
-  readonly metadata: { readonly brand: true }
-}
+type BrandMetadata<Column extends AnyColumnDefinition, Brand extends ColumnBrand> =
+  PreserveColumnModifiers<Column> & { readonly metadata: { readonly brand: Brand } }
 
 /** Carry inline modifiers through remapping, replacing SQL requirements when the expression changes. */
-export type PreserveColumnModifiers<Column extends AnyColumnDefinition, ReplaceDdl extends boolean = false> =
-  (Column["metadata"]["brand"] extends true ? { readonly metadata: { readonly brand: true } } : {}) &
+export type PreserveColumnModifiers<
+  Column extends AnyColumnDefinition,
+  ReplaceDdl extends boolean = false,
+  ReplaceChecks extends boolean = false
+> =
+  (ReplaceChecks extends true ? {} : PreserveChecks<Column>) &
+  (Column["metadata"]["brand"] extends ColumnBrand ? { readonly metadata: { readonly brand: Column["metadata"]["brand"] } } : {}) &
   (Column["metadata"] extends { readonly uniqueConstraint: infer Options }
     ? { readonly metadata: { readonly uniqueConstraint: Options } } : {}) &
-  (Column["metadata"] extends { readonly index: ColumnIndexOptions }
-    ? { readonly metadata: { readonly index: ColumnIndexOptions } } : {}) &
+  (Column["metadata"] extends { readonly index: infer Options extends ColumnIndexOptions }
+    ? { readonly metadata: { readonly index: Options } } : {}) &
   (ReplaceDdl extends true ? {}
     : Column["metadata"] extends { readonly identity: infer Identity }
       ? { readonly metadata: { readonly identity: Identity } }
       : Column["metadata"]["defaultValue"] extends undefined
         ? { readonly metadata: { readonly defaultValue?: never } }
-      : "__effect_qb_ddl_requirements__" extends keyof Column
-        ? Pick<Column, Extract<keyof Column, "__effect_qb_ddl_requirements__" | "__effect_qb_ddl_dialect__">>
-        : {})
+      : Pick<Column, Extract<"__effect_qb_ddl_requirements__" | "__effect_qb_ddl_dialect__" | "__effect_qb_computed__", keyof Column>>)
 
 type BrandedBoundColumn<
-  Column extends AnyBoundColumn
+  Column extends AnyBoundColumn,
+  Brand extends ColumnBrand,
+  Id = BrandIdentity<
+    Brand, Column[typeof BoundColumnTypeId]["tableName"], Column[typeof BoundColumnTypeId]["columnName"],
+    Column[typeof BoundColumnTypeId]["schemaName"], Column[typeof BoundColumnTypeId]["baseTableName"]
+  >
 > = BoundColumn<
-  BrandedValue<SelectType<Column>, BrandNameOf<Column>>,
-  BrandedValue<InsertType<Column>, BrandNameOf<Column>>,
-  BrandedValue<UpdateType<Column>, BrandNameOf<Column>>,
+  BrandedValue<SelectType<Column>, Id>,
+  BrandedValue<InsertType<Column>, Id>,
+  BrandedValue<UpdateType<Column>, Id>,
   Column[typeof ColumnTypeId]["dbType"],
   IsNullable<Column>,
   HasDefault<Column>,
@@ -338,10 +348,13 @@ type BrandedBoundColumn<
   Column[typeof BoundColumnTypeId]["columnName"],
   Column[typeof BoundColumnTypeId]["baseTableName"],
   Column[typeof BoundColumnTypeId]["schemaName"]
-> & BrandMetadata<Column>
+> & BrandMetadata<Column, Brand> & BrandState<Brand extends true ? never : Id> & {
+  readonly __effect_qb_column_input__: Column
+}
 
 type BrandMarkedColumn<
-  Column extends AnyColumnDefinition
+  Column extends AnyColumnDefinition,
+  Brand extends ColumnBrand
 > = ColumnDefinition<
   SelectType<Column>,
   InsertType<Column>,
@@ -354,7 +367,7 @@ type BrandMarkedColumn<
   Column[typeof ColumnTypeId]["unique"],
   ReferencesOf<Column>,
   Column[typeof ColumnTypeId]["dependencies"]
-> & BrandMetadata<Column>
+> & BrandMetadata<Column, Brand>
 
 export interface ArrayOptions {
   readonly nullableElements?: boolean
@@ -494,30 +507,31 @@ export const schema = <SchemaType extends Schema.Top>(nextSchema: SchemaType) =>
       schema: nextSchema
     }) as ColumnWithSchema<Column, SchemaType>
 
-type BrandResult<Column extends AnyColumnDefinition> = Column extends AnyBoundColumn
-  ? BrandedBoundColumn<Column>
-  : BrandMarkedColumn<Column>
+type BrandResult<Column extends AnyColumnDefinition, Brand extends ColumnBrand> = Column extends AnyBoundColumn
+  ? BrandedBoundColumn<Column, Brand>
+  : BrandMarkedColumn<Column, Brand>
 
-/** Brands a column with its `table.column` provenance. */
-export const brand = <Column extends AnyColumnDefinition>(
-  column: Column
-): BrandResult<Column> => {
-  if (BoundColumnTypeId in column) {
-    const boundColumn = column as unknown as AnyBoundColumn
-    return remapColumnDefinition(boundColumn, {
-      metadata: {
-        ...boundColumn.metadata,
-        brand: true
-      }
-    }) as BrandResult<Column>
+const markBrand = <const Brand extends ColumnBrand>(brand: Brand) =>
+  <Column extends AnyColumnDefinition>(column: Column): BrandResult<Column, Brand> => {
+    const result = remapColumnDefinition(column, { metadata: { ...column.metadata, brand } })
+    if (BoundColumnTypeId in column) Object.defineProperty(result, "__effect_qb_column_input__", { value: column })
+    return result as BrandResult<Column, Brand>
   }
-  return remapColumnDefinition(column, {
-    metadata: {
-      ...column.metadata,
-      brand: true
-    }
-  }) as BrandResult<Column>
+
+export interface BrandModifier {
+  <Column extends AnyColumnDefinition>(column: Column): BrandResult<Column, true>
+  readonly qualified: <Column extends AnyColumnDefinition>(column: Column) => BrandResult<Column, "qualified">
+  readonly as: <const Id extends string | symbol>(identity: Id & (string extends Id ? never : symbol extends Id ? never : unknown)) =>
+    <Column extends AnyColumnDefinition>(column: Column) => BrandResult<Column, { readonly as: Id }>
 }
+
+/** Brand by query name, by qualified source, or by a caller-owned identity. */
+export const brand: BrandModifier = Object.assign(markBrand(true), {
+  /** Use schema, original table and column so aliases and referencing fields keep the key. */
+  qualified: markBrand("qualified"),
+  /** Reuse a literal name or a unique symbol for a key across declarations. */
+  as: <const Id extends string | symbol>(identity: Id) => markBrand({ as: identity })
+})
 
 /** Marks a column as nullable. Nullable columns decode as `T | null`. */
 export const nullable = <Column extends AnyColumnDefinition>(
@@ -556,7 +570,7 @@ type UniqueOptions<Options> = Options extends unknown
   ? "deferrable" extends keyof Options ? Options : Options & { readonly deferrable?: never }
   : never
 
-const uniqueOptions = <const Options extends ColumnUniqueOptions>(options: Options & NonEmptyOptionNameInput<Options>) =>
+const uniqueOptions = <const Options extends ColumnUniqueOptions>(options: Options & NonEmptyOptionNameInput<Options> & ValidDeferral<Options>) =>
   <Column extends AnyColumnDefinition>(column: Column) =>
     mapColumn(column, {
       ...column.metadata,
@@ -579,13 +593,28 @@ export const unique: UniqueModifier = Object.assign(
   { options: uniqueOptions }
 )
 
-/** Marks a column as having a database default expression and therefore optional on insert. */
-export const default_ = <Value extends DdlExpression>(value: Value) =>
+const validateColumnValue = (column: AnyColumnDefinition, value: DdlExpression) => {
+  if (!(Expression.TypeId in value)) return
+  if (!column.metadata.nullable && value[Expression.TypeId].nullability === "always") {
+    throw new TypeError("A NOT NULL column cannot compute NULL")
+  }
+  const db = column.metadata.dbType
+  if (!("textSearchConfig" in db)) return
+  const source = value[Expression.TypeId].dbType
+  if ("textSearchConfig" in source && source.textSearchConfig !== db.textSearchConfig) {
+    throw new TypeError("Mismatched text search configuration")
+  }
+}
+
+const applyDefault = <Value extends DdlExpression>(value: Value, mode: "default" | "mysqlDefault") =>
   <Column extends AnyColumnDefinition>(
     column: Column["metadata"] extends { readonly identity: unknown } ? never :
       IsGenerated<Column> extends true ? never : CompatibleDdlExpression<Column, Value>
   ): HasDefaultColumn<Column, Value> => {
     if (column.metadata.identity) throw new Error("An identity column cannot have a default")
+    if (column.metadata.generated) throw new Error("A generated column cannot have a default")
+    validateDdlExpression(value, undefined, undefined, mode)
+    validateColumnValue(column, value)
     return mapColumn(column, {
       ...column.metadata,
       hasDefault: true,
@@ -595,13 +624,28 @@ export const default_ = <Value extends DdlExpression>(value: Value) =>
     }) as HasDefaultColumn<Column, Value>
   }
 
+/** Marks a column as having a database default expression and therefore optional on insert. */
+export const default_ = <Value extends DdlExpression>(
+  value: Value & ValidDdlExpression<NoInfer<Value>, TableFieldMap, string, "default">
+) => applyDefault<Value>(value, "default")
+
+/** MySQL expression defaults may also refer to columns of the same row. */
+export const mysqlDefault = <Value extends DdlExpression>(
+  value: Value & ValidDdlExpression<NoInfer<Value>, TableFieldMap, string, "mysqlDefault">
+) => applyDefault<Value>(value, "mysqlDefault")
+
 /** Marks a column as generated by the database expression and omitted from insert/update. */
-export const generated = <Value extends DdlExpression>(value: Value) =>
+export const generated = <Value extends DdlExpression>(
+  value: Value & ValidDdlExpression<NoInfer<Value>, TableFieldMap, string, "generated">
+) =>
   <Column extends AnyColumnDefinition>(
     column: Column["metadata"] extends { readonly identity: unknown } ? never :
       HasDefault<Column> extends true ? never : CompatibleDdlExpression<Column, Value>
   ): GeneratedColumn<Column, Value> => {
     if (column.metadata.identity) throw new Error("An identity column cannot have a generated expression")
+    if (column.metadata.hasDefault) throw new Error("A column with a default cannot have a generated expression")
+    validateDdlExpression(value, undefined, undefined, "generated")
+    validateColumnValue(column, value)
     return mapColumn(column, {
       ...column.metadata,
       generated: true,
@@ -613,12 +657,14 @@ export const generated = <Value extends DdlExpression>(value: Value) =>
   }
 
 /** Preserves the exact SQL type used for DDL rendering. */
-export const ddlType = <SqlType extends string>(sqlType: NonEmptyStringInput<SqlType>) =>
-  <Column extends AnyColumnDefinition>(column: Column): DdlTypedColumn<Column> =>
+export const ddlType = <SqlType extends string>(sqlType: NonEmptyStringInput<SqlType> & PostgresTypeParameters<NoInfer<SqlType>>) => {
+  validatePostgresType(sqlType)
+  return <Column extends AnyColumnDefinition>(column: Column): DdlTypedColumn<Column> =>
     mapColumn(column, {
       ...column.metadata,
       ddlType: sqlType as SqlType
     }) as DdlTypedColumn<Column>
+}
 
 /** Overrides how a column crosses the SQL driver boundary. */
 export const driverValueMapping = (mapping: Expression.DriverValueMapping) =>
@@ -633,9 +679,10 @@ export const array = <Options extends ArrayOptions | undefined = undefined>(
   options?: Options
 ) =>
   <Column extends AnyColumnDefinition>(
-    column: ArrayInput<Column, Options>
+    column: ArrayInput<Column, Options> & PostgresParameters<Column[typeof ColumnTypeId]["dbType"]>
   ): ArrayColumn<Column, Options> => {
     const dbType = column.metadata.dbType
+    assertPostgresParameters(dbType)
     if (column.metadata.identity || column.metadata.generated || column.metadata.defaultValue !== undefined) {
       throw new Error("Define the array before its default or generated expression. Arrays cannot be identity columns.")
     }
@@ -671,7 +718,7 @@ export function index<Column extends AnyColumnDefinition>(
 ): IndexedColumn<Column>
 export function index<const Options extends ColumnIndexOptions>(
   options: Options & NonEmptyIndexMetadataInput<Options>
-): <Column extends AnyColumnDefinition>(column: Column) => IndexedColumn<Column>
+): <Column extends AnyColumnDefinition>(column: Column) => IndexedColumn<Column, Options>
 export function index(arg: AnyColumnDefinition | ColumnIndexOptions): IndexedColumn<AnyColumnDefinition> | IndexPipe {
   if (isColumnDefinitionValue(arg)) {
     return mapColumn(arg, {
@@ -680,6 +727,7 @@ export function index(arg: AnyColumnDefinition | ColumnIndexOptions): IndexedCol
     })
   }
   const options = (arg ?? {}) as ColumnIndexOptions
+  if (options.predicate !== undefined) validateDdlExpression(options.predicate, undefined, undefined, "predicate")
   return <Column extends AnyColumnDefinition>(
     column: Column
   ): IndexedColumn<Column> =>
@@ -722,7 +770,7 @@ export const identityAlways = identity("always")
 /**
  * Attaches a lazy foreign-key reference to another bound column.
  *
- * The base, non-null select types must match.
+ * The underlying SQL key types must be compatible.
  */
 type ForeignKeyPipe<Target extends AnyBoundColumn = AnyBoundColumn> = <Column extends AnyColumnDefinition>(
   column: CompatibleReference<Column, Target>
@@ -734,7 +782,7 @@ export function foreignKey<Target extends AnyBoundColumn>(
   column: CompatibleReference<Column, Target>
 ) => ReferencingColumn<Column, { readonly target: () => Target }>
 export function foreignKey<const Options extends ForeignKeyOptions<AnyBoundColumn>>(
-  options: Options & NonEmptyOptionNameInput<Options>
+  options: Options & NonEmptyOptionNameInput<Options> & ValidDeferral<Options>
 ): <Column extends AnyColumnDefinition>(
   column: CompatibleReference<Column, ReturnType<Options["target"]>>
 ) => ReferencingColumn<Column, Options>

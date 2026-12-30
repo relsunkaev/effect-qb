@@ -1,5 +1,6 @@
 import type * as Schema from "effect/Schema"
 
+import { mergeDialect } from "./coercion/dialect.js"
 import * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
 import {
@@ -9,7 +10,7 @@ import {
   type MergeAggregation,
   type NormalizeDialect,
   type TupleDependencies,
-  type TupleDialect
+  type DialectOf
 } from "./query/plan.js"
 
 /** A structured SQL identifier. Every path segment is quoted by the renderer. */
@@ -34,9 +35,7 @@ type ExpressionsOf<
 type DialectOfValues<
   Values extends readonly Interpolation[],
   Db extends Expression.DbType.Any
-> = [ExpressionsOf<Values>] extends [never]
-  ? Db["dialect"]
-  : TupleDialect<readonly ExpressionsOf<Values>[]>
+> = Db["dialect"] | DialectOf<ExpressionsOf<Values>>
 
 type DependenciesOfValues<
   Values extends readonly Interpolation[]
@@ -105,10 +104,9 @@ export const expression = <
     runtimeSchema: options.schema,
     driverValueMapping: options.dbType.driverValueMapping,
     nullability: options.nullability,
-    dialect: (
-      expressions.find((value) => value[Expression.TypeId].dialect !== "standard")?.[Expression.TypeId].dialect ??
-      expressions[0]?.[Expression.TypeId].dialect ??
-      options.dbType.dialect
+    dialect: mergeDialect(
+      options.dbType.dialect,
+      ...expressions.map(value => value[Expression.TypeId].dialect)
     ) as NormalizeDialect<DialectOfValues<Values, Db>>,
     kind: (options.kind === "aggregate" || options.kind === "window" ? options.kind : mergeAggregationManyRuntime(expressions)) as Kind extends "scalar"
       ? KindOfValues<Values>

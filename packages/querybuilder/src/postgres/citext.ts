@@ -1,15 +1,14 @@
 import * as Schema from "effect/Schema"
-import type { NonEmptyStringInput } from "../internal/table-options.js"
-import { qualify, type Qualified } from "./internal/schema-identifier.js"
+import { type IdentifierInput, qualify, type Qualified } from "./internal/schema-identifier.js"
 import type { Routine } from "./internal/routine.js"
 import { binary } from "./operator.js"
 import { type as PgType, type DefinedType } from "./type.js"
 
 type Text<S extends string> = DefinedType<
-  Qualified<S, "citext">, typeof Schema.String
+  Qualified<S, "citext">, typeof Schema.String, "citext"
 > & { readonly exactStringEquality: false }
 type Predicate<S extends string, Op extends string> = Routine<
-  readonly [Text<S>, Text<S>], ReturnType<typeof PgType.bool>, "propagate", false, true, Op, S
+  readonly [Text<S>, Text<S>], ReturnType<typeof PgType.bool>, "propagate", false, true, Op, S, "citext", string, "immutable"
 >
 
 export interface Citext<S extends string> {
@@ -22,8 +21,8 @@ export interface Citext<S extends string> {
 
 /** Qualify both type and operators when citext is installed off the search path. */
 export function make(): Citext<"">
-export function make<S extends string>(schema: NonEmptyStringInput<S>): Citext<S>
-export function make<S extends string = "">(schema?: S) {
+export function make<S extends string>(schema: IdentifierInput<S>): Citext<S>
+export function make<S extends string = "">(schema?: IdentifierInput<S>) {
   const text = Object.assign(PgType.define({
     name: qualify(schema, "citext"),
     schema: Schema.String,
@@ -36,6 +35,7 @@ export function make<S extends string = "">(schema?: S) {
     right: text,
     result: PgType.bool(),
     readOnly: true,
+    volatility: "immutable",
     nullability: "propagate"
   } as const
   return {
