@@ -1,63 +1,49 @@
-# TypeScript compiler API evaluation
+# Parsing schema files in effect-db
 
-Decision for `effect-qb-7qz`: retain the existing TypeScript 6 runtime dependency.
-Continue native `tsgo` typechecking. Do not migrate source discovery to the
-TypeScript 7.0 unstable API merely to match the compiler's major version.
+The CLI uses [oxc-parser](https://oxc.rs/docs/guide/usage/parser) to read
+JavaScript and TypeScript syntax. The workspace uses `tsgo` to typecheck
+and emit declarations. The root development dependency on `typescript`
+supplies compiler traces for query benchmarks.
 
-## Actual caller
+## How the CLI uses source files
 
-`packages/database/src/internal/postgres-source-discovery.ts` is the sole
-runtime importer of `typescript`. It parses supplied text, recognizes imports
-and top-level table/enum declarations, walks expressions, and records source
-spans. It uses `createSourceFile`, node guards, `forEachChild`, and `getStart`.
-It does not ask a type checker to resolve types or create a compiler project.
+- [Discovery](../packages/database/src/internal/postgres-source-discovery.ts)
+  checks static imports before walking the syntax tree. It locates top-level
+  declarations and records the full statement, including any export prefix.
+  Node imports a temporary copy of each matching module to read the actual
+  schema values, including local bindings. Module side effects still run.
+- [Pull](../packages/database/src/postgres/pull.ts) uses those positions to
+  replace declarations, reserve existing names, merge imports and exports,
+  and update generated foreign keys. It edits the original string so unrelated
+  code and comments survive.
+- [Parsing](../packages/database/src/internal/schema-source.ts) stops on syntax
+  errors. An incomplete tree could make a table appear absent from a snapshot
+  or migration plan.
 
-The current `discoverInFile(filePath, contents)` boundary already contains this
-work. No parser service, factory or runtime-selection flag would simplify its
-caller. Effect Platform remains responsible for reading files; parsing stays a
-local operation. TypeScript is not used as a runtime loader.
+Where Oxc supports direct transfer of the syntax tree from native code to
+JavaScript, the parser uses it to avoid serializing the tree as JSON.
+The CLI and the PostgreSQL push and pull entry points load the parser.
+Install its platform-specific native binding when deploying these entry
+points. The query builder has no parser dependency on Oxc.
 
-## Published surface checked
+## Local measurements
 
-Inspected the registry metadata and published `typescript@7.0.2` tarball,
-including its exports, AST declarations, API options and root import.
-The root export points to `lib/version.cjs`: `version` is `7.0.2`, while
-`createSourceFile` and `isCallExpression` are undefined.
+Median elapsed time for the built CLI on macOS arm64 with Node 24.22.1.
+Each cell covers 13 fresh processes after two warmups per build, alternating
+the order of the TypeScript 6.0.3 and Oxc 0.165.1 builds. All output matched
+byte for byte.
 
-The package exposes `unstable/ast`, node guards, factories, scanners and
-visitors, plus synchronous/asynchronous API clients. Its factory named
-`createSourceFile` takes prebuilt statements, an EOF token, text and paths;
-it is not the existing parse-text API. No equivalent public standalone
-parse-text declaration was found. The API client instead manages snapshots
-and projects, with a native child process or an existing pipe connection,
-and explicit close/disposal obligations.
+| Command | TypeScript | Oxc |
+| --- | ---: | ---: |
+| `effectdb --help` | 577 ms | 473 ms |
+| `effectdb snapshot --source`, 5 tables in one file | 472 ms | 378 ms |
+| `effectdb snapshot --source`, 1,000 tables in 40 files | 659 ms | 533 ms |
 
-Some node operations remain recognizable, including `getStart` and node
-`forEachChild`. That lowers AST visitor migration effort, but does not remove
-the changed parser acquisition, resource lifetime or packaging requirements.
-This is an export/declaration evaluation, not a successful native API migration
-or a performance comparison.
+Each synthetic table had five columns and a primary key. The timings include
+startup, file access, module evaluation and output. They vary with machine
+load. The benchmark ran offline and did not measure query execution.
 
-## Sourcing decision
-
-The existing TypeScript 6 parser already owns the required syntax and source
-location semantics. Keep it rather than rebuilding parsing from scanners or
-adding Babel, SWC, or another parser plus a second AST translation.
-
-Microsoft's [TypeScript 7 announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)
-says stable programmatic access is not available in 7.0 and recommends running
-6.0 alongside the native compiler for API-dependent tools. It also identifies
-`@typescript/typescript6` as a compatibility package. That package is an option
-if dependency naming later requires an alias; the current `^6.0.3` constraint
-already excludes 7, so no alias or manifest change is needed now.
-
-Revisit this decision when a supported native API can replace the actual
-parse-text call, or when discovery needs semantic project information. A
-migration must compare declaration identities and exact spans on the existing
-fixtures, verify packaged Node execution and binary deployment, and measure
-end-to-end discovery. Compiler build speed alone is not evidence of parser
-benefit.
-
-Verification: all 59 PostgreSQL schema-management behavior tests passed with
-the current parser, including alias/namespace/class discovery, wrapped
-declarations, duplicate identity rejection and nested-declaration rejection.
+With source text already in memory and the parsers loaded, discovery for the
+1,000 tables took a median of 12.19 ms with TypeScript and 4.19 ms with Oxc
+over 31 alternating runs after five warmups. The declaration names, kinds,
+file paths and start and end offsets matched exactly.

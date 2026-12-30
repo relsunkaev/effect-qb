@@ -442,3 +442,74 @@ test("external extension requirements survive declaration discovery, filters and
   expect(moved.manualChanges).toHaveLength(2)
   expect(moved.executableChanges).toEqual([])
 })
+
+test("pull preserves exported declaration boundaries, Unicode and destructured bindings", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-spans-"))
+  try {
+    const file = join(directory, "schema.ts")
+    const source = { include: [relative(process.cwd(), file)] }
+    const declaration = 'export const logs = Table.make("logs", { id: Column.int() });'
+    const original = [
+      'import { Column, Table } from "effect-qb"',
+      'const { label: items } = { label: "café 🐘" }',
+      '/* keep 🐘 */ ' + declaration + ' // keep tail',
+      'export { items as label, }'
+    ].join("\r\n")
+    await Bun.write(file, original)
+    const before = await discoverSourceSchema(process.cwd(), source)
+    const { start, end } = before.declarations[0]!
+    expect(original.slice(start, end)).toBe(declaration)
+    const database = fromDiscoveredValues([
+      Table.make("logs", { id: Column.int(), note: Column.text() }),
+      Table.make("items", { id: Column.int() })
+    ])
+    const plan = await planPostgresPull(process.cwd(), source, before, database)
+    const updated = plan.updates[0]!.after
+    expect(updated).toContain('/* keep 🐘 */ export const logs = Table.make("logs"')
+    expect(updated).toContain("; // keep tail")
+    expect(updated).toContain("export { items as label, items_2, }")
+    await Bun.write(file, updated)
+    expect((await import(file)).label).toBe("café 🐘")
+    const after = await discoverSourceSchema(process.cwd(), source)
+    expect((await planPostgresPull(process.cwd(), source, after, database)).updates).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("a truncated schema cannot produce an empty source snapshot", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-incomplete-"))
+  try {
+    const file = join(directory, "schema.ts")
+    await Bun.write(file, 'import { Table } from "effect-qb"\nexport const logs = Table.make(')
+    await expect(discoverSourceSchema(directory, { include: ["schema.ts"] }))
+      .rejects.toThrow(`Cannot parse '${file}'`)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("pull inserts exports outside comments on empty export lists", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-empty-"))
+  try {
+    const file = join(directory, "schema.ts")
+    const source = { include: ["schema.ts"] }
+    await Bun.write(file, `
+import { Table, Column } from "effect-qb"
+const logs = Table.make("logs", { id: Column.int() })
+export /* { preserved } */ { /* exported here */ }
+`)
+    const original = await discoverSourceSchema(directory, source)
+    const database = {
+      ...original.model,
+      tables: [...original.model.tables, toTableModel(Table.make("items", { id: Column.int() }))]
+    }
+    const plan = await planPostgresPull(directory, source, original, database)
+    const updated = plan.updates[0]!.after
+    expect(updated).toContain("export /* { preserved } */ { items /* exported here */ }")
+    await Bun.write(file, updated)
+    expect((await import(file)).items).toBeDefined()
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

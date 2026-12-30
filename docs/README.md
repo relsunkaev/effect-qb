@@ -42,8 +42,8 @@ current public API.
 - Implementation owners: [query DSL](dsl-ownership.md),
   [renderers](renderer-ownership.md), and [datatypes](datatype-ownership.md).
 - [Release workflow](releases.md): preparation versus publication.
-- [TypeScript compiler API evaluation](typescript-compiler-api.md): why runtime
-  source discovery and workspace typechecking use different tools.
+- [Parsing schema files in effect-db](typescript-compiler-api.md) covers
+  discovery, pull and CLI timings.
 - [Contributing and local checks](../CONTRIBUTING.md).
 
 ## Historical migration and evaluation notes
