@@ -28,6 +28,7 @@
     "test:pack": "bun scripts/check-packed-querybuilder.ts",
     "test": "bun test",
     "test:types": "bun run generate:readme-types && bunx tsgo -p tsconfig.type-tests.json && bun run test:types:node",
+    "test:types:dev": "bun run generate:readme-types && tsrs -p tsconfig.type-tests.json && tsrs -p tsconfig.node.json",
     "test:types:node": "bunx tsgo -p tsconfig.node.json",
     "test:integration": "bun run build && bun scripts/test-integration.ts",
     "test:integration:datatypes": "bun scripts/test-datatype-matrix-integration.ts"
@@ -47,6 +48,6 @@
     "effect-qb": "workspace:*",
     "esbuild": "^0.28.2",
     "pgsql-ast-parser": "^12.0.2",
-    "typescript": "^6.0.3"
+    "tsrs": "7.1.0"
   }
 }

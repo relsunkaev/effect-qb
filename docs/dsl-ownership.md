@@ -47,7 +47,8 @@ bun scripts/benchmark-query-types.ts
 The benchmark uses emitted declarations with `skipLibCheck` and reports the
 median of five fresh compiler processes. It compares dialect imports and holds
 the schema at 24 tables while adding six or 24 queries with four joins each.
-Pass an output directory to capture a TypeScript trace and its consumer source.
+Pass an output directory to capture a `tsgo` trace and its consumer source.
+`legend.json` lists the type files for each checker alongside `trace.json`.
 
 ```sh
 bun scripts/benchmark-query-types.ts /tmp/effect-qb-query-trace

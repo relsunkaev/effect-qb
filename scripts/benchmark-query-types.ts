@@ -262,8 +262,7 @@ try {
     if (name === "publicImports") checkBudget("median import total time (s)", median["Total time"]!, 1)
   }
   if (traceDir !== undefined) {
-    // The native compiler supplies the timed samples. TypeScript's JS compiler supplies the trace.
-    await runCompiler(["node", resolve("node_modules/typescript/bin/tsc"), "-p", "twentyFourQueries.json", "--generateTrace", traceDir])
+    await runCompiler([compiler, "-p", "twentyFourQueries.json", "--generateTrace", traceDir])
     await Bun.write(join(traceDir, "consumer.ts"), workloads.twentyFourQueries.join("\n") + "\n")
   }
 } finally {
