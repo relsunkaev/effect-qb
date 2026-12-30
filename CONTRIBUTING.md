@@ -3,7 +3,9 @@
 ## Workflow
 
 - Keep changes focused and small.
+- Use `bun run test:types:dev` for quick local feedback. It regenerates the README examples and checks both type projects with TSRS.
 - Run `bun test`, `bun run test:types`, and the package build before opening a PR.
+  CI, declaration builds and benchmark traces use `tsgo`.
 - Update docs and changelog entries together with behavior changes.
 - Do not commit generated `dist` artifacts.
 
