@@ -2242,14 +2242,24 @@ const renderDeclaredModule = (
   declarations: readonly string[],
   exportNames: readonly string[]
 ): string => {
-  const last = parseSchemaSource(filePath, original).program.body.at(-1)
+  const file = parseSchemaSource(filePath, original)
+  const last = file.program.body.at(-1)
   if (last?.type === "ExportNamedDeclaration" && last.exportKind !== "type" &&
       !last.source && !last.declaration && exportNames.length) {
     // Merge into a terminal local export list while preserving aliases, comments
     // and any trailing comma. Never replace intervening application statements.
     const previous = last.specifiers.at(-1)
-    const end = previous?.end ?? original.indexOf("{", last.start) + 1
     const start = last.start
+    let end = previous?.end
+    if (end === undefined) {
+      // Oxc gives an empty list no span of its own. Skip braces inside comments.
+      let open = original.indexOf("{", start)
+      for (const comment of file.comments) {
+        if (comment.start > open) break
+        if (comment.end > open) open = original.indexOf("{", comment.end)
+      }
+      end = open + 1
+    }
     const exports = original.slice(start, end) + (previous ? ", " : " ") + exportNames.join(", ") + original.slice(end)
     return [original.slice(0, start).trimEnd(), ...declarations, exports].filter(Boolean).join("\n\n")
   }

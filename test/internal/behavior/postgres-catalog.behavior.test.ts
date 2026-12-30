@@ -488,3 +488,28 @@ test("a truncated schema cannot produce an empty source snapshot", async () => {
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("pull inserts exports outside comments on empty export lists", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-empty-"))
+  try {
+    const file = join(directory, "schema.ts")
+    const source = { include: ["schema.ts"] }
+    await Bun.write(file, `
+import { Table, Column } from "effect-qb"
+const logs = Table.make("logs", { id: Column.int() })
+export /* { preserved } */ { /* exported here */ }
+`)
+    const original = await discoverSourceSchema(directory, source)
+    const database = {
+      ...original.model,
+      tables: [...original.model.tables, toTableModel(Table.make("items", { id: Column.int() }))]
+    }
+    const plan = await planPostgresPull(directory, source, original, database)
+    const updated = plan.updates[0]!.after
+    expect(updated).toContain("export /* { preserved } */ { items /* exported here */ }")
+    await Bun.write(file, updated)
+    expect((await import(file)).items).toBeDefined()
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
