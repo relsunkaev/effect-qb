@@ -56,7 +56,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
-    "prepack": "bun run build && bunx tsgo -p tsconfig.declarations.json"
+    "prepack": "bun run build && tsrs -p tsconfig.declarations.json"
   },
   "dependencies": {
     "effect-qb": "workspace:*",
