@@ -36,14 +36,23 @@ export const equivalentFragments = (left: string, right: string, slots: readonly
   })
 }
 
-const firstSlot = "\0" + "1" + "\0"
-
 const finalize = (fragment: string, slots: readonly unknown[], dialect: string) => {
-  const start = fragment.indexOf("\0")
+  let start = fragment.indexOf("\0")
   if (start < 0) return { sql: fragment, params: [] }
-  if (slots.length === 1 && fragment.startsWith(firstSlot, start) && fragment.indexOf("\0", start + firstSlot.length) < 0) {
-    const marker = dialect === "postgres" ? "$1" : "?"
-    return { sql: fragment.slice(0, start) + marker + fragment.slice(start + firstSlot.length), params: slots }
+  // Most statements use each slot once, in order. Keep the original bindings
+  // and build an index only for reordered, omitted or repeated fragments.
+  let offset = 0
+  let sql = ""
+  for (let n = 1; n <= slots.length; n++) {
+    const reference = `\0${n}\0`
+    if (!fragment.startsWith(reference, start)) break
+    sql += fragment.slice(offset, start) + (dialect === "postgres" ? "$" + n : "?")
+    offset = start + reference.length
+    start = fragment.indexOf("\0", offset)
+    if (start < 0) {
+      if (n === slots.length) return { sql: sql + fragment.slice(offset), params: slots }
+      break
+    }
   }
   const params: unknown[] = []
   const positions = dialect === "postgres" ? [] as number[] : undefined
