@@ -2203,7 +2203,8 @@ const moduleBindings = (file: Program): Set<string> => {
   walkSource(file, (node) => {
     if (node.type === "BlockStatement") return false
     if (node.type === "VariableDeclarator") reserve(node.id)
-    if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration" || node.type === "TSEnumDeclaration") {
+    if (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction" ||
+        node.type === "ClassDeclaration" || node.type === "TSEnumDeclaration") {
       if (node.id) names.add(node.id.name)
     }
     if (node.type === "ImportDeclaration") {
