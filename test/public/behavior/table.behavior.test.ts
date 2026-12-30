@@ -84,6 +84,24 @@ describe("table behavior", () => {
     })
   })
 
+  test("named primary keys preserve column order, deferral and the update schema", () => {
+    const { Column, Index, PrimaryKey } = StdRoot
+    const memberships = Table.make("memberships", {
+      user: Column.int(),
+      org: Column.int(),
+      note: Column.text().pipe(Column.nullable)
+    }).pipe(
+      Index.make(t => t.note),
+      PrimaryKey.make(t => [t.org, t.user], PrimaryKey.named("membership_pk"), Postgres.PrimaryKey.initiallyDeferred)
+    )
+    expect(memberships[Table.OptionsSymbol]).toContainEqual({
+      kind: "primaryKey", columns: ["org", "user"], name: "membership_pk", deferrable: true, initiallyDeferred: true
+    })
+    expect(Schema.decodeUnknownSync(Table.updateSchema(memberships))({
+      org: 2, user: 3, note: null
+    })).toEqual({ note: null })
+  })
+
   test("primary keys reject nullable columns even when callers erase types", () => {
     const { Column, PrimaryKey } = StdRoot
     const optional = Column.text().pipe(Column.nullable)
@@ -95,6 +113,9 @@ describe("table behavior", () => {
     const error = "Primary key column 'memberships.slug' cannot be nullable"
     expect(() => Table.primaryKey(memberships, unsafeNever(memberships.slug))).toThrow(error)
     expect(() => PrimaryKey.make((table) => [table.orgId, table.slug])(unsafeNever(memberships))).toThrow(error)
+    expect(() => memberships.pipe(PrimaryKey.make(
+      t => [t.orgId, unsafeNever(t.slug)], PrimaryKey.named("membership_pk"), Postgres.PrimaryKey.deferrable
+    ))).toThrow(error)
     expect(memberships[Table.TypeId].primaryKey).toEqual([])
     expect(Table.primaryKey(memberships, memberships.orgId)[Table.TypeId].primaryKey).toEqual(["orgId"])
   })

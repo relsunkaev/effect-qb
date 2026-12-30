@@ -82,7 +82,7 @@ export type { BoundQuery, CompiledStatement, CompileError, ParameterEncodingErro
 /** Standard SQL table-definition DSL. */
 export * as Table from "./standard/table.js"
 export type {
-  AnyTable, AppliedIndex, BoundColumns, ConflictArbiter, IndexOption, SelectedOption, SelectionSpec, TableDefinition, TableOption
+  AnyTable, AppliedIndex, BoundColumns, ConflictArbiter, IndexOption, PrimaryKeyModifier, SelectedOption, SelectionSpec, TableDefinition, TableOption
 } from "./internal/table.js"
 /** Standard SQL table-level primary-key options. */
 export * as PrimaryKey from "./standard/primary-key.js"

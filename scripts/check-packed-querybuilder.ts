@@ -326,7 +326,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
       "}).pipe(",
       '  Check.make("memberships_role_check", (table) => Query.neq(table.role, ""))',
       ").pipe(",
-      '  PrimaryKey.make((table) => table.id).pipe(PrimaryKey.named("memberships_pkey")),',
+      '  PrimaryKey.make((table) => table.id, PrimaryKey.named("memberships_pkey")),',
       '  Unique.make((table) => [table.userId, table.role]).pipe(Unique.named("memberships_user_role_key")),',
       '  Index.make((table) => table.role).pipe(Index.named("memberships_role_idx"), Pg.Index.using("btree")),',
       '  ForeignKey.make((table) => table.userId, () => users.id).pipe(ForeignKey.onDelete("cascade"))',

@@ -23,3 +23,13 @@ export const translations = Table.make("translations", {
   Index.make(t => t.value),
   PrimaryKey.make(t => [t.label, t.locale])
 )
+
+export const revisionKey = PrimaryKey.named("translation_revision_pk")
+export const revisions = Table.make("revisions", {
+  locale: Column.text(),
+  revision: Column.int(),
+  note: Column.text().pipe(Column.nullable)
+}).pipe(
+  Index.make(t => t.note),
+  PrimaryKey.make(t => [t.locale, t.revision], revisionKey, Pg.PrimaryKey.initiallyDeferred)
+)
