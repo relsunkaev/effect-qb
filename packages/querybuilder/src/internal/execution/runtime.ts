@@ -32,6 +32,7 @@ interface Backend {
   readonly dialect: string
   readonly explain: boolean
   readonly cachedAnalysis?: (request: Request) => QueryAnalysis | undefined
+  readonly executeRows?: (request: Request, input: unknown) => Effect.Effect<readonly unknown[], unknown, unknown>
   readonly execute: (call: Invocation) => Effect.Effect<ExecutionResult<unknown>, unknown, unknown>
   readonly stream: (call: Invocation) => Stream.Stream<unknown, unknown, unknown>
 }
@@ -105,9 +106,12 @@ export const makeExecutor = <E extends Configurable>(
   settings: Settings = { observers: [], policies: [] }
 ): E => {
   const observed = settings.observers.length > 0
+  const direct = !observed && settings.spanName === undefined && settings.policies.length === 0
+    ? backend.executeRows : undefined
   const begin = (request: Request, operation: ExecutionOperation, input?: unknown, options?: ExplainOptions) =>
     Effect.try({ try: () => start(settings, backend, request, operation, input, options), catch: toCompileError })
   const execute = (request: Request, operation: ExecutionOperation, input?: unknown, options?: ExplainOptions) =>
+    operation === "execute" && direct ? direct(request, input) :
     Effect.flatMap(begin(request, operation, input, options), ({ call, validate, finish, trace }) => {
       const execution = !observed && !trace && validate === Effect.void
         ? backend.execute(call)
