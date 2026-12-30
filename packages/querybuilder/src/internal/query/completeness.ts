@@ -10,8 +10,10 @@ export const incompleteInsert = ({ id, ast }: QueryScope): QueryAnalysis["incomp
   Table.assertWritable(target.source)
   const fields = (target.source as Table.AnyTable)[Table.TypeId].fields
   const values = ast.values ?? ast.merge?.whenNotMatched?.values
+  const names = Object.keys(fields)
+  if (!ast.insertSource && values?.length === names.length && values.every((v, i) => v.columnName === names[i])) return
   const supplied = new Set(ast.insertSource?.columns ?? values?.map(({ columnName }) => columnName))
-  const columns = Object.keys(fields).filter((name) => {
+  const columns = names.filter((name) => {
     const { generated, nullable, hasDefault } = fields[name]!.metadata
     return !generated && !nullable && !hasDefault && !supplied.has(name)
   })

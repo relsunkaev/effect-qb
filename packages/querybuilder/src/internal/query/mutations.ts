@@ -96,8 +96,9 @@ const inheritedMember = (record: MutationRow, name: string, value: unknown) =>
 // when neither Object.keys nor the "in" operator reports the property.
 export const readMutationRow = (record: MutationRow, fields: readonly string[], omitUndefined = false) => {
   const result: MutationRow = Object.create(null)
-  const names = new Set(Object.keys(record))
-  for (const name of fields) names.add(name)
+  const keys = Object.keys(record)
+  const names = fields.length === keys.length && keys.every((key, i) => key === fields[i])
+    ? keys : new Set([...keys, ...fields])
   for (const name of names) {
     const value = record[name]
     if (value === undefined && (omitUndefined || !(name in record))) continue
