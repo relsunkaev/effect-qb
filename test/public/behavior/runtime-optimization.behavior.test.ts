@@ -224,3 +224,36 @@ test("fresh selections preserve getter order and inherited and reserved field na
   ])
   expect(reads).toEqual(["label", "key"])
 })
+
+test("fresh compilation keeps predicate facts, join nullability and paths local", () => {
+  const peer = Table.alias(users, "peer")
+  const lookup = (id: number) => Query.select({ id: users.id, peer: { name: peer.name } }).pipe(
+    Query.from(users), Query.leftJoin(peer, Query.eq(users.id, peer.id)),
+    Query.where(Query.eq(users.id, id)), Query.orderBy(users.id), Query.limit(1)
+  )
+  const first = lookup(1)
+  const required = lookup(2).pipe(Query.where(Query.isNotNull(peer.name)))
+  const one = Pg.Compiler.compile(first).bind()
+  const two = Pg.Compiler.compile(required).bind()
+  expect(one.analysis).toEqual(Query.analyze(first))
+  expect(two.analysis).toEqual(Query.analyze(required))
+  expect(one.projection.columns.map(c => c.nullability)).toEqual(["never", "maybe"])
+  expect(two.projection.columns.map(c => c.nullability)).toEqual(["never", "never"])
+  const reordered = { ...one, projections: [
+    { alias: "label", path: ["peer", "name"] }, { alias: "key", path: ["id"] }
+  ] }
+  expect(one.projection.decode(reordered, { key: 1, label: null })).toEqual({ id: 1, peer: { name: null } })
+  expect(() => two.projection.decode(two, { id: 2, peer__name: null })).toThrow()
+  expect(() => one.projection.decode(one, { id: 2, peer__name: "test" })).toThrow()
+  expect(one.projection.decode(one, { id: 1, peer__name: "test" })).toEqual({ id: 1, peer: { name: "test" } })
+  const wrong = { ...one, projections: [{ alias: "id", path: ["id"] }, { alias: "other", path: ["id"] }] }
+  expect(() => one.projection.decodeRows(wrong, [])).toThrow("Duplicate projection path")
+})
+
+test("compilation validates flattened aliases and preserves distinct paths with the same spelling", () => {
+  const collision = Query.select({ a__b: users.id, a: { b: users.name } }).pipe(Query.from(users))
+  expect(() => Pg.Compiler.compile(collision)).toThrow("Duplicate projection alias")
+  const plan = Query.select({ "a.b": users.id, a: { b: users.name } }).pipe(Query.from(users))
+  const bound = Pg.Compiler.compile(plan).bind()
+  expect(bound.projection.decode(bound, { "a.b": 3, a__b: "three" })).toEqual({ "a.b": 3, a: { b: "three" } })
+})
