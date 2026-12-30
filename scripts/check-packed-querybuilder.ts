@@ -1,5 +1,5 @@
 import { writeDialectFixtures } from "./packed-dialect-functions.js"
-import { verifyDatabaseBundles, verifyRuntimeBundles } from "./check-runtime-bundles.js"
+import { verifyDatabaseEntries, verifyRuntimeBundles } from "./check-runtime-bundles.js"
 import { build } from "esbuild"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -35,6 +35,12 @@ const consumerInstallEnv = (home: string) => ({
   TMPDIR: tmpdir(),
   SystemRoot: process.env.SystemRoot
 })
+
+const verifySourceMaps = async (consumerDir: string) => {
+  const fixture = "packed-source-maps.mjs"
+  await Bun.write(join(consumerDir, fixture), Bun.file(join(cwd, "scripts", "fixtures", fixture)))
+  await run(["node", "--enable-source-maps", fixture], consumerDir)
+}
 
 const verifyTypeExports = async (packageDir: string) => {
   const { name, exports } = await Bun.file(join(packageDir, "package.json")).json() as {
@@ -232,6 +238,7 @@ overrides:
       "install", "--registry=https://registry.npmjs.org"
     ], consumerDir, consumerInstallEnv(installHome))
 
+    await verifySourceMaps(consumerDir)
     await verifyDeclarations(consumerDir)
     await verifyCompositeConsumer(consumerDir)
 
@@ -444,9 +451,10 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
     }
     console.log(`Checking packed consumers on Effect ${effectVersion}`)
     const installedQuerybuilder = join(consumerDir, "node_modules", "effect-qb")
+    await verifySourceMaps(consumerDir)
     await verifyDeclarations(consumerDir, true)
     console.log(await verifyRuntimeBundles(installedQuerybuilder))
-    console.log(await verifyDatabaseBundles(join(consumerDir, "node_modules", "effect-db")))
+    console.log(await verifyDatabaseEntries(join(consumerDir, "node_modules", "effect-db")))
     await verifyCompositeConsumer(consumerDir)
     for (const fixture of ["live.ts", "live-write.ts", "live-ddl.ts", "node.ts"]) {
       await Bun.write(join(consumerDir, "conformance", fixture), Bun.file(join(cwd, "test", "public", "conformance", fixture)))
