@@ -56,7 +56,8 @@ you choose the joins, predicates, transaction boundaries, and database client.
   - [API Map](#api-map)
   - [Development](#development)
 
-See the [documentation index](docs/README.md) for driver guides, contracts and maintainer notes.
+For driver guides, contracts, and maintainer notes, use the
+[documentation index](docs/README.md).
 
 ## Getting Started
 
