@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.29.1 - 2026-12-30
+
+### PostgreSQL stream inserts
+
+- `Pg.Bulk.insertStream` now rejects unknown columns at compile time, including optional keys and keys present on only one member of a row union. This works with direct calls, piped streams and exported writers.
+- Keep the stream's inferred row type to catch typos. If an earlier annotation hides extra keys, runtime validation still rejects them. See [stream inserts](https://github.com/relsunkaev/effect-qb/blob/v0.29.1/docs/bulk-and-aggregates.md#stream-inserts).
+
+`effect-db` now depends on `effect-qb` 0.29.1. The packed consumer tests cover the latest stable patch of Effect 4.0, 4.1 and 4.2.
+
 ## 0.29.0 - 2026-12-29
 
 ### PostgreSQL bulk writes
