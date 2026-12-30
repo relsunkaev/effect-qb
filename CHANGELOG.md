@@ -6,51 +6,22 @@ All notable changes to this project are documented here.
 
 ## 0.30.0 - 2026-12-30
 
-### Breaking Changes
+### Upgrading effect-db
 
-- build(database)!: require Node 22.12 for the Oxc binding
+- **Node.js 22.12 or later is required for effect-db.** Keep platform-specific optional dependencies enabled. The CLI uses the native Oxc parser for schema discovery and source edits and no longer loads the TypeScript compiler.
+- Both packages remain on Effect 4. Install matching versions of `effect-db` and `effect-qb`.
 
-### Features
+### PostgreSQL extensions and schema discovery
 
-- feat: add opt-in query tools and pull PostgreSQL extension types with Oxc
+- Import [citext, pgvector, full-text search, PostGIS, ltree and hstore](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/postgres-extensions.md) independently. Each module provides typed columns, expressions and result decoding.
+- `effectdb pull` generates only the extension imports each file needs. It checks type ownership, preserves aliases, and handles quoted installation schemas, defaults, arrays, domains and vector indexes. Existing migrations still own extension installation.
+- Pull preserves optional schema calls and foreign key assignments, avoids collisions with existing declarations and reports parse errors before planning changes.
 
-### Fixes
+### Optional query tools
 
-- fix(database): skip comment braces when adding exports to an empty list
-- fix(database): preserve optional schema calls and disambiguate piped enums
-- fix(database): reserve ambient function names during pull
-- fix(database): honor CommonJS syntax and return recoverable parse failures
-- fix(database): recognize optional foreign key assignments during pull
-- fix(database): let Node drain after CLI failures
-
-### Refactors
-
-- refactor(database): discover schema declarations with Oxc
-
-### Docs
-
-- docs(database): document schema parsing and CLI measurements
-
-### Tests
-
-- test(database): pin schema edit boundaries and binding collisions
-- test(database): reject incomplete schemas before computing changes
-- test(database): reproduce schema discovery and pull regressions
-
-### Build
-
-- build(database): add oxc-parser for schema files
-
-### Chores
-
-- chore(beads): record parser verification
-- chore(beads): record schema parser regression checks
-
-### Performance
-
-- perf(database): switch pull to Oxc and drop the TypeScript runtime dependency
-- perf(database): read imports without decoding unrelated syntax trees
-- perf(database): use Oxc native syntax tree transfer where supported
+- [Reuse relationships](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/relations.md) in joins and filters and [check query plans](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/query-lint.md) with built-in or custom lint rules.
+- [Stream typed rows into PostgreSQL](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/postgres-copy.md) with a driver that supports `COPY FROM STDIN`.
+- [Check a database driver](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/driver-conformance.md) against a disposable database with `effect-qb/testing`.
 
 ## 0.29.1 - 2026-12-30
 
