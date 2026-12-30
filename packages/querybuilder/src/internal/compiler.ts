@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect"
 import * as Statement from "../statement.js"
-import { isParameter, sameParameter, template, type UnboundPlan } from "./parameter.js"
+import { assertBound, isParameter, sameParameter, template, type UnboundPlan } from "./parameter.js"
 import { inspect, type QueryAnalysis } from "./query/analysis.js"
 import { inspectSelect } from "./query/simple-select.js"
 import { assertComplete } from "./query/completeness.js"
@@ -91,13 +91,13 @@ interface Slot {
 }
 
 /** Resolve markers only after SQL assembly. A named input may occur in several positions. */
-const compileSlots = (rendered: RenderedQuery<unknown, string>, parameters?: Parameters): Slot[] => {
+const compileSlots = (rendered: RenderedQuery<unknown, string>, parameters: Parameters): Slot[] => {
   let slots: Map<string, Slot> | undefined
   for (let index = 0; index < rendered.params.length; index++) {
     const marker = rendered.params[index]
     if (!isParameter(marker)) continue
     const name = marker.name
-    const definition = parameters?.get(name)
+    const definition = parameters.get(name)
     if (!definition || !sameParameter(definition.marker, marker)) {
       throw new Error(`Unbound statement parameter '${name}'`)
     }
@@ -121,7 +121,7 @@ const compileSlots = (rendered: RenderedQuery<unknown, string>, parameters?: Par
     const indexes = marker.jsonValue ? slot.json : slot.sql
     indexes.push(index)
   }
-  for (const name of parameters?.keys() ?? []) {
+  for (const name of parameters.keys()) {
     if (!slots?.has(name)) throw new Error(`Unused statement parameter '${name}'`)
   }
   return slots ? [...slots.values()] : []
@@ -155,6 +155,8 @@ const bindParameters = (
   return params
 }
 
+const empty = /*#__PURE__*/ Object.freeze([] as const)
+
 /** Internal executor entry point. Public callers pass through a dialect-compatible signature. */
 export const compile = <D extends string, S extends Source>(
   renderer: Renderer<D>,
@@ -172,7 +174,8 @@ export const compile = <D extends string, S extends Source>(
     : renderer.render<PlanOf<S>>(template<PlanOf<S>>(plan, analysis) as Query.DialectCompatiblePlan<PlanOf<S>, D>)
   const projection = Projection.compileProjection(plan)
   const parameters = statement?.[Statement.TypeId].parameters
-  const slots = compileSlots(rendered, parameters)
+  const slots = parameters ? compileSlots(rendered, parameters) : empty
+  if (!parameters) assertBound(rendered.params)
   const bind = <Supplied extends InputOf<S>>(
     ...args: BindArguments<InputOf<S>, Supplied>
   ): BoundQuery<PlanOf<S>, D, HasInput<InputOf<S>>> => Object.freeze({
@@ -191,7 +194,7 @@ export const compile = <D extends string, S extends Source>(
     analysis,
     projection,
     parameterized: parameters !== undefined,
-    parameterNames: Object.freeze([...parameters?.keys() ?? []]),
+    parameterNames: parameters ? Object.freeze([...parameters.keys()]) : empty,
     parameterCount: rendered.params.length,
     bind,
     bindEffect: <Supplied extends InputOf<S>>(...args: BindArguments<InputOf<S>, Supplied>) => Effect.try({
