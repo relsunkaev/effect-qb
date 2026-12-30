@@ -450,9 +450,13 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
       }
     }))
 
+    // Finish unrelated buffered reads before starting the 350 ms checks.
+    // Otherwise an event loop stall can mask the SQLSTATE under test.
+    yield* Effect.all([blockedPages, prefetchErrors, nestedWrites], { concurrency: 3 })
+
     // A merged producer can request another page while a batch releases
     // its savepoint. Exercise boundaries both within and across pages.
-    const batchBoundaries = Pg.Executor.withTransaction(Effect.gen(function*() {
+    yield* Pg.Executor.withTransaction(Effect.gen(function*() {
       yield* temporaryTarget
       const input = Table.make("qb_stream_boundary", { id: Column.int() })
       const direct = db.stream(Query.select({ id: input.id }).pipe(Query.from(input)))
@@ -486,7 +490,13 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
               ok(reason?._tag === "Fail")
               const error = reason.error
               if (expected === "timeout") strictEqual(error._tag, "TimeoutError")
-              else ok(Pg.Errors.hasSqlState(error._tag === "BulkBatchError" ? error.cause : error, expected))
+              else {
+                const cause = error._tag === "BulkBatchError" ? error.cause : error
+                const actual = "code" in cause ? cause.code : cause._tag
+                ok(Pg.Errors.hasSqlState(cause, expected),
+                  `Expected SQLSTATE ${expected}, got ${actual} after ${Date.now() - started} ms ` +
+                  `(${transaction}, ${stream === merged ? "merged" : "direct"}, row ${at}, boundary ${boundary})`)
+              }
               deepStrictEqual(yield* count, [{ n: transaction === "all" || at === 2 ? 0 : committed }])
               ok(Date.now() - started < 1800, "rollback must not wait for the server timeout")
             }
@@ -497,7 +507,6 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
       }
     }))
 
-    yield* Effect.all([blockedPages, prefetchErrors, nestedWrites, batchBoundaries], { concurrency: 4 })
     deepStrictEqual(yield* sql.unsafe("select id from qb_stream_copy"), [{ id: 0 }])
     yield* sql.unsafe("truncate qb_stream_copy")
 
