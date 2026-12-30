@@ -2964,6 +2964,11 @@ Concrete modules:
 | [`effect-qb/testing`](docs/driver-conformance.md) | test a driver against a disposable database |
 | [`effect-qb/postgres/copy`](docs/postgres-copy.md) | stream typed rows through a COPY-capable driver |
 | [`effect-qb/postgres/citext`](docs/postgres-citext.md) | preserve spelling with case-insensitive comparisons and uniqueness |
+| [`effect-qb/postgres/vector`](docs/postgres-vector.md) | find nearest neighbors with pgvector distance operators |
+| [`effect-qb/postgres/full-text`](docs/postgres-full-text.md) | match and rank documents with built-in PostgreSQL text search |
+| [`effect-qb/postgres/postgis`](docs/postgres-postgis.md) | measure distances and filter by location with geometry or geography |
+| [`effect-qb/postgres/ltree`](docs/postgres-ltree.md) | match hierarchical paths and find ancestors or descendants |
+| [`effect-qb/postgres/hstore`](docs/postgres-hstore.md) | look up and update key-value pairs, including null entries |
 | `effect-qb/aggregate` | filter, deduplicate and order inputs to an aggregate |
 | `effect-qb/postgres/aggregate` | collect arrays, JSON and text or compute a percentile |
 | `effect-qb/postgres/bulk` | stream inserts and execute batched inserts and upserts |

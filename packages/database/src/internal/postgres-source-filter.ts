@@ -36,6 +36,7 @@ export const filterSchemaModel = (model: CatalogModel, filter?: FilterConfig): C
   return {
     dialect: "postgres", tables, enums: model.enums.filter(retained),
     ...(model.textFunctionOverloads ? { textFunctionOverloads: model.textFunctionOverloads } : {}),
+    ...(model.visibleOperatorClasses ? { visibleOperatorClasses: model.visibleOperatorClasses } : {}),
     ...(model.extensions ? { extensions: model.extensions } : {}),
     ...(model.schemas && !names.size ? { schemas: model.schemas.filter((schema) => schemas.has(schema)) } : {}),
     ...(views ? { views } : {}),

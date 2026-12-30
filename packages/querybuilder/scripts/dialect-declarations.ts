@@ -85,6 +85,7 @@ export const emitDialectDeclarations = async (dist: string) => {
 
   for (const entry of [
     "postgres.js", "mysql.js", "sqlite.js", "postgres/trigram.js", "postgres/citext.js",
+    "postgres/vector.js", "postgres/full-text.js", "postgres/postgis.js", "postgres/ltree.js", "postgres/hstore.js",
     "postgres/copy.js", "aggregate.js", "relations.js", "lint.js", "testing.js"
   ]) {
     await emit(entry, await import(pathToFileURL(join(dist, entry)).href))

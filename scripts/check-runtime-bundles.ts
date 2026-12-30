@@ -14,8 +14,9 @@ interface BundleFixture {
 }
 
 const constructionOnly = ["/dialect-renderers/", "/errors/", "pgsql-ast-parser"]
+const postgresExtensions = ["vector", "full-text", "postgis", "ltree", "hstore", "trigram", "citext"]
 const optionalModules = ["/dist/selection.js", "/dist/errors.js", "/json-schema-diagnostics.js",
-  "/dist/lint.js", "/dist/testing.js", "/dist/relations.js", "/postgres/copy.js", "/postgres/citext.js",
+  "/dist/lint.js", "/dist/testing.js", "/dist/relations.js", "/postgres/copy.js",
   "/dist/aggregate.js", "/postgres/bulk.js", "/function/collections.js", "/function/ordered-set.js"]
 const fixtures: readonly BundleFixture[] = [
   { name: "driver conformance", maxBytes: 75000, entry: "./testing", member: "driverConformance",
@@ -28,6 +29,16 @@ const fixtures: readonly BundleFixture[] = [
     args: "globalThis.table, globalThis.options", forbidden: [...constructionOnly, "/row-decoder.js"] },
   { name: "postgres citext", maxBytes: 27000, entry: "./postgres/citext", member: "eq",
     args: '"one", "ONE"', forbidden: constructionOnly },
+  { name: "vector distance", maxBytes: 35000, entry: "./postgres/vector", member: "cosineDistance",
+    args: "globalThis.embedding, [1, 0]", forbidden: constructionOnly },
+  { name: "full-text search", maxBytes: 35000, entry: "./postgres/full-text", member: "webSearchQuery",
+    args: '"english", "cats"', forbidden: constructionOnly },
+  { name: "PostGIS distance", maxBytes: 35000, entry: "./postgres/postgis", member: "geography", call: "distance",
+    args: "globalThis.origin, globalThis.destination", forbidden: constructionOnly },
+  { name: "ltree descendants", maxBytes: 35000, entry: "./postgres/ltree", member: "descendantOf",
+    args: 'globalThis.path, "Books"', forbidden: constructionOnly },
+  { name: "hstore lookup", maxBytes: 35000, entry: "./postgres/hstore", member: "get",
+    args: 'globalThis.tags, "title"', forbidden: constructionOnly },
   { name: "aggregate filter", maxBytes: 9000, entry: "./aggregate", member: "filter",
     args: "globalThis.predicate", forbidden: [...constructionOnly, "/row-decoder.js", "/projection-model.js"],
     required: ["/dist/aggregate.js"] },
@@ -64,7 +75,7 @@ const fixtures: readonly BundleFixture[] = [
   { name: "postgres schema parsing", maxBytes: 400000, entry: "./postgres", member: "SchemaExpression", call: "parseExpression", args: '"1 + 2"', forbidden: [], required: ["pgsql-ast-parser"] }
 ]
 
-/** Inspect emitted contributions, not resolution: unused modules may be visited then removed. */
+/** Inspect emitted contributions and check extension isolation before tree shaking. */
 export const verifyRuntimeBundles = async (packageDir: string) => {
   const { exports } = await Bun.file(join(packageDir, "package.json")).json() as {
     exports: Record<string, { import?: string }>
@@ -88,6 +99,14 @@ export const verifyRuntimeBundles = async (packageDir: string) => {
       write: false,
       metafile: true
     })
+    // Node loads static imports even if a bundler can remove them.
+    const inputs = Object.keys(result.metafile.inputs).map(path => path.replaceAll("\\", "/"))
+    for (const name of postgresExtensions) {
+      const loaded = inputs.some(path => path.endsWith(`/dist/postgres/${name}.js`))
+      if (loaded !== (fixture.entry === `./postgres/${name}`)) {
+        throw new Error(`${fixture.name} ${loaded ? "also loaded" : "did not load"} ${name}`)
+      }
+    }
     const contributing = Object.values(result.metafile.outputs).flatMap((output) =>
       Object.entries(output.inputs).filter(([, input]) => input.bytesInOutput > 0).map(([path]) => path.replaceAll("\\", "/"))
     )

@@ -23,6 +23,11 @@ topics; they are not required reading before your first query.
 - [PostgreSQL COPY](postgres-copy.md) streams rows through a COPY-capable driver.
 - [Case-insensitive text](postgres-citext.md) preserves spelling while comparing
   values and enforcing uniqueness with PostgreSQL citext.
+- [Vector search](postgres-vector.md) orders embeddings by distance with pgvector.
+- [Full-text search](postgres-full-text.md) indexes documents and ranks matches.
+- [PostGIS](postgres-postgis.md) finds nearby locations and works with spatial data.
+- [Hierarchical paths](postgres-ltree.md) finds ancestors and descendants with ltree.
+- [Key-value pairs](postgres-hstore.md) reads and updates hstore entries.
 - [PostgreSQL JSON Schema checks](postgres-json-schema.md) explains how to review
   generated constraints and handle lossy conversions.
 - [PostgreSQL extensions](postgres-extensions.md) shows how to use and define

@@ -163,8 +163,8 @@ const budgets: Record<string, { types: number; instantiations: number }> = {
   bulkInsert: { types: 51000, instantiations: 20000 },
   mutations: { types: 38000, instantiations: 135000 },
   nestedCtes: { types: 26000, instantiations: 110000 },
-  // PublicName enumerates 27 package exports (previously 22), five instantiations each.
-  publicImports: { types: 1700, instantiations: 27 * 5 },
+  // PublicName enumerates five instantiations per package entry.
+  publicImports: { types: 1700, instantiations: 32 * 5 },
   declarations: { types: 310000, instantiations: 905000 }
 }
 
@@ -182,6 +182,23 @@ const runCompiler = async (command: string[]) => {
 }
 
 const commonMetrics = ["Types", "Instantiations", "Memory used", "Check time", "Total time"]
+
+// A compilation that only imports one extension must not load another's declarations.
+// Check the real package resolver rather than assuming the entry points are independent.
+const extensions = ["vector", "full-text", "postgis", "ltree", "hstore"]
+const checkIsolatedImports = async () => {
+  for (const name of ["effect-qb", "effect-qb/postgres", ...extensions.map(key => `effect-qb/postgres/${key}`)]) {
+    await Bun.write(join(benchDir, "isolated.ts"), `export * as api from "${name}"\n`)
+    const files = (await runCompiler([compiler, "--module", "NodeNext", "--listFilesOnly", "isolated.ts"]))
+      .replaceAll("\\", "/").split(/\r?\n/)
+    for (const key of extensions) {
+      const loaded = files.some(file => file.endsWith(`/dist/postgres/${key}.d.ts`))
+      if (loaded !== (name === `effect-qb/postgres/${key}`)) {
+        throw new Error(`Importing ${name} ${loaded ? "also loaded" : "did not load"} ${key} declarations`)
+      }
+    }
+  }
+}
 
 try {
   await symlink(resolve("node_modules"), join(benchDir, "node_modules"), "dir")
@@ -201,12 +218,24 @@ try {
     entries.push(["declarations", await declarationProject()])
   }
   if (values.check) {
+    await checkIsolatedImports()
     for (const [name, maximum] of Object.entries({ querybuilder: 2450000, database: 50000 })) {
       const cwd = resolve("packages", name, "dist")
       let bytes = 0
       for (const file of new Bun.Glob("**/*.d.ts").scanSync({ cwd })) bytes += Bun.file(join(cwd, file)).size
       if (!bytes) throw new Error(`Build ${name} before benchmarking`)
       console.log(`${name} declaration bytes`, bytes)
+      // Keep the existing limit on the rest of the package. Charge each opt-in
+      // module for both its original declarations and its public callable aliases.
+      if (name === "querybuilder") {
+        for (const key of extensions) {
+          const size = Bun.file(join(cwd, `postgres/${key}.d.ts`)).size +
+            Bun.file(join(cwd, `public/postgres/${key}.d.ts`)).size
+          console.log(`${key} declaration bytes`, size)
+          checkBudget(`${key} declaration bytes`, size, 10000)
+          bytes -= size
+        }
+      }
       checkBudget(`${name} declaration bytes`, bytes, maximum)
     }
   }

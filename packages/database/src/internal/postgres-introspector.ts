@@ -85,6 +85,8 @@ type IndexKeyRow = {
 type OpclassRow = {
   readonly oid: number
   readonly opcdefault: boolean
+  readonly method: string
+  readonly visible: boolean
   readonly schema_name: string
   readonly opclass_name: string
 }
@@ -202,6 +204,8 @@ const IndexKeyRowSchema = Schema.Struct({
 const OpclassRowSchema = Schema.Struct({
   oid: Schema.Number,
   opcdefault: Schema.Boolean,
+  method: Schema.String,
+  visible: Schema.Boolean,
   schema_name: Schema.String,
   opclass_name: Schema.String
 })
@@ -615,14 +619,21 @@ export const introspectPostgresSchema = (
             select
               op.oid,
               op.opcdefault,
+              am.amname as method,
+              pg_catalog.pg_opclass_is_visible(op.oid) as visible,
               n.nspname as schema_name,
               op.opcname as opclass_name
             from pg_opclass op
+            join pg_am am on am.oid = op.opcmethod
             join pg_namespace n on n.oid = op.opcnamespace
             where op.oid = any($1::oid[])
+            order by am.amname, n.nspname, op.opcname
           `, [oidArray(request.opclassOids)])
           })({ opclassOids: [...new Set(opclassOids)] })
       const opclassByOid = new Map(opclassRows.map((row) => [row.oid, row] as const))
+      const visibleOperatorClasses = opclassRows
+        .filter(row => row.visible && !row.opcdefault && row.schema_name !== "pg_catalog")
+        .map(row => ({ method: row.method, schemaName: row.schema_name, name: row.opclass_name }))
       const collations = yield* SqlSchema.findAll({
         Request: EmptyRequest,
         Result: CollationRowSchema,
@@ -821,6 +832,7 @@ export const introspectPostgresSchema = (
         dialect: "postgres",
         ...objects,
         ...(overloads.length ? { textFunctionOverloads: overloads.map(row => row.name) } : {}),
+        ...(visibleOperatorClasses.length ? { visibleOperatorClasses } : {}),
         enums,
         tables: tableModels.map(withExtensions)
       } satisfies CatalogModel

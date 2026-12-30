@@ -65,6 +65,26 @@
       "types": "./dist/public/postgres/citext.d.ts",
       "import": "./dist/postgres/citext.js"
     },
+    "./postgres/vector": {
+      "types": "./dist/public/postgres/vector.d.ts",
+      "import": "./dist/postgres/vector.js"
+    },
+    "./postgres/full-text": {
+      "types": "./dist/public/postgres/full-text.d.ts",
+      "import": "./dist/postgres/full-text.js"
+    },
+    "./postgres/postgis": {
+      "types": "./dist/public/postgres/postgis.d.ts",
+      "import": "./dist/postgres/postgis.js"
+    },
+    "./postgres/ltree": {
+      "types": "./dist/public/postgres/ltree.d.ts",
+      "import": "./dist/postgres/ltree.js"
+    },
+    "./postgres/hstore": {
+      "types": "./dist/public/postgres/hstore.d.ts",
+      "import": "./dist/postgres/hstore.js"
+    },
     "./statement": {
       "types": "./dist/statement.d.ts",
       "import": "./dist/statement.js"

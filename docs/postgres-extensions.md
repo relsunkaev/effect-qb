@@ -1,5 +1,23 @@
 # PostgreSQL extensions
 
+Import each module directly. Your application chooses which modules to load
+and your migrations choose which extensions to install. Importing a module
+never changes the database.
+
+| Goal | Import from | Required database extension |
+| --- | --- | --- |
+| [Find similar vectors](postgres-vector.md) | `effect-qb/postgres/vector` | `vector` (pgvector) |
+| [Rank text search results](postgres-full-text.md) | `effect-qb/postgres/full-text` | Built into PostgreSQL |
+| [Find nearby locations](postgres-postgis.md) | `effect-qb/postgres/postgis` | `postgis` |
+| [Filter a hierarchy](postgres-ltree.md) | `effect-qb/postgres/ltree` | `ltree` |
+| [Update key-value pairs](postgres-hstore.md) | `effect-qb/postgres/hstore` | `hstore` |
+| [Compare text ignoring case](postgres-citext.md) | `effect-qb/postgres/citext` | `citext` |
+| [Search by similarity](#search-by-similarity) | `effect-qb/postgres/trigram` | `pg_trgm` |
+
+For an extension installed outside PostgreSQL’s `search_path`, pass its
+schema to the module’s `make` function. Full-text search takes a text search
+configuration such as `"english"` instead.
+
 ## Search by similarity
 
 Install `pg_trgm` in your database through a migration. Import its query

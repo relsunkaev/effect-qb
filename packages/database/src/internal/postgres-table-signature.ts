@@ -2,6 +2,7 @@ import type { ColumnModel, TableModel, TableOptionSpec } from "effect-qb/postgre
 import { canonicalizePostgresTypeName, comparableTypeName } from "./postgres-type-utils.js"
 import { indexKeysOf, isKnownConstraintOption, qualify, tryRenderDdlExpressionSql } from "./postgres-schema-sql.js"
 import { parseQualifiedNameLiteral } from "./postgres-catalog-refs.js"
+import type { CatalogModel } from "./postgres-catalog-graph.js"
 import { comparableDefault, tableExpressions, type TableExpressions } from "./postgres-default.js"
 
 // Declarations identify the enum or domain element; PostgreSQL identifies
@@ -12,7 +13,9 @@ const namedType = ({ typeKind, typeSchema }: ColumnModel) =>
 export const columnType = (column: ColumnModel): string => {
   const { ddlType, typeSchema } = column
   if (namedType(column)) {
-    const base = ddlType.replace(/(?:\[\])+$/, "")
+    // format_type can omit a visible extension's schema. Qualify just the
+    // identifier, preserving type modifiers and array suffixes such as vector(3)[].
+    const base = ddlType.replace(/(?:\s*\([^()]+\))?(?:\[\])*$/, "")
     const name = parseQualifiedNameLiteral(base)
     if (name && !name.schemaName) return comparableTypeName(qualify(typeSchema, name.name) + ddlType.slice(base.length))
   }
@@ -77,9 +80,12 @@ const constraintShapeSignature = (
   }
 }
 
+type VisibleClasses = CatalogModel["visibleOperatorClasses"]
+
 const indexShapeSignature = (
   option: Extract<TableOptionSpec, { readonly kind: "index" }>,
-  keys: TableExpressions
+  keys: TableExpressions,
+  visible: VisibleClasses
 ): string =>
   JSON.stringify({
     kind: option.kind,
@@ -92,21 +98,27 @@ const indexShapeSignature = (
       ...(key.kind === "column" ? { column: key.column } : { expression: keys.expression(key.expression) }),
       order: key.order ?? "asc",
       nulls: key.nulls ?? (key.order === "desc" ? "first" : "last"),
-      operatorClass: key.operatorClass ?? null,
+      operatorClass: resolveClass(visible, option.method ?? "btree", key.operatorClass),
       collation: key.collation ?? null
     }))
   })
 
-export const optionSignature = (option: TableOptionSpec, keys: TableExpressions) =>
-  option.kind === "index" ? indexShapeSignature(option, keys) : constraintShapeSignature(option, keys)
+const resolveClass = (visible: VisibleClasses, method: string, name?: string) => {
+  if (!name || name.includes(".")) return name ?? null
+  const found = visible?.find(entry => entry.method === method && entry.name === name)
+  return found ? `${found.schemaName}.${name}` : name
+}
 
-export const tableShapeSignature = (table: TableModel, overloads: ReadonlySet<string>): string => {
+export const optionSignature = (option: TableOptionSpec, keys: TableExpressions, visible?: VisibleClasses) =>
+  option.kind === "index" ? indexShapeSignature(option, keys, visible) : constraintShapeSignature(option, keys)
+
+export const tableShapeSignature = (table: TableModel, overloads: ReadonlySet<string>, visible?: VisibleClasses): string => {
   const keys = tableExpressions(table, overloads)
   return JSON.stringify({
     schemaName: table.schemaName ?? "public",
     // A series of matching SQL types alone cannot distinguish unrelated tables.
     columns: table.columns.map((column) => [column.name, columnSignature(column, keys)]),
-    options: table.options.map(option => optionSignature(option, keys)).sort()
+    options: table.options.map(option => optionSignature(option, keys, visible)).sort()
   })
 }
 
