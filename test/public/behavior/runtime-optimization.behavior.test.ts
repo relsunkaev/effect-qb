@@ -271,3 +271,31 @@ test("writes without returning keep empty row schemas and reject unexpected layo
   const returning = Pg.Compiler.compile(update.pipe(Query.returning({ id: users.id }))).bind()
   expect(returning.projection.decode(returning, { id: 1 })).toEqual({ id: 1 })
 })
+
+test("compiled reads retain complete immutable analysis across dialects and scopes", () => {
+  const items = Table.make("items", { key: Column.int().pipe(Column.primaryKey), label: Column.text() })
+  const peer = Table.alias(items, "p")
+  const read = Query.select({ key: items.key }).pipe(
+    Query.from(items), Query.where(Query.between(items.key, 2, 5)), Query.orderBy(items.key)
+  )
+  const joined = Query.select({ key: items.key, other: { label: peer.label } }).pipe(
+    Query.from(items), Query.innerJoin(peer, Query.eq(items.key, peer.key)),
+    Query.where(Query.or(Query.in(peer.key, 3, 5), Query.eq(items.label, "x"))),
+    Query.orderBy(peer.label), Query.limit(3), Query.offset(1)
+  )
+  for (const query of [Pg.Compiler.compile(joined), My.Compiler.compile(joined), Sq.Compiler.compile(joined)]) {
+    expect(query.analysis).toEqual(Query.analyze(joined))
+    expect(query.analysis.reads).toEqual(["items"])
+    expect(query.analysis.deterministicOrdering).toBe(false)
+    expect(query.analysis.parameters).toBe(5)
+    expect(query.bind().analysis).toBe(query.analysis)
+    for (const value of [query.analysis, query.analysis.tables, query.analysis.tables[0],
+      query.analysis.dialects, query.analysis.dependencies, query.analysis.dependencies[0]]) {
+      expect(Object.isFrozen(value)).toBe(true)
+    }
+  }
+  expect(Pg.Compiler.compile(read).analysis.deterministicOrdering).toBe(true)
+  const pg = Pg.Schema.make("audit").table("entry", { id: Column.int() })
+  const scoped = Query.select({ id: pg.id }).pipe(Query.from(pg))
+  expect(Pg.Compiler.compile(scoped).analysis).toEqual(Query.analyze(scoped))
+})

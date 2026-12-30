@@ -125,12 +125,29 @@ for (const { Compiler, Renderer, Executor } of [Pg, My, Sq]) {
   bench("repeat-join", 50000, () => render(sameJoin).sql.length)
   bench("repeat-analyze", 200000, () => Query.analyze(plan).parameters)
   bench("compile", 2000, i => Compiler.compile(read(i)).bind().params[0])
+  // Every prebuilt plan is compiled and bound exactly once.
+  const compilationCount = 1500
+  for (const [name, make] of [["compile-only", read], ["compile-only-join", join]]) {
+    bench(name, compilationCount, i => Compiler.compile(plans[i]).bind().params[0], () => {
+      plans = Array.from({ length: compilationCount }, (_, i) => make(i))
+    })
+  }
+  bench("compile-mixed", 1500, i => Compiler.compile(mixed(i)).bind().params[0])
+  bench("compile-insert", 1500, i => Compiler.compile(Query.insert(users, { id: i, name: "Ada", active: true })).bind().params[0])
+  bench("compile-update", 1500, i => Compiler.compile(
+    Query.update(users, { name: "Jane" }).pipe(Query.where(Query.eq(users.id, i)))
+  ).bind().params[1])
   bench("first-row", 1000, i => {
     const row = rows[i % rows.length]
     const bound = Compiler.compile(read(row.id)).bind()
     return bound.projection.decode(bound, row).id
   })
   bench("join", 1000, i => Compiler.compile(join(i)).bind().sql.length)
+  bench("joined-row", 1000, i => {
+    const row = nested[i % nested.length]
+    const bound = Compiler.compile(join(row.id - 1)).bind()
+    return bound.projection.decode(bound, row).post.id
+  })
   bench("insert", 5000, i => render(Query.insert(users, rows[i % rows.length])).params.length)
   bench("update", 5000, i => render(Query.update(users, { active: true }).pipe(Query.where(Query.eq(users.id, i)))).params.length)
   bench("bulk", 250, () => render(Query.insert(users).pipe(Query.from(batch))).params.length)
