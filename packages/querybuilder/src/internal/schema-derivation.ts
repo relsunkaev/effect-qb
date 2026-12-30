@@ -16,23 +16,21 @@ export type TableSchemaVariant = "select" | "insert" | "update"
 /** Normalized field map used by table definitions. */
 export type TableFieldMap = Record<string, AnyColumnDefinition>
 
-type GeneratedKeys<Fields extends TableFieldMap> = {
-  [K in keyof Fields]: IsGenerated<Fields[K]> extends true ? K : never
+type WriteMode<Column extends AnyColumnDefinition> =
+  IsGenerated<Column> extends true ? "generated" :
+  IsNullable<Column> extends true ? "optional" :
+  HasDefault<Column> extends true ? "optional" : "required"
+
+type WriteKeys<Fields extends TableFieldMap, Mode extends "optional" | "generated"> = {
+  [K in keyof Fields]: WriteMode<Fields[K]> extends Mode ? K : never
 }[keyof Fields]
 
-type OptionalInsertKeys<Fields extends TableFieldMap> = {
-  [K in keyof Fields]:
-    IsGenerated<Fields[K]> extends true ? never :
-      IsNullable<Fields[K]> extends true ? K :
-        HasDefault<Fields[K]> extends true ? K :
-          never
-}[keyof Fields]
-
-type RequiredInsertKeys<Fields extends TableFieldMap> = Exclude<keyof Fields, GeneratedKeys<Fields> | OptionalInsertKeys<Fields>>
+type RequiredInsertKeys<Fields extends TableFieldMap> =
+  Exclude<keyof Fields, WriteKeys<Fields, "optional" | "generated">>
 
 type UpdateKeys<Fields extends TableFieldMap, PrimaryKey extends keyof Fields> = Exclude<
   keyof Fields,
-  GeneratedKeys<Fields> | PrimaryKey
+  WriteKeys<Fields, "generated"> | PrimaryKey
 >
 
 type Simplify<T> = { [K in keyof T]: T[K] } & {}
@@ -95,8 +93,8 @@ export type InsertRow<
   Fields extends TableFieldMap
 > = WriteRow<Simplify<
   { [K in RequiredInsertKeys<Fields>]: BrandedInsertType<Fields[K], TableName, Extract<K, string>> } &
-    { [K in OptionalInsertKeys<Fields>]?: BrandedInsertType<Fields[K], TableName, Extract<K, string>> }
->, OptionalInsertKeys<Fields>>
+    { [K in WriteKeys<Fields, "optional">]?: BrandedInsertType<Fields[K], TableName, Extract<K, string>> }
+>, WriteKeys<Fields, "optional">>
 
 /** Update payload derived from a table field map and primary key. */
 export type UpdateRow<

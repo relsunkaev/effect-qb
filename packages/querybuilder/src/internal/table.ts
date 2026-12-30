@@ -51,10 +51,6 @@ const DeclaredOptionsSymbol: unique symbol = Symbol.for("effect-qb/Table/factory
 const ResolveOptionSymbol: unique symbol = Symbol.for("effect-qb/Table/resolveOption")
 declare const CheckDialectsTypeId: unique symbol
 
-type InlinePrimaryKeyKeys<Fields extends TableFieldMap> = Extract<{
-  [K in keyof Fields]: Fields[K]["metadata"]["primaryKey"] extends true ? K : never
-}[keyof Fields], string>
-
 type FieldDialects<Fields extends TableFieldMap> = Fields[keyof Fields][typeof import("./column-state.js").ColumnTypeId]["dbType"]["dialect"]
 type ConcreteFieldDialects<Fields extends TableFieldMap> = Exclude<FieldDialects<Fields>, "standard">
 type TableDialect<Fields extends TableFieldMap> = [ConcreteFieldDialects<Fields>] extends [never]
@@ -156,20 +152,23 @@ export type ConflictArbiter<
 type ConstraintScope<Spec> = 0 extends (1 & Spec) ? "unconditional" | "deferrable"
   : true extends Spec[keyof Spec & "deferrable"] ? "deferrable" : "unconditional"
 
-type InlineConflictArbiters<Fields extends TableFieldMap> = Extract<{
-  [K in keyof Fields]: Fields[K] extends AnyColumnDefinition
-    ? Fields[K]["metadata"]["primaryKey"] extends true
-      ? ConflictArbiter<readonly [Extract<K, string>], "unconditional", undefined, true>
-      : Fields[K]["metadata"]["unique"] extends true
-        ? ConflictArbiter<
+// Derive both views in one traversal, while each key still has its own
+// column metadata (including the name and scope of a unique constraint).
+type InlineKeys<Fields extends TableFieldMap> = {
+  [K in keyof Fields]: Fields[K]["metadata"]["primaryKey"] extends true
+    ? { primary: K; arbiter: ConflictArbiter<readonly [Extract<K, string>], "unconditional", undefined, true> }
+    : Fields[K]["metadata"]["unique"] extends true
+      ? { arbiter: ConflictArbiter<
           readonly [Extract<K, string>],
           ConstraintScope<Fields[K]["metadata"]["uniqueConstraint"]>,
           Fields[K]["metadata"]["uniqueConstraint"] extends { readonly name?: infer Name extends string } ? Name : undefined,
           true
-        >
-        : never
-    : never
-}[keyof Fields], ConflictArbiter>
+        > }
+      : never
+}[keyof Fields]
+
+type InlinePrimaryKeyKeys<Fields extends TableFieldMap> = Extract<InlineKeys<Fields>, { primary: unknown }>["primary"] & string
+type InlineConflictArbiters<Fields extends TableFieldMap> = InlineKeys<Fields>["arbiter"]
 
 type TableConflictArbitersOf<Table extends TableDefinition<any, any, any, any, any, any>> =
   Table[typeof TypeId]["conflictArbiters"][number]
