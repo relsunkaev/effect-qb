@@ -45,9 +45,10 @@ bun scripts/benchmark-query-types.ts
 ```
 
 The benchmark uses emitted declarations with `skipLibCheck` and reports the
-median of five fresh compiler processes. It compares dialect imports and holds
+median of five fresh TSRS processes. It compares dialect imports and holds
 the schema at 24 tables while adding six or 24 queries with four joins each.
-Pass an output directory to capture a `tsgo` trace and its consumer source.
+Pass an output directory to trace the 24-query example in a separate `tsgo` run.
+The trace uses the same source, but its compiler timings and type counts can differ.
 `legend.json` lists the type files for each checker alongside `trace.json`.
 
 ```sh
