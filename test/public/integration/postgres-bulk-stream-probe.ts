@@ -63,6 +63,13 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
     yield* Fiber.interrupt(copy)
     deepStrictEqual(yield* count, [{ n: 0 }])
 
+    // Overlap independent waits under the same watchdog. Each transaction
+    // shadows the shared target, which must keep only the sentinel row.
+    yield* sql.unsafe("insert into qb_stream_copy (id) values (0)")
+    const temporaryTarget = sql.unsafe(
+      "create temporary table qb_stream_copy (like public.qb_stream_copy including all) on commit drop"
+    )
+
     // Hold a later page on another connection. A buffered producer can
     // otherwise block the sink's rollback until PostgreSQL times out.
     const locked = yield* Deferred.make<void>()
@@ -72,7 +79,8 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
       yield* Effect.never
     })).pipe(Effect.forkChild)
     yield* Deferred.await(locked)
-    yield* Pg.Executor.withTransaction(Effect.gen(function*() {
+    const blockedPages = Pg.Executor.withTransaction(Effect.gen(function*() {
+      yield* temporaryTarget
       yield* sql.unsafe("set local statement_timeout = 4000")
       const rows = db.stream(read.pipe(Query.lock("update")))
       const buffered = rows.pipe(Stream.buffer({ capacity: 3 }))
@@ -134,7 +142,8 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
 
     // The buffered producer starts a second page while the consumer only
     // wants one row. Cancelling that page would abort the caller's transaction.
-    yield* Pg.Executor.withTransaction(Effect.gen(function*() {
+    const prefetchErrors = Pg.Executor.withTransaction(Effect.gen(function*() {
+      yield* temporaryTarget
       const slow = Table.make("qb_stream_prefetch", { id: Column.int() })
       yield* sql.unsafe(`create temporary view qb_stream_prefetch as
         select case when n = 513 then (pg_sleep(0.6) is null)::int else n end as id
@@ -240,7 +249,8 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
       deepStrictEqual(yield* sql.unsafe("select name from pg_cursors where name like 'effect_qb_%'"), [])
     }))
 
-    yield* Pg.Executor.withTransaction(Effect.gen(function*() {
+    const nestedWrites = Pg.Executor.withTransaction(Effect.gen(function*() {
+      yield* temporaryTarget
       const input = Table.make("qb_stream_open", { id: Column.int(), missing: Column.int() })
       const rows = db.stream(Query.select({ id: input.id }).pipe(Query.from(input)))
       const missing = db.stream(Query.select({ id: input.missing }).pipe(Query.from(input)))
@@ -442,7 +452,8 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
 
     // A merged producer can request another page while a batch releases
     // its savepoint. Exercise boundaries both within and across pages.
-    yield* Pg.Executor.withTransaction(Effect.gen(function*() {
+    const batchBoundaries = Pg.Executor.withTransaction(Effect.gen(function*() {
+      yield* temporaryTarget
       const input = Table.make("qb_stream_boundary", { id: Column.int() })
       const direct = db.stream(Query.select({ id: input.id }).pipe(Query.from(input)))
       const merged = direct.pipe(Stream.merge(Stream.make({ id: -5 })))
@@ -485,6 +496,10 @@ if (import.meta.main) await runPostgres(Effect.gen(function*() {
         }
       }
     }))
+
+    yield* Effect.all([blockedPages, prefetchErrors, nestedWrites, batchBoundaries], { concurrency: 4 })
+    deepStrictEqual(yield* sql.unsafe("select id from qb_stream_copy"), [{ id: 0 }])
+    yield* sql.unsafe("truncate qb_stream_copy")
 
     // The stream and sink must see the caller's uncommitted data and follow its rollback.
     const outer = yield* Pg.Executor.withTransaction(Effect.gen(function*() {
