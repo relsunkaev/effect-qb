@@ -48,6 +48,33 @@ const workloads = {
   twentyFourQueries: [...schema, ...queries]
 }
 
+// A match at the end requires all ancestors. A missing first match
+// rules out every descendant. Use aliases to exercise binding identity.
+const joinChain = () => [
+  ...imports,
+  'const nodes = Table.make("nodes", { id: Column.int(), parentId: Column.int(), title: Column.text() })',
+  ...Array.from({ length: 97 }, (_, i) => `const t${i} = Table.alias(nodes, "node${i}")`),
+  "const q0 = Query.select({ first: t1.title, last: t96.title }).pipe(Query.from(t0))",
+  ...Array.from({ length: 12 }, (_, group) => {
+    const start = group * 8
+    const joins = Array.from({ length: 8 }, (_, offset) => {
+      const i = start + offset
+      return `  Query.leftJoin(t${i + 1}, Query.eq(t${i}.id, t${i + 1}.parentId)),`
+    })
+    return `const q${start + 8} = q${start}.pipe(\n${joins.join("\n")}\n)`
+  }),
+  `const found = q96.pipe(Query.where(Query.isNotNull(t96.title)))
+const missing = q96.pipe(Query.where(Query.isNull(t1.id)))
+declare const present: Query.ResultRow<typeof found>
+declare const absent: Query.ResultRow<typeof missing>
+const first: string = present.first
+const last: null = absent.last
+// @ts-expect-error the first match is required
+const noFirst: null = present.first
+// @ts-expect-error the last match is impossible
+const hasLast: string = absent.last`
+]
+
 // Measure correlated subqueries that read the same CTE in a predicate and a projection.
 // The inferred schema must retain scalar-subquery nullability through a set operation.
 const nested = [...schema, `
@@ -184,8 +211,9 @@ const budgets: Record<string, { types: number; instantiations: number }> = {
   mysql: { types: 2000, instantiations: 500 },
   schema: { types: 4400, instantiations: 10200 },
   // Keep both four-join workloads within their 0.27.0 type and instantiation counts.
-  sixQueries: { types: 15000, instantiations: 84000 },
-  twentyFourQueries: { types: 27500, instantiations: 250000 },
+  sixQueries: { types: 15000, instantiations: 78000 },
+  twentyFourQueries: { types: 27500, instantiations: 230000 },
+  joinChain: { types: 31000, instantiations: 340000 },
   composition: { types: 32500, instantiations: 130000 },
   nested: { types: 19000, instantiations: 80000 },
   errors: { types: 9500, instantiations: 2100 },
@@ -239,6 +267,7 @@ try {
   console.log((await runCompiler([compiler, "--version"])).trim())
   const entries = Object.entries(workloads)
   if (values.extended) {
+    entries.push(["joinChain", joinChain()])
     entries.push(["composition", [await Bun.file("scripts/fixtures/query-composition-benchmark.ts").text()]])
     entries.push(["nested", nested])
     entries.push(["errors", [await Bun.file("scripts/fixtures/error-narrowing-benchmark.ts").text()]])
