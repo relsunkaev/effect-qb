@@ -237,6 +237,33 @@ test("pull produces executable domain, sequence and opted-in view declarations",
   }
 })
 
+test("pull shares collision-free imports across tables, domains, sequences, enums and views", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-imports-"))
+  try {
+    const file = join(directory, "public.schema.ts")
+    const source = { include: [relative(process.cwd(), file)] }
+    await Bun.write(file, `
+import type { Column } from "effect-qb"
+import * as Pg from "effect-qb/postgres/trigram"
+export const search = Pg.similarity
+export const StdRoot = "user namespace"
+export const Index = 1
+export interface Check { name: string }
+`)
+    const database = fixture()
+    const plan = async () => planPostgresPull(process.cwd(), source, await discoverSourceSchema(process.cwd(), source), database, { tables: ["labels"] })
+    const updated = (await plan()).updates[0]!.after
+    for (const reference of ["Pg_2.enum(", "Pg_2.domain(", "Pg_2.SchemaExpression.fromSql(", "Pg_2.sequence(",
+      "Pg_2.View.fromSql(", "Column_2.int()", "StdRoot_2.Query.", "Index_2.make(", "Check_2.make("]) {
+      expect(updated).toContain(reference)
+    }
+    await Bun.write(file, updated)
+    expect((await plan()).updates).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test("pull leaves source view codecs, aliases and surrounding application code intact", async () => {
   const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-source-"))
   try {

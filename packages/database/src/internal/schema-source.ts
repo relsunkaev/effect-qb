@@ -4,6 +4,9 @@ import {
   type Expression, type Node, type ParseResult, type StaticMemberExpression
 } from "oxc-parser"
 
+export const isStandardModule = (value: string): boolean =>
+  value === "effect-qb" || value === "#standard"
+
 export const parseSchemaSource = (filePath: string, contents: string): Effect.Effect<ParseResult, Error> =>
   Effect.try({
     try: () => {

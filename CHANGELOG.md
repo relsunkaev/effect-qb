@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Fixed duplicate imports in `effectdb pull` when a file already uses names such as `Pg`, `Column` or `ForeignKey`. Repeated pulls reuse the generated aliases and preserve existing references.
+
 ## 0.30.0 - 2026-12-30
 
 ### Upgrading effect-db

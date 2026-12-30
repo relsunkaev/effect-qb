@@ -132,11 +132,12 @@ export const diffSequences = (source: SchemaModel, database: SchemaModel): reado
 
 export const renderSequenceExpression = (
   sequence: SequenceModel,
-  schemaBuilderIdentifier?: string
+  schemaBuilderIdentifier?: string,
+  postgres = "Pg"
 ): string => {
   const namespace = sequence.schemaName === undefined || sequence.schemaName === "public"
-    ? "Pg"
-    : schemaBuilderIdentifier ?? `Pg.Schema.make(${JSON.stringify(sequence.schemaName)})`
+    ? postgres
+    : schemaBuilderIdentifier ?? `${postgres}.Schema.make(${JSON.stringify(sequence.schemaName)})`
   const { dataType, increment, min, max, start, cache, cycle, managed } = normalizeSequenceOptions(sequence)
   // PostgreSQL derives implicit bounds from the integer type and direction, and the initial value from those bounds.
   const defaults = normalizeSequenceOptions({ dataType, increment: BigInt(increment) })
