@@ -67,7 +67,6 @@ export const presenceWitnessesOfSourceLike = (
   available: Readonly<Record<string, Plan.Source>>,
   assumptions: PredicateFormula
 ): readonly string[] => {
-  const output = new Set<string>()
   if (typeof source !== "object" || source === null) {
     return []
   }
@@ -75,11 +74,13 @@ export const presenceWitnessesOfSourceLike = (
     const selection = (source as Plan.Any)[Plan.TypeId].selection
     const cached = tableWitnesses.get(selection)
     if (cached) return cached
+    const output = new Set<string>()
     collectPresenceWitnesses(selection, output)
     const keys = Object.freeze([...output])
     tableWitnesses.set(selection, keys)
     return keys
   }
+  const output = new Set<string>()
   if ("columns" in source) {
     collectPresenceWitnesses(source.columns, output, source[LateralScopeId]?.(available, assumptions).source)
   }

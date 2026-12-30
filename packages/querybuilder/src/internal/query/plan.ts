@@ -258,15 +258,17 @@ export const mergeManyDependencies = <Values extends readonly Expression.Any[]>(
 
 // A portable clause never masks an engine-specific expression or source.
 // Analysis still visits every node to detect conflicting engines.
-export const concreteDialect = (...dialects: readonly (string | undefined)[]): string =>
-  dialects.find(dialect => dialect !== undefined && dialect !== "standard") ?? "standard"
+export const concreteDialect = (...dialects: readonly (string | undefined)[]): string => {
+  for (const dialect of dialects) if (dialect !== undefined && dialect !== "standard") return dialect
+  return "standard"
+}
 
 // Snapshot all record fields (including getters), without treating class
 // methods or the prototype's constructor as SQL columns.
-export const sourceFields = <A>(row: Record<string, A>) => {
+const sourceNames = (row: object): string[] => {
   const own = Object.getOwnPropertyNames(row)
   const parent = Object.getPrototypeOf(row)
-  if (parent === Object.prototype || parent === null) return own.map(name => [name, row[name]!] as const)
+  if (parent === Object.prototype || parent === null) return own
   const names = new Set(own)
   for (let proto = parent; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
     for (const key of Object.getOwnPropertyNames(proto)) {
@@ -274,8 +276,11 @@ export const sourceFields = <A>(row: Record<string, A>) => {
       if (field && (field.get || typeof field.value !== "function")) names.add(key)
     }
   }
-  return Array.from(names, name => [name, row[name]!] as const)
+  return [...names]
 }
+
+export const sourceFields = <A>(row: Record<string, A>) =>
+  sourceNames(row).map(name => [name, row[name]!] as const)
 
 // A proxy can hide keys during enumeration. Until an insert target is known
 // these keys cannot be distinguished from intentionally omitted defaults.
@@ -284,25 +289,30 @@ export const sourceInputs = /*#__PURE__*/ new WeakMap<object, readonly Record<st
 /** Collect the inputs and engine of a projection in one walk. */
 export const selectionMetadata = (selection: SelectionShape, dialect = "standard") => {
   if (hasPresence(selection)) throw new Error("Selection.optional must be nested under a result key")
-  const required = new Set<string>()
+  let first: string | undefined
+  let required: Set<string> | undefined
   const visit = (value: SelectionShape): SelectionShape => {
     if (Expression.TypeId in value) {
-      if (dialect === "standard") dialect = value[Expression.TypeId].dialect
-      for (const tableName of Object.keys(value[Expression.TypeId].dependencies)) {
-        required.add(tableName)
+      const state = value[Expression.TypeId]
+      if (dialect === "standard") dialect = state.dialect
+      for (const name of Object.keys(state.dependencies)) {
+        if (first === undefined) first = name
+        else if (name !== first) (required ??= new Set([first])).add(name)
       }
       return value
     }
-    // Keep the plan's structure stable even if a caller reuses and edits their
-    // selection object. Expressions and their codecs retain their identity.
+    // Read every getter once before descending into nested selections.
+    const keys = sourceNames(value)
     const snapshot: Record<string, SelectionShape> = {}
-    for (const [key, child] of sourceFields(value)) {
-      if (key === "__proto__") Object.defineProperty(snapshot, key, { value: visit(child), enumerable: true })
-      else snapshot[key] = visit(child)
+    for (const key of keys) {
+      if (key === "__proto__") Object.defineProperty(snapshot, key, { value: value[key]!, enumerable: true, writable: true })
+      else snapshot[key] = value[key]!
     }
+    for (const key of keys) snapshot[key] = visit(snapshot[key]!)
     return Object.freeze(snapshot)
   }
-  return { selection: visit(selection), required: [...required], dialect }
+  const fields = visit(selection)
+  return { selection: fields, required: required ? [...required] : first === undefined ? [] : [first], dialect }
 }
 
 /** Extracts the single top-level expression from a scalar subquery selection. */

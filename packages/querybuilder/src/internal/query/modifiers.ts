@@ -33,11 +33,12 @@ export const renderMysqlMutationLockMode = (
 }
 
 const outstandingSources = (required: unknown, available: object, added: readonly string[]) => {
-  if (!added.length && Array.isArray(required) && required.length <= 1) {
-    return required.filter(name => !Object.hasOwn(available, name))
-  }
-  if (Array.isArray(required) && !required.length && added.length === 1) {
-    return Object.hasOwn(available, added[0]!) ? [] : [added[0]!]
+  // Avoid a Set for short clauses while keeping large dependency lists linear.
+  if (Array.isArray(required) && required.length + added.length <= 8) {
+    const names: string[] = []
+    for (const name of required) if (!Object.hasOwn(available, name) && !names.includes(name)) names.push(name)
+    for (const name of added) if (!Object.hasOwn(available, name) && !names.includes(name)) names.push(name)
+    return names
   }
   return [...new Set([...currentRequiredList(required), ...added])].filter(name => !Object.hasOwn(available, name))
 }
