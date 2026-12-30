@@ -121,9 +121,13 @@ export const renderInsertSource = (
 ): string => {
   const target = ast.into!
   const source = ast.insertSource
-  const columns = source?.columns ?? ast.values?.map(entry => entry.columnName) ?? []
-  if (columns.length === 0) return dialect.name === "mysql" ? "() values ()" : "default values"
-  const names = columns.map(column => quoteColumn(column, state, dialect, target.tableName)).join(", ")
+  const columns = source?.columns ?? ast.values
+  if (!columns?.length) return dialect.name === "mysql" ? "() values ()" : "default values"
+  let names = ""
+  for (const column of columns) {
+    if (names) names += ", "
+    names += quoteColumn(typeof column === "string" ? column : column.columnName, state, dialect, target.tableName)
+  }
   if (source?.kind === "query") {
     const { sql } = renderNestedQuery(source.query as Query.Plan.Any, state, dialect)
     // SQLite can mistake ON CONFLICT for a join condition. A WHERE on the
@@ -137,8 +141,14 @@ export const renderInsertSource = (
   }
   // The target determines the column names above. Subqueries in the
   // supplied values resolve their own tables against the renderer defaults.
-  const row = (values: readonly QueryAst.AssignmentClause[]) =>
-    `(${values.map(entry => dialect.renderExpression(entry.value, state, dialect)).join(", ")})`
+  const row = (values: readonly QueryAst.AssignmentClause[]) => {
+    let sql = "("
+    for (let i = 0; i < values.length; i++) {
+      if (i) sql += ", "
+      sql += dialect.renderExpression(values[i]!.value, state, dialect)
+    }
+    return sql + ")"
+  }
   const rows = source ? source.rows.map(entry => row(entry.values)).join(", ") : row(ast.values!)
   return `(${names}) values ${rows}`
 }
