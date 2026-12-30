@@ -16,6 +16,9 @@ export const parseSchemaSource = (filePath: string, contents: string): Effect.Ef
     catch: (cause) => cause instanceof Error ? cause : new Error(String(cause))
   })
 
+export const unwrapChain = (expression: Expression): Expression =>
+  expression.type === "ChainExpression" ? expression.expression : expression
+
 export const isMember = (expression: Expression): expression is StaticMemberExpression =>
   expression.type === "MemberExpression" && !expression.computed && expression.property.type === "Identifier"
 

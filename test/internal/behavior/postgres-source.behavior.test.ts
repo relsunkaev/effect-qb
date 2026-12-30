@@ -73,3 +73,21 @@ test("callers can recover from source syntax errors during discovery and pull", 
   const pull = planPostgresPullEffect(cwd, source, before, { ...before.model, tables })
   expect(await runNodePlatform(Effect.flip(pull))).toEqual(expected)
 }))
+
+test("pull removes an optional assignment when its foreign key is dropped", () => withSchema(`
+import { Column, Table, ForeignKey, PrimaryKey } from "effect-qb"
+const parents = Table.make("parents", { id: Column.int() }).pipe(PrimaryKey.make(t => t.id))
+let children = Table.make("children", { parentId: Column.int() })
+children = children?.pipe(ForeignKey.make(t => t.parentId, () => parents.id))
+export { children, parents }
+`, async (cwd) => {
+  const before = await discoverSourceSchema(cwd, source)
+  const tables = before.model.tables.map(t => t.name === "children" ? { ...t, options: [] } : t)
+  const model = { ...before.model, tables }
+  const plan = await planPostgresPull(cwd, source, before, model)
+  const updated = plan.updates[0]!.after
+  expect(updated).not.toContain("children?.pipe")
+  await Bun.write(join(cwd, "schema.ts"), updated)
+  const after = await discoverSourceSchema(cwd, source)
+  expect((await planPostgresPull(cwd, source, after, model)).updates).toEqual([])
+}))

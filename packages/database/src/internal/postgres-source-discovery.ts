@@ -3,7 +3,7 @@ import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 import { glob } from "tinyglobby"
 import type { CallExpression, Expression, ParseResult, Program, StaticImport } from "oxc-parser"
-import { isMember, parseSchemaSource, walkSource } from "./schema-source.js"
+import { isMember, parseSchemaSource, unwrapChain, walkSource } from "./schema-source.js"
 
 import {
   fromDiscoveredValues,
@@ -75,9 +75,6 @@ const isPostgresModule = (value: string): boolean =>
 
 const isStandardModule = (value: string): boolean =>
   value === "effect-qb" || value === "#standard"
-
-const unwrapChain = (expression: Expression): Expression =>
-  expression.type === "ChainExpression" ? expression.expression : expression
 
 const unwrapPipeRoot = (expression: Expression): Expression => {
   let current = unwrapChain(expression)

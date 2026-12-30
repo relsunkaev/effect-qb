@@ -1,5 +1,5 @@
 import type { BindingPattern, BindingRestElement, ExpressionStatement, ParseResult, Program, StaticImport } from "oxc-parser"
-import { isMember, parseSchemaSource, walkSource } from "../internal/schema-source.js"
+import { isMember, parseSchemaSource, unwrapChain, walkSource } from "../internal/schema-source.js"
 import type { FilterConfig } from "../internal/postgres-config.js"
 import type { DomainModel, ViewModel, SequenceModel } from "effect-qb/postgres/metadata"
 import { renderDomain } from "../internal/postgres-domain.js"
@@ -2222,13 +2222,14 @@ const foreignKeyAssignments = (file: Program, contents: string) => {
     if (stmt.type !== "ExpressionStatement" || stmt.expression.type !== "AssignmentExpression") continue
     const { left, operator, right } = stmt.expression
     if (left.type !== "Identifier" || operator !== "=") continue
-    let base = right
+    const value = unwrapChain(right)
+    let base = value
     while (base.type === "CallExpression" && isMember(base.callee) &&
            base.callee.property.name === "pipe" && base.arguments.length &&
            base.arguments.every(argument => contents.startsWith("ForeignKey.make(", argument.start))) {
-      base = base.callee.object
+      base = unwrapChain(base.callee.object)
     }
-    if (base === right || base.type !== "Identifier" || base.name !== left.name) continue
+    if (base === value || base.type !== "Identifier" || base.name !== left.name) continue
     const entries = assignments.get(left.name) ?? []
     entries.push(stmt)
     assignments.set(left.name, entries)
