@@ -1654,6 +1654,43 @@ test("postgres cli canonicalizes pulled enums, schemas, and sequences in new fil
   }
 })
 
+test("pull round-trips named primary keys on tables with nullable columns", async () => {
+  const { workspace, schemaName } = await makeEmptyWorkspace()
+  const config = configFile(workspace)
+  const file = join(workspace, "src", `${schemaName}.schema.ts`)
+  try {
+    await execPostgres(`
+      create schema "${schemaName}";
+      create table "${schemaName}".people (
+        id integer, bio text, constraint "People Key" primary key (id)
+      );
+      create table "${schemaName}".translations (
+        locale text, org integer, note text,
+        constraint translations_pk primary key (org, locale) deferrable initially deferred,
+        constraint translations_note_key unique (org, note)
+      );
+      create table "${schemaName}".tags (
+        tag text, description text, constraint tags_pk primary key (tag) deferrable
+      );
+    `)
+    const pull = await runCli("pull", "--config", config)
+    expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
+    const pulled = await readFile(file, "utf8")
+    expect(pulled).toContain('PrimaryKey.named("People Key")')
+    expect(pulled).toContain('PrimaryKey.make((table) => [table.org, table.locale], PrimaryKey.named("translations_pk")')
+    expect(pulled).toContain('Unique.named("translations_note_key")')
+    expect(pulled).toContain('PrimaryKey.named("tags_pk")')
+    expect(pulled).toContain("Pg.PrimaryKey.initiallyDeferred")
+    expect(pulled).toContain("Pg.PrimaryKey.deferrable")
+    await Bun.$`bunx --no-install tsrs --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --module NodeNext ${file}`
+    await assertIdempotentPullPush(config)
+    expect(await readFile(file, "utf8")).toBe(pulled)
+  } finally {
+    await dropSchema(schemaName)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
 test("pull preserves occupied import aliases across additions and repeated pulls", async () => {
   const { workspace, schemaName } = await makeEmptyWorkspace()
   const config = configFile(workspace)
@@ -1683,7 +1720,7 @@ export const ForeignKey = "application key"`
     expect(pulled).toContain('import * as Schema_2 from "effect/Schema"')
     expect(pulled).toContain("Column as Column_2")
     expect(pulled).toContain('Table_2.make("people"')
-    expect(pulled).toContain("PrimaryKey_2.make(")
+    expect(pulled).toContain('PrimaryKey_2.make((table) => table.id, PrimaryKey_2.named("people_pkey"))')
     expect(pulled).toContain("ForeignKey as ForeignKey_2")
     expect(pulled).toContain("Pg_3.Column.jsonb(Schema_2.Unknown)")
     expect(pulled).toContain("Column_2.int()")

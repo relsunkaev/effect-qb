@@ -1698,18 +1698,16 @@ const renderTableOption = (
   const { Check, ForeignKey, Pg, PrimaryKey, Unique } = context.imports
   switch (option.kind) {
     case "primaryKey": {
-      const pipes: string[] = []
-      // Keep the selector directly in the table pipe for contextual typing of nullable tables.
-      if (option.name && (option.name !== defaultConstraintName(table, option) || option.deferrable || option.initiallyDeferred)) {
-        pipes.push(`${PrimaryKey}.named(${renderStringLiteral(option.name)})`)
-      }
-      if (option.deferrable === true) {
-        pipes.push(`${Pg}.PrimaryKey.deferrable`)
+      const args = [renderColumnSelector(option.columns)]
+      if (option.name) {
+        args.push(`${PrimaryKey}.named(${renderStringLiteral(option.name)})`)
       }
       if (option.initiallyDeferred === true) {
-        pipes.push(`${Pg}.PrimaryKey.initiallyDeferred`)
+        args.push(`${Pg}.PrimaryKey.initiallyDeferred`)
+      } else if (option.deferrable === true) {
+        args.push(`${Pg}.PrimaryKey.deferrable`)
       }
-      return renderPipeChain(`${PrimaryKey}.make(${renderColumnSelector(option.columns)})`, pipes)
+      return `${PrimaryKey}.make(${args.join(", ")})`
     }
     case "unique": {
       const pipes: string[] = []

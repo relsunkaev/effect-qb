@@ -50,6 +50,7 @@ const SchemaCacheSymbol: unique symbol = Symbol.for("effect-qb/Table/schemaCache
 const DeclaredOptionsSymbol: unique symbol = Symbol.for("effect-qb/Table/factoryDeclaredOptions")
 const ResolveOptionSymbol: unique symbol = Symbol.for("effect-qb/Table/resolveOption")
 declare const CheckDialectsTypeId: unique symbol
+declare const OptionContext: unique symbol
 
 type InlinePrimaryKeyKeys<Fields extends TableFieldMap> = Extract<{
   [K in keyof Fields]: Fields[K]["metadata"]["primaryKey"] extends true ? K : never
@@ -213,7 +214,7 @@ type ConflictArbiterFromOption<Spec extends TableOptionSpec> =
     : never
 
 type BuildPrimaryKey<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
+  Table extends SchemaTableDefinition,
   Spec extends TableOptionSpec
 > = Spec extends { readonly kind: "primaryKey"; readonly columns: infer Columns extends readonly string[] }
   ? HasBroadColumns<Columns> extends true
@@ -222,10 +223,14 @@ type BuildPrimaryKey<
   : TablePrimaryKeyOf<Table>
 
 type OptionInputConstraint<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
+  Table extends SchemaTableDefinition,
   Spec extends TableOptionSpec
 > = Spec extends { readonly kind: "primaryKey"; readonly columns: infer Columns extends readonly string[] }
-  ? ValidatePrimaryKeyColumns<Table[typeof TypeId]["fields"], Columns> extends never ? never : unknown
+  ? ValidatePrimaryKeyColumns<Table[typeof TypeId]["fields"], Columns> extends never ? never
+    // An untyped nested option pipe loses the selector before it sees the
+    // table. Do not accept a named key whose columns would stay writable.
+    : HasBroadColumns<Columns> extends true ? Spec extends { readonly name: string } ? never : unknown
+    : unknown
   : Spec extends { readonly kind: "index" }
     ? Spec extends { readonly columns: infer Columns extends readonly string[] }
       ? HasBroadColumns<Columns> extends true ? unknown : ValidateIndexOptionColumns<Table[typeof TypeId]["fields"], Spec> extends never ? never : unknown
@@ -242,12 +247,12 @@ type OptionInputConstraint<
           : unknown
 
 type OptionInputTable<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
+  Table extends SchemaTableDefinition,
   Spec extends TableOptionSpec
 > = Table & OptionInputConstraint<Table, Spec>
 
 type OptionValidationArgs<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
+  Table extends SchemaTableDefinition,
   Spec extends TableOptionSpec
 > = OptionInputConstraint<Table, Spec> extends never ? [never] : []
 
@@ -272,10 +277,11 @@ type KnownCheckDialects<Checks> = string extends Checks ? never : NonNullable<Ch
 type TableCheckDialects<Table extends AnyTable> =
   KnownCheckDialects<Table[typeof TypeId][typeof CheckDialectsTypeId]>
 
+// Distribute over alternatives so each key keeps its own conflict metadata.
 type ApplyOption<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
+  Table extends SchemaTableDefinition,
   Spec extends TableOptionSpec
-> = Spec extends { readonly kind: "primaryKey" }
+> = Spec extends TableOptionSpec
   ? TableDefinition<
     TableNameOf<Table>,
     TableFieldsOf<Table>,
@@ -285,20 +291,7 @@ type ApplyOption<
     TableConflictArbitersOf<Table> | ConflictArbiterFromOption<Spec>,
     TableCheckDialects<Table> | OptionRequirements<Spec>
   >
-  : TableDefinition<
-    TableNameOf<Table>,
-    TableFieldsOf<Table>,
-    TablePrimaryKeyOf<Table>,
-    "schema",
-    TableSchemaNameOf<Table>,
-    TableConflictArbitersOf<Table> | ConflictArbiterFromOption<Spec>,
-    TableCheckDialects<Table> | OptionRequirements<Spec>
-  >
-
-type ApplyTableOption<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
-  Spec extends TableOptionSpec
-> = ApplyOption<Table, Spec>
+  : never
 
 type SchemaTable<
   Name extends string,
@@ -334,8 +327,8 @@ type TableOptionPipe<
 > = Kind extends "schema"
   ? {
       pipe<Spec extends TableOptionSpec>(
-        option: PipeOption<Spec, TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters, CheckDialects>>
-      ): ApplyTableOption<TableDefinition<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters, CheckDialects>, Spec>
+        option: PipeOption<Spec, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
+      ): ApplyOption<SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>, Spec>
       pipe<S1 extends TableOptionSpec, S2 extends TableOptionSpec>(
         o1: PipeOption<S1, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>,
         o2: PipeOption<S2, SchemaTable<Name, Fields, PrimaryKeyColumns, SchemaName, ConflictArbiters, CheckDialects>>
@@ -443,7 +436,7 @@ type ConflictArbitersFromOptions<Specs extends readonly TableOptionSpec[]> = {
 }[number]
 
 export type ValidateDeclaredOptions<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
+  Table extends SchemaTableDefinition,
   Options extends DeclaredTableOptions
 > = {
   readonly [K in keyof Options]: Options[K] extends TableOptionBuilderLike<infer Spec>
@@ -452,7 +445,7 @@ export type ValidateDeclaredOptions<
 }
 
 export type ApplyDeclaredOptions<
-  Table extends TableDefinition<any, any, any, "schema", any, any>,
+  Table extends SchemaTableDefinition,
   Options extends DeclaredTableOptions
 > = Options extends readonly [infer Head, ...infer Tail]
   ? Head extends TableOptionBuilderLike<infer Spec>
@@ -696,6 +689,8 @@ export type TableOption<
 > = Pipeable & {
   readonly pipe: Pipeable["pipe"]
   readonly option: Spec
+  // A modifier cannot infer the selector's table from a generic call constraint alone.
+  readonly [OptionContext]?: TableContext
   readonly [ResolveOptionSymbol]?: (table: TableDefinition<any, any, any, "schema", any>) => Spec
 } & (Spec extends { readonly kind: "primaryKey" }
   ? {
@@ -1108,8 +1103,8 @@ const makeOption = <
     <Table extends TableDefinition<any, any, any, "schema", any>>(
       table: Table,
       ..._validation: OptionValidationArgs<Table, Spec>
-    ): ApplyTableOption<Table, Spec> =>
-      appendOption(table, option) as unknown as ApplyTableOption<Table, Spec>,
+    ): ApplyOption<Table, Spec> =>
+      appendOption(table, option) as unknown as ApplyOption<Table, Spec>,
     { option }
   )) as unknown as TableOption<Spec, TableContext>
 }
@@ -1125,11 +1120,11 @@ const makeResolvedOption = <
     <Table extends TableDefinition<any, any, any, "schema", any>>(
       table: Table,
       ..._validation: OptionValidationArgs<Table, Spec>
-    ): ApplyTableOption<Table, Spec> =>
+    ): ApplyOption<Table, Spec> =>
       appendOption(
         table,
         resolve(table)
-      ) as unknown as ApplyTableOption<Table, Spec>,
+      ) as unknown as ApplyOption<Table, Spec>,
     {
       option,
       [ResolveOptionSymbol]: resolve
@@ -1520,10 +1515,41 @@ type KeyColumn<Table extends SchemaTableDefinition> =
 type KeySelection<Table extends SchemaTableDefinition> =
   KeyColumn<Table> | readonly [KeyColumn<Table>, ...KeyColumn<Table>[]]
 
+type KeySpec = Extract<TableOptionSpec, { readonly kind: "primaryKey" }>
+type KeyOptions = Omit<KeySpec, "kind" | "columns">
+
+/** Retain the options when a modifier is re-exported through a dialect declaration. */
+export interface PrimaryKeyModifier<Options extends KeyOptions = KeyOptions> {
+  readonly options: Options
+  <Spec extends KeySpec, Table extends SchemaTableDefinition>(
+    key: TableOption<Spec, Table>
+  ): TableOption<Spec & Options, Table>
+}
+
+export const primaryKeyModifier = <const Options extends KeyOptions>(options: Options): PrimaryKeyModifier<Options> =>
+  Object.assign(
+    <Spec extends KeySpec, Table extends SchemaTableDefinition>(key: TableOption<Spec, Table>) =>
+      mapOption(key, (spec) => ({ ...spec, ...options })),
+    { options }
+  )
+
+type KeyName = PrimaryKeyModifier<{ readonly name: string }>
+type KeyDeferral = PrimaryKeyModifier<{ readonly deferrable: true }>
+type KeyModifiers =
+  | readonly [KeyName] | readonly [KeyDeferral]
+  | readonly [KeyName, KeyDeferral] | readonly [KeyDeferral, KeyName]
+
+// A tuple union can include a deferred key. Keep that possibility visible
+// to both DDL and conflict target checks.
+type KeyOptionKeys<Options> = Options extends unknown ? keyof Options : never
+type CombinedKeyOptions<Options> = {
+  readonly [K in KeyOptionKeys<Options>]: Options extends Record<K, infer Value> ? Value : never
+}
+
 /**
  * Declares a table-level primary key. A table pipe infers the selector's input.
- * For a separately stored selector on a table with nullable fields, annotate
- * the selector's parameter or use the table-first form.
+ * Pass modifiers after the selector so it keeps the enclosing table's type.
+ * For a detached selector or a nested option pipe, annotate its parameter.
  */
 export function primaryKey<
   Table extends SchemaTableDefinition,
@@ -1531,6 +1557,14 @@ export function primaryKey<
 >(
   columns: ConcreteSelector<Table, Selection>
 ): SelectedOption<Table, SelectionSpec<"primaryKey", Selection>>
+export function primaryKey<
+  Table extends SchemaTableDefinition,
+  const Selection extends KeySelection<Table>,
+  const Modifiers extends KeyModifiers
+>(
+  columns: ConcreteSelector<Table, Selection>,
+  ...modifiers: Modifiers
+): SelectedOption<Table, SelectionSpec<"primaryKey", Selection> & CombinedKeyOptions<Modifiers[number]["options"]>>
 export function primaryKey<
   const Selection extends AnyColumnSelection
 >(
@@ -1545,12 +1579,14 @@ export function primaryKey<
 ): ApplyOption<Table, SelectionSpec<"primaryKey", Selection>>
 export function primaryKey(
   tableOrColumns: SchemaTableDefinition | ((table: SchemaTableDefinition) => AnyColumnSelection),
-  columns?: SelectionInput,
-  ..._validation: readonly unknown[]
+  ...args: [SelectionInput] | PrimaryKeyModifier[]
 ): unknown {
-  return typeof tableOrColumns === "function"
-    ? selectionOption("primaryKey", tableOrColumns)
-    : selectionOption("primaryKey", columns!)(tableOrColumns)
+  if (typeof tableOrColumns !== "function") {
+    return selectionOption("primaryKey", args[0] as SelectionInput)(tableOrColumns)
+  }
+  let key = selectionOption("primaryKey", tableOrColumns) as TableOption<KeySpec>
+  for (const modifier of args as PrimaryKeyModifier[]) key = modifier(key)
+  return key
 }
 
 /** Declares a table-level unique constraint. */
