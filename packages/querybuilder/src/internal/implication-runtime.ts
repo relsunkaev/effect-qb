@@ -88,12 +88,12 @@ export const presenceWitnessesOfSourceLike = (
 }
 
 const directAbsentSourceNames = (
-  available: Readonly<Record<string, Plan.Source>>,
+  sources: readonly [string, Plan.Source][],
   assumptions: PredicateFormula,
   nullKeys: ReadonlySet<string>
 ): Set<string> => {
   const absent = new Set<string>()
-  for (const [name, source] of Object.entries(available)) {
+  for (const [name, source] of sources) {
     if (source.mode === "required") continue
     if (source._presenceWitnesses?.some((key) => nullKeys.has(key))) {
       absent.add(name)
@@ -107,14 +107,14 @@ const directAbsentSourceNames = (
 }
 
 const propagateAbsentSourceNames = (
-  available: Readonly<Record<string, Plan.Source>>,
+  sources: readonly [string, Plan.Source][],
   absent: Set<string>
 ): Set<string> => {
   if (!absent.size) return absent
   let changed = true
   while (changed) {
     changed = false
-    for (const [name, source] of Object.entries(available)) {
+    for (const [name, source] of sources) {
       if (absent.has(name)) {
         continue
       }
@@ -132,14 +132,15 @@ export const resolveImplicationScope = (
   available: Readonly<Record<string, Plan.Source>>,
   initialAssumptions: PredicateFormula
 ): ImplicationScope => {
+  const sources = Object.entries(available)
   let assumptions = initialAssumptions
   let facts = analyzeFormula(assumptions)
   const required = new Set<string>()
-  for (const [name, source] of Object.entries(available)) {
+  for (const [name, source] of sources) {
     if (source.mode === "required") required.add(name)
   }
-  const applied = new Set<string>()
-  let absent = new Set<string>()
+  let applied: Set<string> | undefined
+  let absent: Set<string> | undefined
 
   // Only a new ON condition can change the facts. Reuse the final analysis
   // for nullability, presence and result schema narrowing.
@@ -147,15 +148,15 @@ export const resolveImplicationScope = (
     for (const name of facts.sourceNames) required.add(name)
     const previous = assumptions
     for (const name of required) {
-      if (absent.has(name) || applied.has(name)) continue
       const formula = available[name]?._presentFormula
-      if (formula && formula.kind !== "true") {
+      if (formula && formula.kind !== "true" && !applied?.has(name) && !absent?.has(name)) {
         assumptions = assumeFormulaTrue(assumptions, formula)
+        applied ??= new Set()
         applied.add(name)
       }
     }
     if (previous !== assumptions) facts = analyzeFormula(assumptions)
-    absent = propagateAbsentSourceNames(available, directAbsentSourceNames(available, assumptions, facts.nullKeys))
+    absent = propagateAbsentSourceNames(sources, directAbsentSourceNames(sources, assumptions, facts.nullKeys))
     if (previous === assumptions) break
   }
 
@@ -164,7 +165,7 @@ export const resolveImplicationScope = (
   }
 
   const sourceModes = new Map<string, Plan.SourceMode>()
-  for (const [name, source] of Object.entries(available)) {
+  for (const [name, source] of sources) {
     sourceModes.set(name, required.has(name) ? "required" : source.mode)
   }
 
