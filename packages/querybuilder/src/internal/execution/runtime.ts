@@ -10,7 +10,7 @@ import {
   type BoundQuery, type CompiledStatement
 } from "../compiler.js"
 import type { ExecutionResult, ExplainOptions } from "../executor.js"
-import { analyze, hasWriteCapability, type QueryAnalysis } from "../query/analysis.js"
+import { inspect, hasWriteCapability, type QueryAnalysis } from "../query/analysis.js"
 import { getAst, type Plan } from "../query/plan.js"
 import { Config, type Configurable } from "./contract.js"
 import type { ExecutionEvent, ExecutionOperation, QueryPolicyError, Settings } from "./options.js"
@@ -21,7 +21,7 @@ type Request = Plan.Any | Statement<unknown, Plan.Any> |
 export interface Invocation {
   readonly request: Request
   readonly plan: Plan.Any
-  readonly analysis: QueryAnalysis
+  readonly analysis: () => QueryAnalysis
   readonly input: unknown
   readonly operation: ExecutionOperation
   readonly options: ExplainOptions | undefined
@@ -67,13 +67,13 @@ const start = (
   const call: Invocation = {
     request, plan, operation, input, options, notify,
     // A policy and the compiler must operate on the same analysis, even on a cache miss.
-    get analysis() { return report ??= analyze(plan) }
+    analysis: () => report ??= inspect(plan)
   }
   notify({ stage: "start" })
   const requiresRead = operation === "stream" || operation === "explain"
   const validate = !requiresRead && settings.policies.length === 0 ? Effect.void : Effect.try({
     try: () => {
-      const analysis = call.analysis
+      const analysis = call.analysis()
       const disallowedWrite = requiresRead && hasWriteCapability(analysis)
       for (const { name, allow } of settings.policies) {
         try {
@@ -109,9 +109,10 @@ export const makeExecutor = <E extends Configurable>(
     Effect.try({ try: () => start(settings, backend, request, operation, input, options), catch: toCompileError })
   const execute = (request: Request, operation: ExecutionOperation, input?: unknown, options?: ExplainOptions) =>
     Effect.flatMap(begin(request, operation, input, options), ({ call, validate, finish, trace }) => {
-      const run = Effect.gen(function*() {
-        yield* validate
-        const result = yield* backend.execute(call)
+      const execution = !observed && !trace && validate === Effect.void
+        ? backend.execute(call)
+        : Effect.flatMap(validate, () => backend.execute(call))
+      const run = Effect.map(execution, result => {
         if (observed) call.notify({
           stage: "decoded", rowCount: result.rows.length,
           ...(result.affectedRows === undefined ? {} : { affectedRows: result.affectedRows })

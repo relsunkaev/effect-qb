@@ -91,7 +91,7 @@ const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, 
             : request.bind(input)
         } else {
           const cached = cache.get(request)
-          const template = cached ?? compile(renderer, request, call.analysis)
+          const template = cached ?? compile(renderer, request, call.analysis())
           if (!cached) cache.set(request, template)
           notify({ stage: "compiled", cached: cached !== undefined })
           bound = template.bind(input)
