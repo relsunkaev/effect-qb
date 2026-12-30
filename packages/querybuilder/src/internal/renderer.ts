@@ -1,3 +1,5 @@
+import type * as ExpressionAst from "./expression-ast.js"
+import { isPrimitiveValue, primitiveTag } from "./runtime/value.js"
 import * as Query from "./query/plan.js"
 import { inspect, type QueryAnalysis } from "./query/analysis.js"
 import { assertComplete } from "./query/completeness.js"
@@ -102,13 +104,26 @@ export function make<Dialect extends string>(
 /** Internal renderer factory for built-in renderers that derive projections from typed plans. */
 export function makeTrusted<Dialect extends string>(
   dialect: Dialect,
-  render: CustomRender<Dialect>
-): Renderer<Dialect>
-export function makeTrusted<Dialect extends string>(
-  dialect: Dialect,
-  render: CustomRender<Dialect>
+  render: CustomRender<Dialect>,
+  reuse = false
 ): Renderer<Dialect> {
-  return makeRenderer(dialect, render)
+  return makeRenderer(dialect, render, undefined, reuse)
+}
+
+// Only primitive expressions with no user hooks are stable across renders.
+// Keep mutable literals, parameter markers and custom SQL invocation-local.
+const stableExpression = (value: Expression.Any, node: ExpressionAst.Any): boolean => {
+  const { dbType, driverValueMapping, runtimeSchema } = value[Expression.TypeId]
+  if (driverValueMapping || dbType.driverValueMapping || "element" in dbType || "base" in dbType) return false
+  switch (node.kind) {
+    case "column": return !!primitiveTag(runtimeSchema)
+    case "literal": return isPrimitiveValue(runtimeSchema, node.value)
+    case "and": case "or": case "not": case "isNull": case "isNotNull":
+    case "eq": case "neq": case "lt": case "lte": case "gt": case "gte":
+    case "in": case "notIn": case "between": case "like":
+      return true
+    default: return false
+  }
 }
 
 // Keep the validated entry point private to the compiler. Wrapping or replacing
@@ -119,19 +134,23 @@ export const templateRenderers = /*#__PURE__*/ new WeakMap<object, TemplateRende
 const makeRenderer = <Dialect extends string>(
   dialect: Dialect,
   render: CustomRender<Dialect>,
-  validate?: typeof validateProjectionPathsMatchSelection
+  validate?: typeof validateProjectionPathsMatchSelection,
+  reuse = false
 ): Renderer<Dialect> => {
   if (typeof render !== "function") {
     throw new Error(`Renderer.make requires an explicit render implementation for dialect: ${dialect}`)
   }
-  // Built-in renderers can reuse validation of the same immutable SELECT.
-  // Always re-render values and SQL. Custom renderers own their own plan semantics.
-  const checked = validate ? undefined : new WeakSet<object>()
+  // Remember eligibility on the first render. Store SQL only if the caller
+  // actually reuses that plan, and never expose the retained arrays.
+  const checks = reuse ? { stable: stableExpression } : {}
+  const checked = validate ? undefined : new WeakMap<object, ReturnType<typeof render> | boolean>()
   const renderPlan = <P extends Query.Plan.Any>(plan: Query.DialectCompatiblePlan<P, Dialect>, validated?: QueryAnalysis) => {
     const engine: string = dialect
+    const entry = validated ? undefined : checked?.get(plan)
+    const cached = typeof entry === "object" ? entry : undefined
     let incompatible = false
-    if ((validated || !checked?.has(plan)) && (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite")) {
-      const analysis = validated ?? inspect(plan)
+    if (entry === undefined && (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite")) {
+      const analysis = validated ?? inspect(plan, undefined, checks)
       if (!validated) assertComplete(analysis)
       for (const feature of analysis.requirements) {
         if (engine === "standard" ? !supportsStandardFeature(feature) : !supportsFeature(engine, feature, analysis.requirements)) {
@@ -139,18 +158,21 @@ const makeRenderer = <Dialect extends string>(
         }
       }
       incompatible = engine !== "standard" && !analysis.dialects.includes(engine)
-      if (!validated && !incompatible && analysis.statement === "select") checked?.add(plan)
+      if (!validated && !incompatible && analysis.statement === "select") {
+        checked?.set(plan, "reusable" in analysis && analysis.reusable)
+      }
     }
     // Keep more specific diagnostics from dialect serializers (e.g. unsupported DDL options).
-    const rendered = render(plan)
-    if (!validated) assertBound(rendered.params)
+    const rendered = cached ?? render(plan)
+    if (!validated && !cached) assertBound(rendered.params)
+    if (entry === true) checked?.set(plan, rendered)
     if (incompatible) throw new UnsupportedCapabilityError(dialect, "dialect")
     const projections = rendered.projections ?? []
     validate?.(plan, projections)
     return {
       sql: rendered.sql,
-      params: rendered.params ?? [],
-      projections,
+      params: entry ? rendered.params?.slice() ?? [] : rendered.params ?? [],
+      projections: entry ? projections.map(p => ({ ...p, path: p.path.slice() })) : projections,
       valueMappings: rendered.valueMappings,
       dialect,
       [TypeId]: {

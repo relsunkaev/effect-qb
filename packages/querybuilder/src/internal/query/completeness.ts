@@ -20,7 +20,7 @@ export const incompleteInsert = ({ id, ast }: QueryScope): QueryAnalysis["incomp
 }
 
 /** Check only the assembled query, so a nested expression can still bind an outer source. */
-export const assertComplete = (analysis: QueryAnalysis): void => {
+export const assertComplete = (analysis: Pick<QueryAnalysis, "dependencies" | "incompleteInsert">): void => {
   const missing = analysis.incompleteInsert
   if (missing) throw new Error(`Missing required insert columns for '${missing.table}': ${missing.columns.join(", ")}`)
   // Query.column is an explicitly unqualified SQL name, including in DDL expressions.

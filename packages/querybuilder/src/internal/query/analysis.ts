@@ -311,11 +311,25 @@ const standaloneRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature
   if (ast.ddl?.kind === "dropTable" && ast.ddl.ifExists) features.add("dropTableIfExists")
 }
 
-export const inspect = (plan: Plan.Any, visitor?: QueryVisitor, cache = false): QueryAnalysis => {
+type Validation = Pick<QueryAnalysis, "statement" | "requirements" | "dialects" | "dependencies" | "incompleteInsert"> & {
+  readonly reusable: boolean
+}
+interface RenderChecks {
+  readonly stable?: (value: Expression.Any, node: ExpressionAst.Any) => boolean
+}
+
+// Renderers need scope and capability checks, but no policy or inspection report.
+export function inspect(plan: Plan.Any, visitor: undefined, mode: RenderChecks): Validation
+export function inspect(plan: Plan.Any, visitor?: QueryVisitor, mode?: "cache"): QueryAnalysis
+export function inspect(plan: Plan.Any, visitor?: QueryVisitor, mode?: "cache" | RenderChecks): Validation | QueryAnalysis {
+  const render = typeof mode === "object"
+  const stable = render ? mode.stable : undefined
+  let reusable = stable !== undefined
+  let cache = mode === "cache"
   const tables: TableAccess[] = []
   const reads = new Set<string>()
   const writes = new Set<string>()
-  const { visitor: features, requirements, extensions, typeExtensions } = makeRequirements()
+  const { visitor: features, requirements, extensions, typeExtensions } = makeRequirements(render)
   const capabilities = new Set<QueryCapability>()
   const concrete = new Set<string>()
   const dependencies: SourceDependency[] = []
@@ -329,20 +343,21 @@ export const inspect = (plan: Plan.Any, visitor?: QueryVisitor, cache = false): 
     if (name && name !== "standard") concrete.add(name)
   }
   visitQuery(plan, {
-    ...features,
+    requirements,
     statement(scope, current) {
       const { id, ast } = scope
-      if (ast.kind !== "select") cache = false
+      if (ast.kind !== "select") cache = reusable = false
       visitor?.statement?.({ scope: id, statement: ast.kind })
       if (id !== 0) visitor?.subquery?.({ scope: id, statement: ast.kind })
       if (ast.kind === "insert" || ast.kind === "update" || ast.kind === "delete" || ast.kind === "merge" || ast.kind === "truncate") {
         visitor?.mutation?.({ scope: id, statement: ast.kind })
       }
       dialect(current[RowSet.TypeId]?.dialect)
-      capabilities.add(statementCapability[ast.kind])
-      if (ast.kind === "select" && ast.lock) capabilities.add("locking")
       standaloneRequirements(ast, requirements)
       missingInsert ??= incompleteInsert(scope)
+      if (render) return
+      capabilities.add(statementCapability[ast.kind])
+      if (ast.kind === "select" && ast.lock) capabilities.add("locking")
       if (ast.kind === "truncate" || ast.kind === "update" || ast.kind === "delete") {
         const targets = ast.targets ?? (ast.target ? [ast.target] : [])
         const filters = ast.where.map(({ predicate }) => simplifyFilter(predicate, ast))
@@ -361,7 +376,7 @@ export const inspect = (plan: Plan.Any, visitor?: QueryVisitor, cache = false): 
       features.cte(scope, source)
     },
     columnDefinition({ metadata }) {
-      typeExtensions(metadata.dbType)
+      if (!render) typeExtensions(metadata.dbType)
       if (isArray(metadata.dbType)) requirements.add("arrayColumn")
       if (metadata.identity) requirements.add("identityColumn")
     },
@@ -376,15 +391,20 @@ export const inspect = (plan: Plan.Any, visitor?: QueryVisitor, cache = false): 
       features.source(scope, clause, role, structured)
       const { id, ast } = scope
       if (structured) {
+        reusable = false
         dialect(structured.dialect)
         return
       }
       const source = clause.source as Table.AnyTable
       const metadata = source[Table.TypeId]
-      if (!metadata) return
+      if (!metadata) {
+        reusable = false
+        return
+      }
       // A user-supplied naming function may return a different name on each call.
-      if (metadata.casing) cache = false
+      if (metadata.casing) cache = reusable = false
       dialect(source[RowSet.TypeId]?.dialect)
+      if (render && !metadata.casing) return
       const schemaName = metadata.schemaName ?? "public"
       const access = role === "source" ? "read" : statementCapability[ast.kind] === "ddl" ? "ddl" : "write"
       const table: TableAccess = {
@@ -401,16 +421,16 @@ export const inspect = (plan: Plan.Any, visitor?: QueryVisitor, cache = false): 
       const metadata = value[Expression.TypeId]
       visitor?.expression?.({ scope: scope.id, kind: node.kind, databaseType: metadata.dbType.kind })
       dialect(metadata.dialect)
+      if (reusable && stable) reusable = stable(value, node)
       features.expression(scope, value, node)
       switch (node.kind) {
         case "column":
         case "excluded": {
           let source = node.kind === "excluded" ? "excluded" : node.tableName
           if (source === "" && scope.ast.kind === "createTable") source = scope.ast.target?.tableName ?? source
-          const dependency = {
-            scope: scope.id, sourceScope: node.kind === "excluded" ? scope.id : declaringScope(scope, source),
-            source, column: node.columnName
-          }
+          const sourceScope = node.kind === "excluded" ? scope.id : declaringScope(scope, source)
+          if (render && sourceScope !== undefined) break
+          const dependency = { scope: scope.id, sourceScope, source, column: node.columnName }
           visitor?.column?.(dependency)
           dependencies.push(dependency)
           break
@@ -434,9 +454,13 @@ export const inspect = (plan: Plan.Any, visitor?: QueryVisitor, cache = false): 
   })
   if (opaque && !plan[Ast.TypeId].ddl) capabilities.add("opaque")
   const required = [...requirements]
-  const dialects = supportedDialects.filter((engine) =>
+  const dialects = render && !concrete.size && !required.length ? supportedDialects : supportedDialects.filter((engine) =>
     (concrete.size === 0 || (concrete.size === 1 && concrete.has(engine))) &&
     required.every((feature) => supportsFeature(engine, feature, required)))
+  if (render) return {
+    statement: plan[Ast.TypeId].kind, requirements: required, dialects, dependencies, reusable,
+    ...(missingInsert && { incompleteInsert: missingInsert })
+  }
   for (const mutation of unboundedMutations) {
     Object.freeze(mutation.tables)
     Object.freeze(mutation)
@@ -462,7 +486,7 @@ const analyses = /*#__PURE__*/ new WeakMap<Plan.Any, QueryAnalysis>()
 
 /** Inspect the logical query without compiling SQL, invoking codecs or exposing bind values. */
 export const analyze = (plan: Plan.Any): QueryAnalysis =>
-  analyses.get(plan) ?? inspect(plan, undefined, true)
+  analyses.get(plan) ?? inspect(plan, undefined, "cache")
 
 export const visit = (plan: Plan.Any, visitor: QueryVisitor): void => {
   inspect(plan, visitor)

@@ -32,7 +32,9 @@ const RendererProto = {
 }
 
 const makeWithState = (state: RendererState = {}): Renderer => {
-  const renderer = CoreRenderer.makeTrusted("standard", (plan) => renderStandardPlan(plan, state))
+  const renderer = CoreRenderer.makeTrusted(
+    "standard", (plan) => renderStandardPlan(plan, state), !state.casing && !state.valueMappings
+  )
   return Object.assign(Object.create(RendererProto), renderer, {
     [Casing.TypeId]: {
       casing: state.casing

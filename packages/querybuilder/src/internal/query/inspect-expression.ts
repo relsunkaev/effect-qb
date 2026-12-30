@@ -27,13 +27,13 @@ export const typeExtensions = (db: Expression.DbType.Any): readonly string[] => 
 }
 
 /** One collector for full plans, independent projections and schema expressions. */
-export const makeRequirements = () => {
+export const makeRequirements = (renderOnly = false) => {
   const requirements = new Set<SqlFeature>()
   const extensions = new Set<string>()
   const typeExtensions = collectTypeExtensions(extensions)
   const expression = (value: Expression.Any, node: ExpressionAst.Any) => {
     const metadata = value[Expression.TypeId]
-    typeExtensions(metadata.dbType)
+    if (!renderOnly) typeExtensions(metadata.dbType)
     if ("modifiers" in node) {
       if (node.modifiers?.filter) requirements.add("aggregateFilter")
       if (node.modifiers?.orderBy) requirements.add("aggregateOrder")
@@ -70,7 +70,7 @@ export const makeRequirements = () => {
       }
       const metadata = (clause.source as Table.AnyTable)[Table.TypeId]
       if (!metadata) return
-      if (role === "target" && ast.insertSource) {
+      if (!renderOnly && role === "target" && ast.insertSource) {
         // UNNEST casts its arrays to the target types without creating cast expression nodes.
         for (const column of ast.insertSource.columns) {
           const field = metadata.fields[column]

@@ -37,7 +37,9 @@ const RendererProto = {
 
 /** Creates the built-in SQLite renderer. */
 const makeWithState = (state: RendererState = {}): Renderer => {
-  const renderer = CoreRenderer.makeTrusted("sqlite", (plan) => renderSqlitePlan(plan, state))
+  const renderer = CoreRenderer.makeTrusted(
+    "sqlite", (plan) => renderSqlitePlan(plan, state), !state.casing && !state.valueMappings
+  )
   return Object.assign(Object.create(RendererProto), renderer, {
     [Casing.TypeId]: {
       casing: state.casing
