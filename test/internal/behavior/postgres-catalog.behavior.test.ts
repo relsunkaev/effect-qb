@@ -476,3 +476,15 @@ test("pull preserves exported declaration boundaries, Unicode and destructured b
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("a truncated schema cannot produce an empty source snapshot", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-incomplete-"))
+  try {
+    const file = join(directory, "schema.ts")
+    await Bun.write(file, 'import { Table } from "effect-qb"\nexport const logs = Table.make(')
+    await expect(discoverSourceSchema(directory, { include: ["schema.ts"] }))
+      .rejects.toThrow(`Cannot parse '${file}'`)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
