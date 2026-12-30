@@ -265,6 +265,11 @@ to its prerequisites. External dependencies remain visible in the graph.
 
 ## CLI and runtime services
 
+Library imports use individual, unminified ES modules. Only the `effectdb` CLI
+is bundled and minified. Both include separate maps to the packaged TypeScript
+sources. Use `NODE_OPTIONS=--enable-source-maps effectdb check` to see TypeScript
+locations in CLI stack traces.
+
 Use `--wizard` for guided flag selection. Review the generated command before
 confirming it. Prefer environment variables for connection URLs. Operational
 logs go to stderr and default to `info`. Use `--log-level debug` for config
