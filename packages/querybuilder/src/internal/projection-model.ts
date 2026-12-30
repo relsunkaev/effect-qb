@@ -13,6 +13,7 @@ import { columnResultSchema } from "./result-schema.js"
 import { flattenSelection, validateProjections, type Projection } from "./projections.js"
 import { inspectExpression } from "./query/inspect-expression.js"
 import * as Query from "./query/plan.js"
+import type { CompiledProjection } from "./row-decoder.js"
 import type { SqlFeature } from "./query/requirements.js"
 import * as RowSet from "./row-set.js"
 import { resultTypes, setOperands } from "./runtime/branch-type.js"
@@ -304,7 +305,12 @@ export const inheritProjection = <A extends Expression.Any>(value: A, plan: Quer
   return value
 }
 
-const columnsByPlan = new WeakMap<Query.Plan.Any, readonly ProjectionColumn[]>()
+interface PlanProjection {
+  readonly columns: readonly ProjectionColumn[]
+  compiled?: CompiledProjection<unknown>
+}
+
+const projections = new WeakMap<Query.Plan.Any, PlanProjection>()
 
 export const resultOperands = (plan: Query.Plan.Any) => setOperands(Query.getAst(plan))
 
@@ -435,16 +441,20 @@ const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly
 }
 
 /** Used by both derived sources and executors. Never retains rendered SQL or invocation params. */
-export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColumn[] => {
-  const cached = columnsByPlan.get(plan)
+export const planProjection = (plan: Query.Plan.Any): PlanProjection => {
+  const cached = projections.get(plan)
   if (cached) return cached
   const operands = resultOperands(plan)
   const columns = operands
     ? setColumns(plan, operands.map(projectionColumns))
     : describeColumns(plan, projectionScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions))
-  columnsByPlan.set(plan, columns)
-  return columns
+  const result = { columns }
+  projections.set(plan, result)
+  return result
 }
+
+export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColumn[] =>
+  planProjection(plan).columns
 
 /**
  * Traverse in the same order as flattenSelection. Ordinary leaves reuse their

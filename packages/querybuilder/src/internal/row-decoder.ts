@@ -7,7 +7,7 @@ import * as SchemaIssue from "effect/SchemaIssue"
 
 import type * as Expression from "./scalar.js"
 import {
-  applicationProjection, projectionColumns, projectionMetadata, resultOperands,
+  applicationProjection, planProjection, projectionMetadata, resultOperands,
   type ProjectionColumn, type ProjectionMetadata
 } from "./projection-model.js"
 import { pathKeyOf, setProjectionPath, validateProjections, type Projection } from "./projections.js"
@@ -45,8 +45,6 @@ export interface CompiledProjection<Row> {
   decodeRows(rendered: Renderer.RenderedQuery<Row, string>, rows: readonly FlatRow[], options?: DecodeOptions): readonly Row[]
 }
 
-const projections = new WeakMap<Query.Plan.Any, CompiledProjection<unknown>>()
-
 // Resolve parent presence bits first, even when a driver changes column order.
 // Missing groups have no application values to normalize or decode.
 const presenceOrder = (column: Projection) => column.presence ? column.path.length : Infinity
@@ -79,9 +77,9 @@ const sameLayout = (layout: readonly Projection[], columns: readonly Projection[
 
 /** Compile an immutable plan once. Rendering and driver policy remain invocation-local. */
 export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledProjection<Query.ResultRow<P>> => {
-  const cached = projections.get(plan)
-  if (cached) return cached as CompiledProjection<Query.ResultRow<P>>
-  const columns = projectionColumns(plan)
+  const projection = planProjection(plan)
+  if (projection.compiled) return projection.compiled as CompiledProjection<Query.ResultRow<P>>
+  const { columns } = projection
   const grouped = columns.some(column => column.presence)
   const application = grouped ? applicationProjection(plan) : undefined
   const decoders = (application?.columns ?? columns).map(compileColumn)
@@ -143,7 +141,7 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
       return rows.map((row, index) => decode(rendered, bound, row, options, offset + index))
     }
   }
-  projections.set(plan, Object.freeze(compiled))
+  projection.compiled = Object.freeze(compiled)
   return compiled
 }
 
