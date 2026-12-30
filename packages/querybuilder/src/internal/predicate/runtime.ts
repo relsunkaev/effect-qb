@@ -3,8 +3,6 @@ import * as ExpressionAst from "../expression-ast.js"
 import type { PredicateAtom } from "./atom.js"
 import type {
   LiteralSetAtom,
-  NonNullAtom,
-  NullAtom,
   UnknownAtom
 } from "./atom.js"
 import type {
@@ -391,15 +389,8 @@ const castPredicateKeyOfExpression = (value: Expression.Any): string | undefined
 }
 
 export const valueKeyOfLiteral = (value: unknown): string => {
-  if (typeof value === "string") {
-    return `string:${value}`
-  }
-  if (typeof value === "number") {
-    return `number:${value}`
-  }
-  if (typeof value === "boolean") {
-    return `boolean:${value}`
-  }
+  const type = typeof value
+  if (type === "string" || type === "number" || type === "boolean") return `${type}:${value}`
   if (value === null) {
     return "null"
   }
@@ -419,6 +410,9 @@ const strictComparison = (left: Expression.Any, right: Expression.Any): Predicat
     kind: "strict-comparison",
     keys: [predicateKeyOfExpression(left), predicateKeyOfExpression(right)].filter(key => key !== undefined)
   })
+
+const exactStringEquality = (source: Expression.Any): boolean =>
+  source[Expression.TypeId].dbType.exactStringEquality !== false
 
 const formulaOfEq = (left: Expression.Any, right: Expression.Any, nullSafe = false): PredicateFormula => {
   const leftKey = predicateKeyOfExpression(left)
@@ -447,7 +441,9 @@ const formulaOfEq = (left: Expression.Any, right: Expression.Any, nullSafe = fal
     // SQL equality with NULL is UNKNOWN, even when the predicate is negated.
     return nullSafe ? atomFormula({ kind: "is-null", key }) : unknownTag("eq:null")
   }
-  const equal = atomFormula({ kind: "eq-literal", key, value: valueKeyOfLiteral(literal.value) })
+  const equal = typeof literal.value === "string" && !exactStringEquality(leftKey === undefined ? right : left)
+    ? atomFormula({ kind: "strict-comparison", keys: [key] })
+    : atomFormula({ kind: "eq-literal", key, value: valueKeyOfLiteral(literal.value) })
   // Unlike ordinary equality, a negated null-safe comparison can match SQL NULL.
   return nullSafe ? andFormula(atomFormula({ kind: "is-not-null", key }), equal) : equal
 }
@@ -495,17 +491,12 @@ export const formulaOfExpression = (value: Expression.Any): PredicateFormula => 
         return falseFormula()
       }
       return unknownTag("literal:non-boolean")
-    case "isNull": {
-      const key = predicateKeyOfExpression(ast.value)
-      return key === undefined
-        ? unknownTag("isNull:unsupported")
-        : atomFormula<NullAtom<string>>({ kind: "is-null", key })
-    }
+    case "isNull":
     case "isNotNull": {
       const key = predicateKeyOfExpression(ast.value)
       return key === undefined
-        ? unknownTag("isNotNull:unsupported")
-        : atomFormula<NonNullAtom<string>>({ kind: "is-not-null", key })
+        ? unknownTag(`${ast.kind}:unsupported`)
+        : atomFormula({ kind: ast.kind === "isNull" ? "is-null" : "is-not-null", key })
     }
     case "not":
       return notFormula(formulaOfExpression(ast.value))
@@ -531,9 +522,12 @@ export const formulaOfExpression = (value: Expression.Any): PredicateFormula => 
         const entryAst = astOf(entry)
         return entryAst.kind === "literal" && entryAst.value !== null ? valueKeyOfLiteral(entryAst.value) : undefined
       })
-      return key !== undefined && literalValues.every((entry): entry is string => entry !== undefined)
-        ? atomFormula<LiteralSetAtom<string, string>>({ kind: "literal-set", key, values: literalValues })
-        : anyFormula(rest.map((value: Expression.Any) => formulaOfEq(left, value)))
+      if (key !== undefined && literalValues.every((entry): entry is string => entry !== undefined)) {
+        return literalValues.length && !exactStringEquality(left)
+          ? atomFormula({ kind: "strict-comparison", keys: [key] })
+          : atomFormula<LiteralSetAtom<string, string>>({ kind: "literal-set", key, values: literalValues })
+      }
+      return anyFormula(rest.map((value: Expression.Any) => formulaOfEq(left, value)))
     }
     case "notIn": {
       const [left, ...rest] = ast.values

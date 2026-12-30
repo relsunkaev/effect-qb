@@ -1,5 +1,52 @@
 # PostgreSQL extensions
 
+Import each module directly. Your application chooses which modules to load
+and your migrations choose which extensions to install. Importing a module
+never changes the database.
+
+| Goal | Import from | Required database extension |
+| --- | --- | --- |
+| [Find similar vectors](postgres-vector.md) | `effect-qb/postgres/vector` | `vector` (pgvector) |
+| [Rank text search results](postgres-full-text.md) | `effect-qb/postgres/full-text` | Built into PostgreSQL |
+| [Find nearby locations](postgres-postgis.md) | `effect-qb/postgres/postgis` | `postgis` |
+| [Filter a hierarchy](postgres-ltree.md) | `effect-qb/postgres/ltree` | `ltree` |
+| [Update key-value pairs](postgres-hstore.md) | `effect-qb/postgres/hstore` | `hstore` |
+| [Compare text ignoring case](postgres-citext.md) | `effect-qb/postgres/citext` | `citext` |
+| [Search by similarity](#search-by-similarity) | `effect-qb/postgres/trigram` | `pg_trgm` |
+
+For an extension installed outside PostgreSQL’s `search_path`, pass its
+schema to the module’s `make` function. Full-text search takes a text search
+configuration such as `"english"` instead.
+
+## Pull an existing schema
+
+`effectdb pull` imports the modules required by the columns in each schema
+file. A column of type `tools.vector(3)` becomes `Vector.make("tools").column(3)`.
+For PostGIS, the generated column keeps the shape and coordinate system
+through `Pg.Column.ddlType`. Extension arrays retain their declared dimensions
+and allow null elements. PostgreSQL does not enforce the declared array rank.
+
+Pass the schema name to `make` exactly as it appears in the PostgreSQL catalog.
+For example, `Vector.make('My.Tools "Box"').column(3)` renders
+`"My.Tools ""Box""".vector(3)`. Pull generates the same call and keeps the
+schema on vector index operator classes. PostgreSQL also requires quotes
+around keywords such as `select`, which `make` adds automatically.
+
+Pull checks the type's extension membership before choosing a codec. Unknown
+types use custom columns. A trigram index on ordinary text needs no special
+column import.
+
+Preview the file changes, apply them, then check for drift against the same
+database with these commands.
+
+```sh
+effectdb pull --dry-run
+effectdb pull
+effectdb push --dry-run
+```
+
+The final command should report `planned changes: none` for an unchanged schema.
+
 ## Search by similarity
 
 Install `pg_trgm` in your database through a migration. Import its query
@@ -131,7 +178,8 @@ const read = Query.select({ id: keys.id, other: Cast.to("13", key) }).pipe(
 type Row = Query.ResultRow<typeof read> // { readonly id: number, readonly other: number }
 ```
 
-Use an unquoted lowercase name such as `token` or `search.token`. For
-extension-provided types, set `extension` on the definition. The codec
+The `name` in `Pg.Type.define` is a SQL type name. Use `token`, `search.token`
+or SQL quoting such as `'"My.Tools"."Token"'`. For extension-provided
+types, set `extension` on the definition. The codec
 decodes the value returned by the driver and encodes application values on
 write. Use `driverValueMapping` for driver-specific transport conversions.

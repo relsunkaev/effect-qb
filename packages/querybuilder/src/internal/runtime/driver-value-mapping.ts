@@ -137,6 +137,16 @@ export const copyParameter = (value: unknown): unknown => {
   return value
 }
 
+// PostgreSQL infers an array's wire type from its elements. A custom
+// scalar can be represented by a different type, e.g. text for ltree.
+export const postgresMappedArrayElement = (db: Expression.DbType.Any) => {
+  if (!isArray(db)) return
+  let scalar = db.element
+  while (isArray(scalar)) scalar = scalar.element
+  if (("extension" in scalar && scalar.extension) ||
+    (scalar.family === "textsearch" && scalar.driverValueMapping?.selectSql)) return db.element
+}
+
 const transport = (
   current: unknown,
   context: DriverValueContext,
@@ -148,6 +158,22 @@ const transport = (
     const result = custom(current, dbType)
     if (result === undefined) throw new TypeError("Parameter has no driver representation")
     return copyParameter(result)
+  }
+  const element = context.dialect === "postgres" && dbType && postgresMappedArrayElement(dbType)
+  if (element && Array.isArray(current)) {
+    // The array schema already encoded the elements. Apply just their driver mappings.
+    const item = { dialect: "postgres", dbType: element, valueMappings: context.valueMappings }
+    const items = current.map(value => toDriverValue(value, item))
+    // @effect/sql-pg cannot infer nested arrays or arrays of only NULLs.
+    // Bind the PostgreSQL array text as one value. Only quote scalar strings,
+    // since each inner array has already been encoded with its own braces.
+    if (!items.every(value => value === null || typeof value === "string")) return items
+    const nested = isArray(element)
+    const encoded = items.map(value => {
+      if (value === null) return "NULL"
+      return nested ? value : `"${value.replace(/["\\]/g, "\\$&")}"`
+    })
+    return `{${encoded.join(",")}}`
   }
   if (isJsonDbType(dbType)) return encodeJson(current)
   // SQLite stores booleans as integers; node:sqlite on Node 22 cannot bind them.
@@ -287,6 +313,7 @@ export const postgresArrayMapper = (context: DriverValueContext, json: boolean):
   if (!json) {
     // A driver cannot know the OIDs of user-defined arrays in advance. Cast
     // only the result, so sorting and DISTINCT still use enum/domain semantics.
+    if ("extension" in db && "codec" in db && db.codec === Schema.String) return "text[]"
     if ("variant" in db && db.variant === "enum") return "text[]"
     return domainElement ? `${postgresParameterType(db)}[]` : undefined
   }

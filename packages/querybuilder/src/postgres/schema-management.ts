@@ -4,6 +4,7 @@ import { pipeArguments, type Pipeable } from "effect/Pipeable"
 import type * as Expression from "../internal/scalar.js"
 import { makeColumnDefinition, type ColumnDefinition } from "../internal/column-state.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
+import { renderIdentifier, type RenderIdentifier } from "./internal/schema-identifier.js"
 import type { DomainDefinition } from "./domain.js"
 import { sequence, type SequenceDefinition, type AnySequenceDefinition, type SequenceOptions } from "./sequence.js"
 
@@ -19,66 +20,6 @@ type QualifiedName<
     ? Name
     : `${SchemaName}.${Name}`
   : Name
-
-type LowerAlpha =
-  | "a"
-  | "b"
-  | "c"
-  | "d"
-  | "e"
-  | "f"
-  | "g"
-  | "h"
-  | "i"
-  | "j"
-  | "k"
-  | "l"
-  | "m"
-  | "n"
-  | "o"
-  | "p"
-  | "q"
-  | "r"
-  | "s"
-  | "t"
-  | "u"
-  | "v"
-  | "w"
-  | "x"
-  | "y"
-  | "z"
-
-type Digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
-type SafeIdentifierStart = LowerAlpha | "_"
-type SafeIdentifierRest = SafeIdentifierStart | Digit | "$"
-
-type EscapeIdentifier<Value extends string> =
-  Value extends `${infer Head}"${infer Tail}`
-    ? `${Head}""${EscapeIdentifier<Tail>}`
-    : Value
-
-type IsSafeIdentifierRest<Value extends string> =
-  Value extends ""
-    ? true
-    : Value extends `${infer Head}${infer Tail}`
-      ? Head extends SafeIdentifierRest
-        ? IsSafeIdentifierRest<Tail>
-        : false
-      : false
-
-type IsSafeIdentifier<Value extends string> =
-  Value extends `${infer Head}${infer Tail}`
-    ? Head extends SafeIdentifierStart
-      ? IsSafeIdentifierRest<Tail>
-      : false
-    : false
-
-type RenderIdentifier<Value extends string> =
-  string extends Value
-    ? string
-    : IsSafeIdentifier<Value> extends true
-      ? Value
-      : `"${EscapeIdentifier<Value>}"`
 
 type RenderQualifiedTypeName<
   Name extends string,
@@ -105,16 +46,6 @@ type EnumColumn<
   false,
   undefined
 >
-
-const safeUnquotedIdentifier = /^[a-z_][a-z0-9_$]*$/
-
-const quoteIdentifier = (value: string): string =>
-  `"${value.replaceAll("\"", "\"\"")}"`
-
-const renderIdentifier = (value: string): string =>
-  safeUnquotedIdentifier.test(value)
-    ? value
-    : quoteIdentifier(value)
 
 const renderQualifiedTypeName = (
   name: string,

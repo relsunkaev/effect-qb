@@ -55,6 +55,11 @@ type OrdinaryEquality<Key extends string, Value> =
   IsKnownLiteral<Value> extends false ? AtomFormula<StrictComparisonAtom<Key>> :
   Value extends null ? UnknownTag<"eq:null"> : AtomFormula<EqLiteralAtom<Key, ValueKey<Value>>>
 
+// Equality on a case-insensitive type proves presence but not the stored spelling.
+type ComparisonLiteral<Source extends Expression.Any, Value> = Value extends string
+  ? Expression.DbTypeOf<Source> extends { readonly exactStringEquality: false } ? string : Value
+  : Value
+
 // IS DISTINCT FROM also accepts SQL NULL. Keep this branch visible when
 // negating a null-safe comparison against a non-null value.
 type KeyEquality<Key extends string, Value, NullSafe extends boolean> =
@@ -73,9 +78,9 @@ type FormulaOfEq<
 > = [LeftKey] extends [never]
   ? [RightKey] extends [never]
     ? LiteralEquality<LiteralValueOfExpression<Left>, LiteralValueOfExpression<Right>, NullSafe>
-    : KeyEquality<RightKey, LiteralValueOfExpression<Left>, NullSafe>
+    : KeyEquality<RightKey, ComparisonLiteral<Right, LiteralValueOfExpression<Left>>, NullSafe>
   : [RightKey] extends [never]
-    ? KeyEquality<LeftKey, LiteralValueOfExpression<Right>, NullSafe>
+    ? KeyEquality<LeftKey, ComparisonLiteral<Left, LiteralValueOfExpression<Right>>, NullSafe>
     : NullSafe extends true
       ? UnknownTag<"distinct:columns">
       : AtomFormula<EqColumnAtom<LeftKey, RightKey>>
@@ -173,7 +178,7 @@ type FormulaOfIn<
   : LiteralSetValuesOf<Values> extends infer ValueSet extends string
     ? [ValueSet] extends [never]
       ? OrFormulas<FormulaOfInValues<Left, Values>>
-      : string extends ValueSet
+      : string extends ComparisonLiteral<Left, ValueSet>
         ? AtomFormula<StrictComparisonAtom<KnownKey<Left>>>
         : AtomFormula<LiteralSetAtom<KnownKey<Left>, ValueSet>>
     : OrFormulas<FormulaOfInValues<Left, Values>>

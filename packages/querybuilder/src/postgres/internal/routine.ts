@@ -56,7 +56,7 @@ type Argument<Db extends PgType, Aggregate extends boolean> =
   | (unknown extends Scalar.RuntimeOfDbType<Db> ? never : Scalar.RuntimeOfDbType<Db>)
   | null
 
-type Inputs<Parameters extends readonly PgType[], Aggregate extends boolean> = {
+export type Inputs<Parameters extends readonly PgType[], Aggregate extends boolean> = {
   readonly [K in keyof Parameters]: Argument<Parameters[K], Aggregate>
 }
 

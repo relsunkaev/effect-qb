@@ -1,6 +1,6 @@
 import type { ColumnModel, DomainModel, SchemaModel } from "effect-qb/postgres/metadata"
 
-import { objectKey, parseQualifiedNameLiteral } from "./postgres-catalog-refs.js"
+import { inferTypeNameFromDdl, objectKey } from "./postgres-catalog-refs.js"
 import { comparableDefault, comparableDomainCheck } from "./postgres-default.js"
 import { validateConstraint, type PendingChange } from "./postgres-operation.js"
 import { qualify, quote } from "./postgres-schema-sql.js"
@@ -110,12 +110,12 @@ export const renderDomain = (
 ): string => {
   const namespace = builder ?? (domain.schemaName && domain.schemaName !== "public"
     ? `Pg.Schema.make(${JSON.stringify(domain.schemaName)})` : "Pg")
-  const type = parseQualifiedNameLiteral(domain.baseType)
+  const type = inferTypeNameFromDdl(domain.baseType)
   const base = renderColumn({
     name: domain.name,
-    ddlType: type?.schemaName ? domain.baseType : canonicalizePostgresTypeName(domain.baseType),
-    dbTypeKind: type?.schemaName ? type.name : inferPostgresTypeKind(domain.baseType),
-    ...(type?.schemaName ? { typeSchema: type.schemaName } : {}),
+    ddlType: type.schemaName ? domain.baseType : canonicalizePostgresTypeName(domain.baseType),
+    dbTypeKind: type.schemaName ? type.kind : inferPostgresTypeKind(domain.baseType),
+    ...(type.schemaName ? { typeSchema: type.schemaName } : {}),
     hasDefault: domain.defaultSql !== undefined, nullable: false, generated: false,
     ...(domain.defaultSql !== undefined ? { defaultSql: domain.defaultSql } : {})
   })

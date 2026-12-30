@@ -1,4 +1,5 @@
-import { parseIdentifierPart, quote } from "./postgres-identifier.js"
+import { renderIdentifier } from "effect-qb/postgres/metadata"
+import { parseIdentifierPart } from "./postgres-identifier.js"
 
 const normalize = (value: string): string =>
   value.trim().replace(/\s+/g, " ").toLowerCase()
@@ -8,14 +9,8 @@ const stripOuterQuotes = (value: string): string =>
     ? value.slice(1, -1).replaceAll("\"\"", "\"")
     : value
 
-const safeUnquotedIdentifier = /^[a-z_][a-z0-9_$]*$/
-
-const renderCanonicalIdentifier = (value: string, quoted: boolean): string => {
-  const canonical = quoted ? value : value.toLowerCase()
-  return safeUnquotedIdentifier.test(canonical)
-    ? canonical
-    : quote(canonical)
-}
+const renderCanonicalIdentifier = (value: string, quoted: boolean): string =>
+  renderIdentifier(quoted ? value : value.toLowerCase())
 
 const parseQualifiedTypeName = (
   value: string
@@ -103,6 +98,9 @@ export const canonicalizePostgresTypeName = (value: string): string => {
   // "integer" as an identifier, whereas unquoted INTEGER aliases int4.
   const identifier = parseIdentifierPart(rawBase, 0)
   if (identifier?.quoted && identifier.next === rawBase.length) {
+    // format_type emits "char" for the internal PostgreSQL type. Its catalog
+    // key is char, even though a schema named "char" must stay quoted.
+    if (identifier.value === "char") return identifier.value + suffix
     const name = canonicalBaseType(identifier.value) !== identifier.value
       ? rawBase
       : renderCanonicalIdentifier(identifier.value, true)
@@ -142,11 +140,11 @@ export const inferPostgresTypeKind = (ddlType: string): string => {
     const base = stripOuterQuotes(normalized.slice(depth))
     return `${canonicalBaseType(base)}${"[]".repeat(depth)}`
   }
-  const rawBase = trimmed.replace(/\(.+\)$/, "")
+  const rawBase = trimmed.replace(/\s*\([^()]+\)$/, "")
   const parsedKind = parseTypeKindName(rawBase)
   if (parsedKind !== undefined) {
     return parsedKind
   }
-  const base = stripOuterQuotes(normalized.replace(/\(.+\)$/, ""))
+  const base = stripOuterQuotes(normalized.replace(/\s*\([^()]+\)$/, ""))
   return canonicalBaseType(base)
 }

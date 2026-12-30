@@ -75,8 +75,8 @@ const verifyDeclarations = async (consumerDir: string, includeDatabase = false) 
 }
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
-  const producers = ["schema", "table-options", "writes", "statement", "query", "optins", "optins-standalone", "bulk-report"]
-  const consumers = ["schema", "table-options", "statement", "query", "optins", "dialect-calls", "bulk-report"]
+  const producers = ["schema", "table-options", "writes", "statement", "query", "optins", "optins-standalone", "bulk-report", "ecosystem", "extensions"]
+  const consumers = ["schema", "table-options", "statement", "query", "optins", "dialect-calls", "bulk-report", "ecosystem", "extensions"]
   for (const name of producers) {
     await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
   }
@@ -108,6 +108,10 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
   }
   consumers.push(...dialects)
   const conformanceTypes = [
+    "types/table-properties-types.ts", "types/relations-types.ts", "types/lint-types.ts", "types/driver-conformance-types.ts",
+    "types/postgres-citext-types.ts", "types/postgres-copy-types.ts",
+    "types/postgres-vector-types.ts", "types/postgres-full-text-types.ts", "types/postgres-postgis-types.ts",
+    "types/postgres-ltree-types.ts", "types/postgres-hstore-types.ts",
     "types/conformance-types.ts", "types/ddl-conformance-types.ts", "types/write-conformance-types.ts",
     "types/recursive-cte-types.ts", "types/projection-metadata-types.ts", "types/compiled-execution-types.ts",
     "types/window-defaults-types.ts", "types/json-mutation-schema-types.ts", "types/json-deep-projection-types.ts",
@@ -284,7 +288,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
         noEmit: true,
         skipLibCheck: true
       },
-      include: ["index.ts", "node-sqlite.ts", "optins-runtime.ts", "bulk-report-runtime.ts", "conformance/node.ts"]
+      include: ["index.ts", "node-sqlite.ts", "optins-runtime.ts", "bulk-report-runtime.ts", "extensions-runtime.ts", "conformance/node.ts"]
     }, null, 2)}\n`)
 
     await Bun.write(join(consumerDir, "index.ts"), [
@@ -435,7 +439,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
     // Bun warns on incompatible peers without failing the install.
     await run(["bunx", "npm", "ls", "effect", "--all"], consumerDir)
     await Bun.write(join(consumerDir, "node-sqlite.ts"), await Bun.file(join(cwd, "scripts", "fixtures", "node-sqlite.ts")).text())
-    for (const name of ["optins-runtime", "bulk-report-runtime"]) {
+    for (const name of ["optins-runtime", "bulk-report-runtime", "extensions-runtime"]) {
       await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
     }
     console.log(`Checking packed consumers on Effect ${effectVersion}`)
@@ -513,6 +517,7 @@ if (await readFile(pulledPath, "utf8") !== "export {}\\n") throw new Error("fail
     await run([nodePath, "node-smoke.mjs"], consumerDir)
     const runtimeFixtures = ["node-sqlite", "optins-runtime", "conformance/node"]
     if (postgresUrl !== undefined) runtimeFixtures.push("bulk-report-runtime")
+    if (postgresUrl && process.env.EFFECT_QB_COMPOSE_FIXTURES === "1") runtimeFixtures.push("extensions-runtime")
     for (const fixture of runtimeFixtures) {
       await build({
         entryPoints: [join(consumerDir, `${fixture}.ts`)],

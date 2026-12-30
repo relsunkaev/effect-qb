@@ -63,6 +63,47 @@ test("pull reserves ambient function names", () => withSchema(logs + "declare fu
   expect(plan.updates[0]!.after).toContain('const items_2 = Table.make("items"')
 }))
 
+test("pull reserves type-only imports and TypeScript namespaces for extension bindings", () => withSchema(`
+import type * as Vector from "effect-qb/postgres/vector"
+namespace Vector_2 { export const width = 3 }
+import Vector_3 = Vector_2
+${logs}
+`, async (cwd) => {
+  const before = await discoverSourceSchema(cwd, source)
+  const table = before.model.tables[0]!
+  const model = {
+    ...before.model,
+    extensions: [{ kind: "extension", name: "vector", schemaName: "tools", version: "1", types: ["vector"] }] as const,
+    tables: [{ ...table, columns: [...table.columns, {
+      name: "point", typeKind: "b" as const, typeSchema: "tools", dbTypeKind: "vector", ddlType: "tools.vector(3)",
+      nullable: false, generated: false, hasDefault: false
+    }] }]
+  }
+  const plan = await planPostgresPull(cwd, source, before, model)
+  const updated = plan.updates[0]!.after
+  expect(updated).toContain('import type * as Vector from "effect-qb/postgres/vector"')
+  expect(updated).toContain('import * as Vector_4 from "effect-qb/postgres/vector"')
+  expect(updated).toContain('Vector_4.make("tools").column(3)')
+  await Bun.write(join(cwd, "schema.ts"), updated)
+  const after = await discoverSourceSchema(cwd, source)
+  expect((await planPostgresPull(cwd, source, after, model)).updates).toEqual([])
+}))
+
+test("dropping an extension column preserves its import when user code still references it", () => withSchema(`
+import * as Vector from "effect-qb/postgres/vector"
+import { Table, Column } from "effect-qb"
+export function point() { return Vector.column(3) }
+export const logs = Table.make("logs", { id: Column.int(), point: Vector.column(3) })
+`, async (cwd) => {
+  const before = await discoverSourceSchema(cwd, source)
+  const tables = [toTableModel(Table.make("logs", { id: Column.int() }))]
+  const plan = await planPostgresPull(cwd, source, before, { ...before.model, tables })
+  const updated = plan.updates[0]!.after
+  expect(updated).toContain('import * as Vector from "effect-qb/postgres/vector"')
+  expect(updated).toContain("return Vector.column(3)")
+  expect(updated).not.toContain("point: Vector.column(3)")
+}))
+
 test("callers can recover from source syntax errors during discovery and pull", () => withSchema(logs, async (cwd) => {
   const before = await discoverSourceSchema(cwd, source)
   const tables = [...before.model.tables, toTableModel(Table.make("items", { id: Column.int() }))]

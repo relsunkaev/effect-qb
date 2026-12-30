@@ -5,9 +5,9 @@ import type { DomainModel, ViewModel, SequenceModel } from "effect-qb/postgres/m
 import { renderDomain } from "../internal/postgres-domain.js"
 import { renderSequenceExpression as renderManagedSequence } from "../internal/postgres-sequences.js"
 import { sameView, renderView } from "../internal/postgres-view.js"
-import { comparableOptions, tableShapeSignature } from "../internal/postgres-table-signature.js"
+import { columnType, comparableOptions, tableShapeSignature } from "../internal/postgres-table-signature.js"
 import { tableDependencyGraph, cyclicComponents, dependencies, type CatalogModel } from "../internal/postgres-catalog-graph.js"
-import { countTableReferences, extractSequenceReference, inferTypeNameFromDdl, objectKey as schemaObjectKey, parseQualifiedNameLiteral } from "../internal/postgres-catalog-refs.js"
+import { catalogName, countTableReferences, extractSequenceReference, inferTypeNameFromDdl, objectKey as schemaObjectKey } from "../internal/postgres-catalog-refs.js"
 import * as Effect from "effect/Effect"
 import * as Graph from "effect/Graph"
 import * as Option from "effect/Option"
@@ -17,7 +17,7 @@ import { Datatypes } from "effect-qb/postgres"
 import type { ColumnModel, EnumModel, TableModel, DdlExpressionLike, IndexKeySpec, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { defaultConstraintName, indexKeysOf, tryRenderDdlExpressionSql } from "../internal/postgres-schema-sql.js"
 import { parseQualifiedIdentifier } from "../internal/postgres-identifier.js"
-import { tableKey, renderDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
+import { tableKey, renderIdentifier as renderSqlIdentifier, renderDdlExpressionSql, toEnumModel, toTableModel } from "effect-qb/postgres/metadata"
 import type { DiscoveredSourceSchema, SourceBinding, SourceDeclaration } from "../internal/postgres-source-discovery.js"
 import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "../internal/postgres-type-utils.js"
 import { runNodePath, runNodePlatform } from "../internal/node-platform.js"
@@ -55,6 +55,8 @@ export interface PullPlan {
 }
 
 type RenderContext = {
+  readonly extensions: CatalogModel["extensions"]
+  readonly useModule: (module: keyof typeof extensionModules) => string
   readonly bindingByKey: ReadonlyMap<string, SourceBinding>
   readonly enumKeys: ReadonlySet<string>
   readonly enumExpressionByKey?: ReadonlyMap<string, string>
@@ -79,13 +81,6 @@ const indent = (value: string, spaces = 2): string =>
 
 const renderStringLiteral = (value: string): string =>
   JSON.stringify(value)
-
-const safeUnquotedSqlIdentifier = /^[a-z_][a-z0-9_$]*$/
-
-const renderSqlIdentifier = (value: string): string =>
-  safeUnquotedSqlIdentifier.test(value)
-    ? value
-    : `"${value.replaceAll("\"", "\"\"")}"`
 
 const renderQualifiedDdlType = (
   schemaName: string | undefined,
@@ -251,9 +246,7 @@ const renderQueryTypeName = (
     if (expression !== undefined) {
       return `${expression}.type()`
     }
-    const qualified = schemaName === undefined || schemaName === "public"
-      ? kind
-      : `${schemaName}.${kind}`
+    const qualified = renderQualifiedDdlType(schemaName, kind)
     return `${PG_ALIAS}.Type.enum(${renderStringLiteral(qualified)})`
   }
   if (normalized.endsWith("[]")) {
@@ -341,7 +334,7 @@ const renderCastTarget = (
       return `${PG_ALIAS}.Type.array(${renderCastTarget(record.arrayOf, context)})`
     }
     if (typeof record.schema === "string" && typeof record.name === "string") {
-      const qualified = `${record.schema}.${record.name}`
+      const qualified = `${renderSqlIdentifier(catalogName(record.schema))}.${renderSqlIdentifier(catalogName(record.name))}`
       if (Array.isArray(record.config) && record.config.length > 0) {
         return `${PG_ALIAS}.Type.custom(${renderStringLiteral(`${qualified}(${record.config.join(", ")})`)})`
       }
@@ -364,9 +357,9 @@ const renderQueryTypeExpression = (
   column: ColumnModel,
   context: RenderContext | ExpressionRenderContext
 ): string => {
-  const normalized = normalizeType(column.ddlType)
-  if (normalized.endsWith("[]")) {
-    const elementType = normalized.slice(0, -2)
+  const ddlType = column.ddlType.trim()
+  if (ddlType.endsWith("[]")) {
+    const elementType = ddlType.slice(0, -2)
     const elementColumn = {
       ...column,
       ddlType: elementType,
@@ -377,12 +370,10 @@ const renderQueryTypeExpression = (
     return `${PG_ALIAS}.Type.array(${renderQueryTypeExpression(elementColumn, context)})`
   }
   if (column.typeKind === "e" || ("enumKeys" in context && context.enumKeys.has(schemaObjectKey(column.typeSchema, column.dbTypeKind)))) {
-    const typeName = column.typeSchema === undefined || column.typeSchema === "public"
-      ? column.dbTypeKind
-      : `${column.typeSchema}.${column.dbTypeKind}`
+    const typeName = renderQualifiedDdlType(column.typeSchema, column.dbTypeKind)
     return `${PG_ALIAS}.Type.enum(${renderStringLiteral(typeName)})`
   }
-  return renderQueryTypeName(normalized)
+  return renderQueryTypeName(ddlType)
 }
 
 const renderQueryColumnReference = (
@@ -1071,11 +1062,6 @@ const schemaNameOfTable = (table: TableModel): string =>
 const schemaNameOfEnum = (enumType: EnumModel): string =>
   enumType.schemaName ?? "public"
 
-const inferSchemaNameFromDdl = (ddlType: string): string | undefined => {
-  const withoutParams = ddlType.trim().replace(/\(.+\)$/, "").replace(/\[\]$/, "")
-  return parseQualifiedNameLiteral(withoutParams)?.schemaName
-}
-
 const runtimeTagOfColumn = (column: ColumnModel): string | undefined => {
   if (normalizeType(column.ddlType).endsWith("[]")) {
     return "array"
@@ -1112,7 +1098,7 @@ const makeDerivedColumn = (
   context: RenderContext,
   ddlType: string
 ): ColumnModel => {
-  const schemaName = inferSchemaNameFromDdl(ddlType) ?? column.typeSchema
+  const schemaName = inferTypeNameFromDdl(ddlType).schemaName ?? column.typeSchema
   const dbTypeKind = inferPostgresTypeKind(ddlType)
   return {
     ...column,
@@ -1149,6 +1135,42 @@ const renderDbTypeDescriptor = (
 }`
 }
 
+const extensionModules = {
+  "full-text": "FullText", vector: "Vector", postgis: "Postgis", ltree: "Ltree", hstore: "Hstore", citext: "Citext"
+} as const
+
+// Emit references to optional modules in the consumer's file. The CLI itself
+// never imports them. A name alone is not evidence of extension membership.
+const renderExtensionColumn = (column: ColumnModel, { extensions, useModule }: RenderContext) => {
+  const { dbTypeKind: kind, typeSchema: schema } = column
+  if (column.typeKind && column.typeKind !== "b") return
+  if (schema === "pg_catalog" || !schema) {
+    if (kind !== "tsvector" && kind !== "tsquery") return
+    const search = useModule("full-text")
+    return { code: `${search}.${kind === "tsvector" ? "vectorColumn" : "queryColumn"}()`, defaultDdlType: kind }
+  }
+  const owner = extensions?.find(ext => ext.schemaName === schema && ext.types?.includes(kind))?.name
+  const make = (path: keyof typeof extensionModules) => `${useModule(path)}.make(${renderStringLiteral(schema)})`
+  const defaultDdlType = `${renderSqlIdentifier(schema)}.${kind}`
+  if (owner === "vector" && kind === "vector") {
+    const size = /\((\d+)\)$/.exec(column.ddlType)?.[1]
+    return {
+      code: `${make("vector")}.column(${size ?? ""})`,
+      defaultDdlType: size ? `${defaultDdlType}(${size})` : defaultDdlType
+    }
+  }
+  if (owner === "postgis" && (kind === "geometry" || kind === "geography")) {
+    return { code: `${make("postgis")}.${kind}.column()`, defaultDdlType }
+  }
+  if (owner === "ltree" && (kind === "ltree" || kind === "lquery")) {
+    const suffix = kind === "lquery" ? "patternType().column()" : "column()"
+    return { code: `${make("ltree")}.${suffix}`, defaultDdlType }
+  }
+  if ((owner === "hstore" || owner === "citext") && kind === owner) {
+    return { code: `${make(owner)}.column()`, defaultDdlType }
+  }
+}
+
 const renderColumnBase = (
   column: ColumnModel,
   context: RenderContext
@@ -1156,6 +1178,7 @@ const renderColumnBase = (
   readonly code: string
   readonly defaultDdlType?: string
   readonly arrayDepth?: number
+  readonly nullableElements?: boolean
 } => {
   const normalizeArrayType = (value: string): {
     readonly baseType: string
@@ -1190,7 +1213,8 @@ const renderColumnBase = (
       defaultDdlType: base.defaultDdlType === undefined
         ? `${baseType}${"[]".repeat(arrayDepth)}`
         : `${base.defaultDdlType}${"[]".repeat(arrayDepth)}`,
-      arrayDepth
+      arrayDepth,
+      nullableElements: base.nullableElements
     }
   }
   const typeKey = schemaObjectKey(column.typeSchema, column.dbTypeKind)
@@ -1199,6 +1223,9 @@ const renderColumnBase = (
     const definition = context.domainExpressionByKey?.get(typeKey) ?? renderDomainExpression(domain, undefined, context)
     return { code: `${definition}.column()`, defaultDdlType: renderQualifiedDdlType(column.typeSchema, column.dbTypeKind) }
   }
+  const extension = renderExtensionColumn(column, context)
+  // Even a NOT NULL PostgreSQL array can contain null scalar elements.
+  if (extension) return { ...extension, nullableElements: true }
   const sizedTextLength = (
     kind: "char" | "varchar"
   ): number | undefined => {
@@ -1340,9 +1367,12 @@ const renderColumnDefinition = (
   const expressionContext = renderExpressionContext(table, context)
   const pipes: string[] = base.arrayDepth === undefined
     ? []
-    : Array.from({ length: base.arrayDepth }, () => `${POSTGRES_COLUMN_ALIAS}.array()`)
-  if (base.defaultDdlType === undefined || canonicalDdlType(column.ddlType) !== canonicalDdlType(base.defaultDdlType)) {
-    pipes.push(`${POSTGRES_COLUMN_ALIAS}.ddlType(${renderStringLiteral(column.ddlType)})`)
+    : Array.from({ length: base.arrayDepth }, (_, i) =>
+      `${POSTGRES_COLUMN_ALIAS}.array(${i === 0 && base.nullableElements ? "{ nullableElements: true }" : ""})`)
+  const ddlType = column.typeKind === "b" && column.typeSchema && column.typeSchema !== "pg_catalog"
+    ? columnType(column) : column.ddlType
+  if (base.defaultDdlType === undefined || canonicalDdlType(ddlType) !== canonicalDdlType(base.defaultDdlType)) {
+    pipes.push(`${POSTGRES_COLUMN_ALIAS}.ddlType(${renderStringLiteral(ddlType)})`)
   }
   if (column.nullable) {
     pipes.push(`${COLUMN_ALIAS}.nullable`)
@@ -1933,9 +1963,20 @@ const namespaces = new Map([
   [STD_ROOT_ALIAS, "effect-qb"], [PG_ALIAS, "effect-qb/postgres"], [SCHEMA_ALIAS, "effect/Schema"]
 ])
 
+const referencedOutsideImports = (file: Program): Set<string> => {
+  const names = new Set<string>()
+  walkSource(file, (node) => {
+    if (node.type === "ImportDeclaration") return false
+    if (node.type === "Identifier" || node.type === "JSXIdentifier") names.add(node.name)
+  })
+  return names
+}
+
 // Merge only imports used by generated declarations. User aliases and other named imports may
 // still be needed by views, custom codecs and declarations outside the configured filter.
-const ensureImports = (file: ParseResult, contents: string): string => {
+const ensureImports = (file: ParseResult, contents: string, previous: Program): string => {
+  let currentReferences: Set<string> | undefined
+  let previousReferences: Set<string> | undefined
   const missing = new Map(namespaces)
   const required = new Set(standardImports)
   const canonical: Array<{ statement: StaticImport; names: readonly string[] }> = []
@@ -1945,8 +1986,17 @@ const ensureImports = (file: ParseResult, contents: string): string => {
     for (const { importName, localName, isType } of item.entries) {
       if (isType) continue
       const name = localName.value
-      if (importName.kind === "NamespaceObject" && missing.get(name) === item.moduleRequest.value) {
-        missing.delete(name)
+      if (importName.kind === "NamespaceObject") {
+        const path = item.moduleRequest.value
+        if (missing.get(name) === path) missing.delete(name)
+        // Prune only a standalone generated namespace whose last use this pull removed.
+        const generated = item.entries.length === 1 && Object.entries(extensionModules).some(
+          ([module, alias]) => path === `effect-qb/postgres/${module}` && name.replace(/_\d+$/, "") === alias
+        )
+        if (generated && !(currentReferences ??= referencedOutsideImports(file.program)).has(name) &&
+            (previousReferences ??= referencedOutsideImports(previous)).has(name)) {
+          canonical.push({ statement: item, names: [] })
+        }
       } else if (item.moduleRequest.value === "effect-qb" && importName.kind === "Name" &&
           importName.start === localName.start && standardImports.includes(name)) {
         names.push(name)
@@ -1958,11 +2008,13 @@ const ensureImports = (file: ParseResult, contents: string): string => {
   const lines = Array.from(missing, ([alias, module]) => `import * as ${alias} from "${module}"`)
   // Consolidate only when adding missing imports. Moving an already complete set
   // of partial imports on every pull would change ordering and leave blank lines.
+  for (const { statement, names } of canonical) {
+    if (names.length && !required.size) continue
+    const rest = cleaned.slice(statement.end)
+    cleaned = cleaned.slice(0, statement.start) + (names.length ? rest : rest.replace(/^\r?\n/, ""))
+    for (const name of names) required.add(name)
+  }
   if (required.size) {
-    for (const { statement, names } of canonical) {
-      cleaned = cleaned.slice(0, statement.start) + cleaned.slice(statement.end)
-      for (const name of names) required.add(name)
-    }
     lines.push(`import { ${standardImports.filter((name) => required.has(name)).join(", ")} } from "effect-qb"`)
   }
   return lines.length === 0 ? cleaned : `${lines.join("\n")}\n${cleaned.trimStart()}`
@@ -2049,13 +2101,13 @@ const countRenderedTableUsages = (
 
 const renderCanonicalNewModule = (
   additions: readonly PulledAddition[],
-  baseContext: RenderContext
+  baseContext: RenderContext,
+  usedIdentifiers: Set<string>
 ): string => {
   const tables = additions.filter((addition): addition is PulledAddition & { readonly kind: "table"; readonly model: TableModel } => addition.kind === "table")
   const enums = additions.filter((addition): addition is PulledAddition & { readonly kind: "enum"; readonly model: EnumModel } => addition.kind === "enum")
   const related = relatedAdditions(additions)
   const schemaName = additions[0]?.model.schemaName
-  const usedIdentifiers = new Set([...standardImports, ...namespaces.keys(), ...additions.map((addition) => addition.declaration.identifier)])
   const schemaBuilderIdentifier = schemaName !== undefined && schemaName !== "public"
     ? uniqueIdentifier(schemaName, usedIdentifiers)
     : undefined
@@ -2203,8 +2255,9 @@ const moduleBindings = (file: Program): Set<string> => {
     if (node.type === "BlockStatement") return false
     if (node.type === "VariableDeclarator") reserve(node.id)
     if (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction" ||
-        node.type === "ClassDeclaration" || node.type === "TSEnumDeclaration") {
-      if (node.id) names.add(node.id.name)
+        node.type === "ClassDeclaration" || node.type === "TSEnumDeclaration" ||
+        node.type === "TSModuleDeclaration" || node.type === "TSImportEqualsDeclaration") {
+      if (node.id?.type === "Identifier") names.add(node.id.name)
     }
     if (node.type === "ImportDeclaration") {
       for (const specifier of node.specifiers) names.add(specifier.local.name)
@@ -2292,8 +2345,8 @@ export const planPostgresPullEffect = (
       warnings.push(`${name} is NOT VALID. Generated declarations request validation. Use a snapshot to preserve the pending state.`)
     }
   }
-  const context: RenderContext = {
-    bindingByKey,
+  const context = {
+    extensions: database.extensions,
     domains: new Map((database.domains ?? []).map((domain) => [schemaObjectKey(domain.schemaName, domain.name), domain])),
     enumKeys: new Set(databaseEnumsByKey.keys())
   }
@@ -2541,7 +2594,8 @@ export const planPostgresPullEffect = (
 
   const updates: PullFileUpdate[] = []
   for (const [filePath, plan] of filePlans) {
-    const { program: sourceFile } = yield* parseSchemaSource(filePath, plan.original)
+    const original = yield* parseSchemaSource(filePath, plan.original)
+    const sourceFile = original.program
     const usedIdentifiers = moduleBindings(sourceFile)
     for (const name of [...standardImports, ...namespaces.keys()]) usedIdentifiers.add(name)
     const syntheticAdditions = plan.additions.map(({ binding, model }, sourceIndex) => {
@@ -2583,11 +2637,25 @@ export const planPostgresPullEffect = (
       const reference = sequenceReferenceOfKey(key)
       sequenceExpressionByKey.set(key, renderSequenceExpression(reference, builderFor(filePath, reference.schemaName, firstUse)))
     }
+    const existingNamespaces = new Map<string, string>()
+    for (const { moduleRequest, entries } of original.module.staticImports) {
+      for (const { importName, localName, isType } of entries) {
+        if (!isType && importName.kind === "NamespaceObject") existingNamespaces.set(moduleRequest.value, localName.value)
+      }
+    }
+    const extensionImports = new Map<string, string>()
     const fileContext: RenderContext = {
-      domains: context.domains,
+      ...context,
+      useModule(path) {
+        const specifier = `effect-qb/postgres/${path}`
+        const existing = existingNamespaces.get(specifier) ?? extensionImports.get(specifier)
+        if (existing) return existing
+        const alias = uniqueIdentifier(extensionModules[path], usedIdentifiers)
+        extensionImports.set(specifier, alias)
+        return alias
+      },
       domainExpressionByKey,
       bindingByKey: combinedBindingByKey,
-      enumKeys: context.enumKeys,
       enumExpressionByKey,
       sequenceExpressionByKey,
       cyclicTableKeys: collectCyclicTableKeys(tableModelsToRender)
@@ -2633,7 +2701,7 @@ export const planPostgresPullEffect = (
 
     if (plan.additions.length > 0) {
       if (plan.original.trim().length === 0 && plan.replacements.length === 0) {
-        next = renderCanonicalNewModule(syntheticAdditions, fileContext)
+        next = renderCanonicalNewModule(syntheticAdditions, fileContext, usedIdentifiers)
       } else {
         const orderedTables = sortTableAdditionsByDependency(
           syntheticAdditions.filter((binding): binding is PulledAddition & { readonly kind: "table"; readonly model: TableModel } =>
@@ -2679,7 +2747,11 @@ export const planPostgresPullEffect = (
       }
     }
 
-    if (plan.original.trim().length > 0) next = ensureImports(yield* parseSchemaSource(filePath, next), next)
+    if (plan.original.trim().length > 0) next = ensureImports(yield* parseSchemaSource(filePath, next), next, sourceFile)
+    if (extensionImports.size) {
+      const imports = Array.from(extensionImports, ([path, alias]) => `import * as ${alias} from "${path}"`)
+      next = imports.join("\n") + "\n" + next
+    }
     if (next !== plan.original) {
       updates.push({
         filePath,

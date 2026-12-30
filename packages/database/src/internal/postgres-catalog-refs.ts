@@ -56,7 +56,7 @@ export const inferTypeNameFromDdl = (ddlType: string): {
 } => {
   const normalized = ddlType.trim()
   const withoutArray = normalized.replace(/(?:\[\])+$/, "")
-  const withoutParams = withoutArray.replace(/\(.+\)$/, "")
+  const withoutParams = withoutArray.replace(/\s*\([^()]+\)$/, "")
   const parsed = parseQualifiedNameLiteral(withoutParams)
   if (parsed === undefined) {
     return {
