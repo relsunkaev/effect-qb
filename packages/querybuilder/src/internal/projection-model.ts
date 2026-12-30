@@ -308,9 +308,18 @@ export const inheritProjection = <A extends Expression.Any>(value: A, plan: Quer
 interface PlanProjection {
   readonly columns: readonly ProjectionColumn[]
   compiled?: CompiledProjection<unknown>
+  application?: ApplicationProjection
 }
 
 const projections = new WeakMap<Query.Plan.Any, PlanProjection>()
+
+// Statements without a result have no scope, codecs or query-specific filters
+// to resolve. A SELECT can still describe nested empty objects.
+export const emptyProjection: PlanProjection = { columns: Object.freeze([]) }
+const hasNoResult = (plan: Query.Plan.Any) => {
+  const ast = Query.getAst(plan)
+  return ast.kind !== "select" && ast.kind !== "set" && !Object.keys(ast.select).length
+}
 
 export const resultOperands = (plan: Query.Plan.Any) => setOperands(Query.getAst(plan))
 
@@ -442,6 +451,7 @@ const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly
 
 /** Used by both derived sources and executors. Never retains rendered SQL or invocation params. */
 export const planProjection = (plan: Query.Plan.Any): PlanProjection => {
+  if (hasNoResult(plan)) return emptyProjection
   const cached = projections.get(plan)
   if (cached) return cached
   const operands = resultOperands(plan)
@@ -466,18 +476,15 @@ interface ApplicationProjection {
   readonly schema: Schema.Top
 }
 
-const applications = /*#__PURE__*/ new WeakMap<Query.Plan.Any, ApplicationProjection>()
-
 /** The decoded row schema is also available without compiling a driver decoder. */
 export const resultSchema = <P extends Query.Plan.Any>(plan: P): Schema.Codec<Query.ResultRow<P>> =>
   applicationProjection(plan).schema as Schema.Codec<Query.ResultRow<P>>
 
-export const applicationProjection = (plan: Query.Plan.Any): ApplicationProjection => {
-  const cached = applications.get(plan)
-  if (cached) return cached
-  const result = buildApplicationProjection(plan)
-  applications.set(plan, result)
-  return result
+export const applicationProjection = (plan: Query.Plan.Any | undefined): ApplicationProjection => {
+  const projection = plan ? planProjection(plan) : emptyProjection
+  return projection.application ??= plan
+    ? buildApplicationProjection(plan)
+    : { columns: emptyProjection.columns, schema: Schema.Struct({}) }
 }
 
 const buildApplicationProjection = (plan: Query.Plan.Any): ApplicationProjection => {

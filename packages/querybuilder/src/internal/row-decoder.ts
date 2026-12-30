@@ -7,7 +7,7 @@ import * as SchemaIssue from "effect/SchemaIssue"
 
 import type * as Expression from "./scalar.js"
 import {
-  applicationProjection, planProjection, projectionMetadata, resultOperands,
+  applicationProjection, emptyProjection, planProjection, projectionMetadata, resultOperands,
   type ProjectionColumn, type ProjectionMetadata
 } from "./projection-model.js"
 import { pathKeyOf, setProjectionPath, validateProjections, type Projection } from "./projections.js"
@@ -64,48 +64,46 @@ const assign = (row: Record<string, unknown>, column: Projection, value: unknown
   else setProjectionPath(row, column.path, value)
 }
 
-const sameLayout = (layout: readonly Projection[], columns: readonly Projection[]): boolean => {
-  if (layout.length !== columns.length) return false
-  for (let i = 0; i < layout.length; i++) {
-    const { alias, path } = layout[i]!
-    const column = columns[i]!
-    if (alias !== column.alias || path.length !== column.path.length) return false
-    for (let j = 0; j < path.length; j++) if (path[j] !== column.path[j]) return false
-  }
-  return true
-}
+const sameLayout = (layout: readonly Projection[], columns: readonly Projection[]) =>
+  layout.length === columns.length && columns.every(({ path, alias }, i) => {
+    const field = layout[i]!
+    return alias === field.alias && path.length === field.path.length && path.every((key, j) => key === field.path[j])
+  })
 
 /** Compile an immutable plan once. Rendering and driver policy remain invocation-local. */
 export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledProjection<Query.ResultRow<P>> => {
   const projection = planProjection(plan)
-  if (projection.compiled) return projection.compiled as CompiledProjection<Query.ResultRow<P>>
-  const { columns } = projection
+  // A shared empty decoder must never retain the first write or its values.
+  projection.compiled ??= compileColumns(projection.columns, projection === emptyProjection ? undefined : plan)
+  return projection.compiled as CompiledProjection<Query.ResultRow<P>>
+}
+
+const compileColumns = <P extends Query.Plan.Any>(
+  columns: readonly ProjectionColumn[],
+  plan: P | undefined
+): CompiledProjection<Query.ResultRow<P>> => {
   const grouped = columns.some(column => column.presence)
   const application = grouped ? applicationProjection(plan) : undefined
   const decoders = (application?.columns ?? columns).map(compileColumn)
   let byPath: Map<string, ReturnType<typeof compileColumn>> | undefined
   const layouts = new WeakMap<readonly Projection[], readonly BoundColumn[]>()
   const bind = (layout: readonly Projection[]): readonly BoundColumn[] => {
+    if (!plan && !layout.length) return []
     const existing = layouts.get(layout)
     if (existing) return existing
     // Built-in renderers preserve the validated selection order. Custom layouts
     // can reorder columns and rename aliases, so resolve those by path.
-    let bound: BoundColumn[]
-    if (sameLayout(layout, columns)) {
-      bound = layout.map((projection, i) => ({ projection, decoder: decoders[i]! }))
-    } else {
+    const ordered = sameLayout(layout, columns)
+    if (!ordered) {
       validateProjections(layout)
       if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
-      if (!byPath) {
-        byPath = new Map()
-        for (const decoder of decoders) byPath.set(pathKeyOf(decoder.column.path), decoder)
-      }
-      bound = layout.map(projection => {
-        const decoder = byPath!.get(pathKeyOf(projection.path))
-        if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
-        return { projection, decoder }
-      })
+      byPath ??= new Map(decoders.map(decoder => [pathKeyOf(decoder.column.path), decoder]))
     }
+    const bound = layout.map((projection, i) => {
+      const decoder = ordered ? decoders[i] : byPath!.get(pathKeyOf(projection.path))
+      if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
+      return { projection, decoder }
+    })
     if (grouped) bound.sort((a, b) => presenceOrder(a.decoder.column) - presenceOrder(b.decoder.column))
     layouts.set(layout, bound)
     return bound
@@ -113,7 +111,7 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
   type Row = Query.ResultRow<P>
   let metadata: ProjectionMetadata | undefined
   // Per-column unions lose correlations between fields from the same set arm.
-  const correlated = (resultOperands(plan)?.length ?? 0) > 1
+  const correlated = plan && (resultOperands(plan)?.length ?? 0) > 1
   let acceptsRow: ((input: unknown) => boolean) | undefined
   const decode = (
     rendered: Renderer.RenderedQuery<Row>, bound: readonly BoundColumn[],
@@ -141,8 +139,7 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
       return rows.map((row, index) => decode(rendered, bound, row, options, offset + index))
     }
   }
-  projection.compiled = Object.freeze(compiled)
-  return compiled
+  return Object.freeze(compiled)
 }
 
 export const makeRowDecoder = <P extends Query.Plan.Any>(
@@ -371,22 +368,15 @@ const decodeValue = (
     }
   }
 
+  const invalid = (message: string) =>
+    makeRowDecodeError(rendered, bound, rowIndex, raw, "schema", new Error(message), normalized)
   if (normalized === null) {
     if (column.nullability !== "never") return null
     // A non-null JSON column can still contain a JSON null handled by its codec.
-    if (!json) {
-      throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema",
-        new Error("Received null for a non-null projection"), normalized)
-    }
+    if (!json) throw invalid("Received null for a non-null projection")
   }
-  if (column.nullability === "always") {
-    throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema",
-      new Error("Received non-null for an always-null projection"), normalized)
-  }
-  if (json && !isJsonValue(normalized)) {
-    throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema",
-      new Error("Expected a JSON value"), normalized)
-  }
+  if (column.nullability === "always") throw invalid("Received non-null for an always-null projection")
+  if (json && !isJsonValue(normalized)) throw invalid("Expected a JSON value")
   // Encoded and decoded shapes can overlap (for example a string normalization).
   // A type guard alone would silently bypass such a transform on raw driver rows.
   const transformSource = transformed ? driver : undefined
