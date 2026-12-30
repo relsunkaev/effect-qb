@@ -34,7 +34,11 @@ export type SchemaNamespace<SchemaName extends string> = Pipeable & {
   readonly schemaName: SchemaName
   // Keep TableDefinition explicit in the return type so consumers can
   // export a table with no options without exposing the private alias.
-  readonly table: <Name extends string, Fields extends TableFieldMap, const Options extends BaseTable.DeclaredTableOptions>(
+  readonly table: <
+    Name extends string,
+    Fields extends TableFieldMap,
+    const Options extends BaseTable.CheckedOptions<SchemaTable<Name, Fields, SchemaName>, Options>
+  >(
     name: BaseTable.NonEmptyStringInput<Name>,
     fields: Fields & BaseTable.NonEmptyFieldMap<Fields> & ValidatePostgresSchemaFields<Fields>,
     ...options: BaseTable.DeclaredOptionInputs<SchemaTable<Name, Fields, SchemaName>, Options>
