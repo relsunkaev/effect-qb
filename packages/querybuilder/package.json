@@ -1,6 +1,6 @@
 {
   "name": "effect-qb",
-  "version": "0.30.0",
+  "version": "0.30.1",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
@@ -135,7 +135,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
-    "prepack": "bun run build && tsrs -p tsconfig.declarations.json"
+    "prepack": "bun run build && bunx --no-install tsrs -p tsconfig.declarations.json"
   },
   "devDependencies": {
     "@types/bun": "latest"

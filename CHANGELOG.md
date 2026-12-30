@@ -4,8 +4,18 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
-- Both packages ship JavaScript source maps that point to the included TypeScript files. `effect-db` preserves individual ES modules for library imports. Only the `effectdb` CLI is bundled and minified.
-- Fixed duplicate imports in `effectdb pull` when a file already uses names such as `Pg`, `Column` or `ForeignKey`. Repeated pulls reuse the generated aliases and preserve existing references.
+## 0.30.1 - 2026-12-30
+
+### Debugging and packaging
+
+- Both packages include source maps and the original TypeScript files. Run Node with `--enable-source-maps` to see TypeScript locations in stack traces.
+- `effect-db` now preserves individual ES modules, so application bundlers can remove unused code. All public imports stay the same. Only the `effectdb` CLI is bundled and minified.
+- Install matching versions with `bun add effect-qb@0.30.1 effect-db@0.30.1`. Applications that only use the query builder can install `effect-qb` alone.
+
+### Fixes
+
+- Exporting a value inferred from `Query.column(...)` now preserves its column name through TypeScript declaration emit.
+- `effectdb pull` avoids duplicate imports when a schema already uses names such as `Pg`, `Column` or `ForeignKey`. Repeated pulls reuse the generated aliases.
 
 ## 0.30.0 - 2026-12-30
 

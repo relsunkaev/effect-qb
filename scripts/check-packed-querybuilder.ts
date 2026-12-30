@@ -3,7 +3,7 @@ import { verifyDatabaseEntries, verifyRuntimeBundles } from "./check-runtime-bun
 import { build } from "esbuild"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
 
 const cwd = process.cwd()
 const querybuilderPackageDir = join(cwd, "packages", "querybuilder")
@@ -584,9 +584,13 @@ const packDir = await mkdtemp(join(tmpdir(), "effect-qb-artifacts-"))
 try {
   const packedTarball = join(packDir, "effect-qb.tgz")
   const packedDatabaseTarball = join(packDir, "effect-db.tgz")
-  // Mirror the release workflow, including prepack and workspace dependency resolution.
-  await run(["bun", "pm", "pack", "--filename", packedTarball, "--quiet"], querybuilderPackageDir)
-  await run(["bun", "pm", "pack", "--filename", packedDatabaseTarball, "--quiet"], databasePackageDir)
+  // Publish runs bun pm pack directly, without the .bin paths added by bun run.
+  const packEnv = {
+    ...process.env,
+    PATH: process.env.PATH?.split(delimiter).filter(dir => !dir.endsWith(join("node_modules", ".bin"))).join(delimiter)
+  }
+  await run(["bun", "pm", "pack", "--filename", packedTarball, "--quiet"], querybuilderPackageDir, packEnv)
+  await run(["bun", "pm", "pack", "--filename", packedDatabaseTarball, "--quiet"], databasePackageDir, packEnv)
   // bun pm view needs a manifest. Resolve outside the developer's workspace.
   await Bun.write(join(packDir, "package.json"), "{}")
   for (const range of effectMatrix) {
