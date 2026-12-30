@@ -7,6 +7,7 @@ import { commonBranchType } from "../runtime/branch-type.js"
 import { normalizeDbValue } from "../runtime/normalize.js"
 import { isJsonDbType } from "../runtime/driver-value-mapping.js"
 import * as Expression from "../scalar.js"
+import type { CanCompareDbTypes } from "../coercion/rules.js"
 import type {
   AstBackedExpression,
   BinaryPredicateExpression,
@@ -418,12 +419,25 @@ type Profile = QueryDialectProfile<
 type OrdinaryComparison = QuantifiedComparisonOperator | "isDistinctFrom" | "isNotDistinctFrom"
 type TextComparison = "like" | "ilike" | "regexMatch" | "regexIMatch" | "regexNotMatch" | "regexNotIMatch"
 
+// Bound operands already carry their database types. Run the same coercion
+// check directly, without inferring either operand through a literal codec.
+type ComparableExpressions<L, R, D extends Profile, K extends OrdinaryComparison> =
+  [L] extends [Expression.Any]
+    ? [R] extends [Expression.Any]
+      ? CanCompareDbTypes<Expression.DbTypeOf<L>, Expression.DbTypeOf<R>, D["dialect"], K>
+      : false
+    : false
+
 // Keep the dialect witnesses named in emitted declarations. Expanding them
 // at each comparison repeats the whole coercion matrix for every operator.
 export interface Comparison<D extends Profile, K extends OrdinaryComparison, Mode extends "maybe" | "never" = "maybe"> {
   <L extends CoreQuery.ExpressionInput, R extends CoreQuery.ExpressionInput>(
     left: L,
-    right: R & ComparableInput<NoInfer<L>, NoInfer<R>, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
+    right: R & NoInfer<
+      ComparableExpressions<L, R, D, K> extends true
+        ? unknown
+        : ComparableInput<NoInfer<L>, NoInfer<R>, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
+    >
   ): BinaryPredicateExpression<D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], L, R, K, Mode>
 }
 
