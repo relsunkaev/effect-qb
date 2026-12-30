@@ -541,17 +541,11 @@ export type TableDefinition<
   ConflictArbiters extends ConflictArbiter = InlineConflictArbiters<Fields>,
   CheckDialects extends string = string,
   BaseName extends string = Name
-> = TableOptionPipe<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects> & Pipeable & {
+> = TableOptionPipe<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects> & {
   readonly name: "name" extends keyof Fields ? unknown : Name
   readonly columns: BoundColumns<Name, Fields, SchemaName, BaseName>
   readonly schemas: TableSchemas<Name, Fields, PrimaryKeyColumns> & AnyTableSchemas
   readonly [TypeId]: TableState<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects, BaseName>
-  readonly [Plan.TypeId]: Plan.State<
-    BoundColumns<Name, Fields, SchemaName, BaseName>,
-    never,
-    Record<Name, Plan.Source<Name, "required", TrueFormula>>,
-    TableDialect<Fields>
-  >
   readonly [OptionsSymbol]: readonly TableOptionSpec[]
   readonly [DeclaredOptionsSymbol]: readonly TableOptionSpec[]
 } & DirectColumns<BoundColumns<Name, Fields, SchemaName, BaseName>> & Plan.RowSet<
@@ -577,16 +571,10 @@ export type TableClassStatic<
   PrimaryKeyColumns extends keyof Fields & string = InlinePrimaryKeyKeys<Fields>,
   SchemaName extends string | undefined = DefaultSchemaName,
   ConflictArbiters extends ConflictArbiter = InlineConflictArbiters<Fields>
-> = (abstract new (...args: any[]) => any) & Pipeable & {
+> = (abstract new (...args: any[]) => any) & {
   readonly columns: BoundColumns<Name, Fields, SchemaName>
   readonly schemas: TableSchemas<Name, Fields, PrimaryKeyColumns>
   readonly [TypeId]: TableState<Name, Fields, PrimaryKeyColumns, "schema", SchemaName, ConflictArbiters>
-  readonly [Plan.TypeId]: Plan.State<
-    BoundColumns<Name, Fields, SchemaName>,
-    never,
-    Record<Name, Plan.Source<Name, "required", TrueFormula>>,
-    TableDialect<Fields>
-  >
   readonly [OptionsSymbol]: readonly TableOptionSpec[]
   readonly [DeclaredOptionsSymbol]?: readonly TableOptionSpec[]
   readonly [options]?: ClassDeclaredTableOptions<Fields>
