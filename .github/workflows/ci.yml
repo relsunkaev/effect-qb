@@ -47,8 +47,6 @@ jobs:
         run: bun run test:types
 
       - name: Check query inference and decoding budgets
-        env:
-          GOMAXPROCS: 2
         run: bun run test:budgets
 
       - name: Verify npm package layout

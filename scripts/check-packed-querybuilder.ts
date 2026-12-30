@@ -9,7 +9,7 @@ const cwd = process.cwd()
 const querybuilderPackageDir = join(cwd, "packages", "querybuilder")
 const databasePackageDir = join(cwd, "packages", "database")
 const postgresUrl = process.env.EFFECT_DB_SMOKE_POSTGRES_URL
-const tsgo = join(cwd, "node_modules", ".bin", "tsgo")
+const tsrs = join(cwd, "node_modules", ".bin", "tsrs")
 
 const run = async (
   command: string[],
@@ -71,7 +71,7 @@ const verifyDeclarations = async (consumerDir: string, includeDatabase = false) 
     },
     files: ["public.ts"]
   }))
-  await run([tsgo, "-p", "tsconfig.public.json"], consumerDir)
+  await run([tsrs, "-p", "tsconfig.public.json"], consumerDir)
 }
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
@@ -94,7 +94,7 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
     compilerOptions: { ...compilerOptions, composite: true, emitDeclarationOnly: true, outDir: "dist" },
     files: producers.map((name) => `${name}.ts`)
   }))
-  await run([tsgo, "-p", "tsconfig.schema.json"], consumerDir)
+  await run([tsrs, "-p", "tsconfig.schema.json"], consumerDir)
 
   for (const name of producers) {
     const declaration = await Bun.file(join(consumerDir, "dist", `${name}.d.ts`)).text()
@@ -134,7 +134,7 @@ const verifyCompositeConsumer = async (consumerDir: string) => {
     compilerOptions: { ...compilerOptions, noEmit: true },
     files: [...consumers.map((name) => `use-${name}.ts`), ...conformanceTypes]
   }))
-  await run([tsgo, "-p", "tsconfig.schema-consumer.json"], consumerDir)
+  await run([tsrs, "-p", "tsconfig.schema-consumer.json"], consumerDir)
 }
 
 const packedCli = (consumerDir: string, path = process.env.PATH) => async (args: readonly string[]) => {
@@ -451,7 +451,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
     for (const fixture of ["live.ts", "live-write.ts", "live-ddl.ts", "node.ts"]) {
       await Bun.write(join(consumerDir, "conformance", fixture), Bun.file(join(cwd, "test", "public", "conformance", fixture)))
     }
-    await run([tsgo, "-p", "tsconfig.json"], consumerDir)
+    await run([tsrs, "-p", "tsconfig.json"], consumerDir)
 
     const nodePath = Bun.which("node")
     if (nodePath === null) {

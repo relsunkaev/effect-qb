@@ -8,7 +8,7 @@ const { values, positionals } = parseArgs({
   options: { check: { type: "boolean" }, extended: { type: "boolean" } }
 })
 const traceDir = positionals[0] === undefined ? undefined : resolve(positionals[0])
-const compiler = resolve("node_modules/.bin/tsgo")
+const compiler = resolve("node_modules/.bin/tsrs")
 const benchDir = await mkdtemp(join(tmpdir(), "effect-qb-type-bench-"))
 
 const imports = [
@@ -292,7 +292,9 @@ try {
     if (name === "publicImports") checkBudget("median import total time (s)", median["Total time"]!, 1)
   }
   if (traceDir !== undefined) {
-    await runCompiler([compiler, "-p", "twentyFourQueries.json", "--generateTrace", traceDir])
+    // TSRS accepts --generateTrace but does not write a trace.
+    const tsgo = resolve("node_modules/.bin/tsgo")
+    await runCompiler([tsgo, "-p", "twentyFourQueries.json", "--generateTrace", traceDir])
     await Bun.write(join(traceDir, "consumer.ts"), workloads.twentyFourQueries.join("\n") + "\n")
   }
 } finally {
