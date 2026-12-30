@@ -386,10 +386,10 @@ export const bindDialectInputs = <
       : value) as DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
   const toDialectNumericExpression = <Value extends CoreQuery.NumericExpressionInput>(
-    value: Value
+    value: Value, context?: "source" | "pagination"
   ): DialectAsNumericExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
     (typeof value === "number"
-      ? literal(value)
+      ? makeDialectLiteral(profile, value, context)
       : value) as DialectAsNumericExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
   return { literal, column, toDialectExpression, toDialectStringExpression, toDialectNumericExpression }

@@ -11,9 +11,7 @@ type DslPlanRuntimeContext = {
     readonly dialect: string
   }
   readonly toDialectExpression: (value: any) => Expression.Any
-  readonly toDialectNumericExpression: (value: any) => Expression.Any
-  readonly extractRequiredFromDialectInputRuntime: (value: any) => readonly string[]
-  readonly extractRequiredFromDialectNumericInputRuntime: (value: any) => readonly string[]
+  readonly toDialectNumericExpression: (value: any, context: "pagination") => Expression.Any
   readonly sourceDetails: (source: any) => { readonly sourceName: string; readonly sourceBaseName: string }
   readonly presenceWitnessesOfSourceLike: typeof import("../implication-runtime.js").presenceWitnessesOfSourceLike
   readonly attachInsertSource: (plan: any, source: any) => any
@@ -195,7 +193,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const currentAst = getAst(plan)
       const currentQuery = getQueryState(plan)
       const predicateExpression = ctx.toDialectExpression(predicate)
-      const predicateRequired = ctx.extractRequiredFromDialectInputRuntime(predicate)
+      const predicateRequired = Object.keys(predicateExpression[Expression.TypeId].dependencies)
       return makeRuntimePlan({
         selection: current.selection,
         required: outstandingSources(current.required, current.available, predicateRequired),
@@ -283,7 +281,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       }
       return makeRuntimePlan({
         selection: current.selection,
-        required: outstandingSources(current.required, nextAvailable, [...sourceRequired, ...ctx.extractRequiredFromDialectInputRuntime(on)]),
+        required: outstandingSources(current.required, nextAvailable, [...sourceRequired, ...Object.keys(onExpression[Expression.TypeId].dependencies)]),
         available: nextAvailable,
         dialect: concreteDialect(current.dialect, table[Plan.TypeId]?.dialect ?? table.dialect, onExpression[Expression.TypeId].dialect)
       }, {
@@ -309,7 +307,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const currentAst = getAst(plan)
       const currentQuery = getQueryState(plan)
       const expression = ctx.toDialectExpression(value)
-      const required = ctx.extractRequiredFromDialectInputRuntime(value)
+      const required = Object.keys(expression[Expression.TypeId].dependencies)
       return makeRuntimePlan({
         selection: current.selection,
         required: outstandingSources(current.required, current.available, required),
@@ -362,40 +360,17 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       }, currentQuery)
     }
 
-  const limit = (value: any) =>
+  const pagination = (key: "limit" | "offset") => (value: any) =>
     (plan: any) => {
       const current = plan[Plan.TypeId]
-      const currentAst = getAst(plan)
-      const currentQuery = getQueryState(plan)
-      const expression = ctx.toDialectNumericExpression(value)
-      const required = ctx.extractRequiredFromDialectNumericInputRuntime(value)
+      const expression = ctx.toDialectNumericExpression(value, "pagination")
+      const { dependencies, dialect } = expression[Expression.TypeId]
       return makeRuntimePlan({
         selection: current.selection,
-        required: outstandingSources(current.required, current.available, required),
+        required: outstandingSources(current.required, current.available, Object.keys(dependencies)),
         available: current.available,
-        dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
-      }, {
-        ...currentAst,
-        limit: expression
-      }, currentQuery)
-    }
-
-  const offset = (value: any) =>
-    (plan: any) => {
-      const current = plan[Plan.TypeId]
-      const currentAst = getAst(plan)
-      const currentQuery = getQueryState(plan)
-      const expression = ctx.toDialectNumericExpression(value)
-      const required = ctx.extractRequiredFromDialectNumericInputRuntime(value)
-      return makeRuntimePlan({
-        selection: current.selection,
-        required: outstandingSources(current.required, current.available, required),
-        available: current.available,
-        dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
-      }, {
-        ...currentAst,
-        offset: expression
-      }, currentQuery)
+        dialect: concreteDialect(current.dialect, dialect)
+      }, { ...getAst(plan), [key]: expression }, getQueryState(plan))
     }
 
   return {
@@ -407,7 +382,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
     orderBy,
     lock,
     distinct,
-    limit,
-    offset
+    limit: pagination("limit"),
+    offset: pagination("offset")
   }
 }

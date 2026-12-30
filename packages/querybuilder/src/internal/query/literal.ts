@@ -87,7 +87,7 @@ export const makeDialectLiteral = <
 >(
   profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
   value: Value,
-  context?: "source"
+  context?: "source" | "pagination"
 ): DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
   makeExpression({
     runtime: undefined as any,
@@ -100,7 +100,9 @@ export const makeDialectLiteral = <
     ) as DialectLiteralDbType<Value, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
     // Raw VALUES and UNNEST cells describe a column's type. Its other inputs
     // (including a window default) need not occur in this batch of rows.
-    runtimeSchema: context === "source" ? undefined : literalSchemaOf(value),
+    // LIMIT and OFFSET are inputs only. They never decode a literal result.
+    runtimeSchema: context === "source" ? undefined :
+      context === "pagination" && Number.isFinite(value) ? Schema.Finite : literalSchemaOf(value),
     nullability: (value === null ? "always" : "never") as LiteralNullability<Value>,
     dialect: profile.dialect as Dialect,
     kind: "scalar",

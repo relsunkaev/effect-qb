@@ -463,11 +463,6 @@ const profile: StandardQueryProfile = {
     return expression
   }
 
-  const extractRequiredFromDialectInputRuntime = (value: CoreQuery.ExpressionInput): readonly string[] => {
-    const expression = toDialectExpression(value)
-    return Object.keys(expression[Expression.TypeId].dependencies)
-  }
-
   const normalizeWindowSpec = <
     PartitionBy extends readonly WindowPartitionInput[],
     OrderBy extends readonly WindowOrderTermInput[]
@@ -497,11 +492,6 @@ const profile: StandardQueryProfile = {
       orderBy,
       frame: spec?.frame
     }
-  }
-
-  const extractRequiredFromDialectNumericInputRuntime = (value: CoreQuery.NumericExpressionInput): readonly string[] => {
-    const expression = toDialectNumericExpression(value)
-    return Object.keys(expression[Expression.TypeId].dependencies)
   }
 
 type BinaryPredicateExpression<Left extends CoreQuery.ExpressionInput, Right extends CoreQuery.ExpressionInput, Kind extends ExpressionAst.BinaryKind, Nullability extends Expression.Nullability = "maybe", Aggregation extends Expression.ScalarKind = CoreQuery.MergeAggregation<
@@ -2520,8 +2510,6 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     profile,
     toDialectExpression,
     toDialectNumericExpression,
-    extractRequiredFromDialectInputRuntime,
-    extractRequiredFromDialectNumericInputRuntime,
     sourceDetails,
     presenceWitnessesOfSourceLike,
     attachInsertSource: (...args) => attachInsertSource(args[0], args[1])

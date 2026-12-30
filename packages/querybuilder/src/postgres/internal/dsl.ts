@@ -422,11 +422,6 @@ type NumberWindowExpression<
     return expression
   }
 
-  const extractRequiredFromDialectInputRuntime = (value: CoreQuery.ExpressionInput): readonly string[] => {
-    const expression = toDialectExpression(value)
-    return Object.keys(expression[Expression.TypeId].dependencies)
-  }
-
   const normalizeWindowSpec = <
     PartitionBy extends readonly WindowPartitionInput[],
     OrderBy extends readonly WindowOrderTermInput[]
@@ -451,11 +446,6 @@ type NumberWindowExpression<
       orderBy,
       frame: spec?.frame
     }
-  }
-
-  const extractRequiredFromDialectNumericInputRuntime = (value: CoreQuery.NumericExpressionInput): readonly string[] => {
-    const expression = toDialectNumericExpression(value)
-    return Object.keys(expression[Expression.TypeId].dependencies)
   }
 
 type BinaryPredicateExpression<Left extends CoreQuery.ExpressionInput, Right extends CoreQuery.ExpressionInput, Kind extends ExpressionAst.BinaryKind, Nullability extends Expression.Nullability = "maybe", Aggregation extends Expression.ScalarKind = CoreQuery.MergeAggregation<
@@ -2503,8 +2493,6 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
     profile,
     toDialectExpression,
     toDialectNumericExpression,
-    extractRequiredFromDialectInputRuntime,
-    extractRequiredFromDialectNumericInputRuntime,
     sourceDetails,
     presenceWitnessesOfSourceLike,
     attachInsertSource: (...args) => attachInsertSource(args[0], args[1])
@@ -2569,7 +2557,7 @@ type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampD
       const current = plan[Plan.TypeId]
       const currentAst = CoreQuery.getAst(plan)
       const currentQuery = CoreQuery.getQueryState(plan)
-      const required = values.flatMap((value) => extractRequiredFromDialectInputRuntime(value))
+      const required = expressions.flatMap((value) => Object.keys(value[Expression.TypeId].dependencies))
       return CoreQuery.makePlan({
         selection: current.selection,
         required: [...CoreQuery.currentRequiredList(current.required), ...required].filter((name, index, list) =>
