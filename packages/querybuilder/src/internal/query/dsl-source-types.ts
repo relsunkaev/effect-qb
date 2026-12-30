@@ -932,7 +932,13 @@ type ColumnMismatch<C, Source extends SourceBinding> =
 export type ForeignColumn<S, Source> = Source extends SourceBinding
   ? 0 extends (1 & S) ? never
     : S extends Expression.Any
-      ? Source["name"] extends CoreQuery.DependenciesOf<S> ? ColumnMismatch<ColumnOf<S>, Source> : never
+      ? Source["name"] extends CoreQuery.DependenciesOf<S>
+        ? S extends ColumnOperand
+          ? Source extends { readonly columns: unknown }
+            ? false extends Matches<S, Source["columns"], Source> ? ColumnMismatch<ColumnOf<S>, Source> : never
+            : ColumnMismatch<ColumnOf<S>, Source>
+          : ColumnMismatch<ColumnOf<S>, Source>
+        : never
       : S extends Record<string, unknown>
         // Compare an entire bound field map once. Isolate the inferred
         // record so TS needn't expand a generic projection on every branch.
@@ -946,7 +952,7 @@ export type ForeignColumn<S, Source> = Source extends SourceBinding
         : never
   : never
 
-// An exact pair of known bound columns needs no recursive AST walk.
+// Exact bound columns need no recursive AST walk in projections or joins.
 // Subsets and wrapped columns still use the full physical/codec checks.
 type ColumnOperand = { readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode }
 type ColumnPair = { readonly [ExpressionAst.TypeId]: { readonly left: ColumnOperand; readonly right: ColumnOperand } }
@@ -967,9 +973,9 @@ type Matches<Input extends ColumnOperand, Columns, S extends SourceBinding> = In
   : never
 
 export type JoinIssue<P, S> = S extends SourceBinding
-  ? S extends { readonly columns: infer Columns }
+  ? S extends { readonly columns: unknown }
     ? P extends ColumnPair
-      ? false extends Matches<P[typeof ExpressionAst.TypeId]["left" | "right"], Columns, S>
+      ? false extends Matches<P[typeof ExpressionAst.TypeId]["left" | "right"], S["columns"], S>
         ? ForeignColumn<P, S> : never
       : ForeignColumn<P, S>
     : ForeignColumn<P, S>
