@@ -1157,12 +1157,18 @@ type HasDifferentPathForAlias<
     : never
   : never
 
+// Only paths sharing a SQL label can collide. Keep the original entries
+// in each bucket so union aliases still require an exact match.
+type ProjectionIndex<Entries> = {
+  [Entry in Entries as Entry extends { readonly alias: infer Alias extends string } ? Alias : never]: Entry
+}
+
 type DuplicateProjectionAliases<
   Entries,
-  AllEntries = Entries
+  Index = ProjectionIndex<Entries>
 > = Entries extends SelectionProjectionEntry<infer Alias, infer Path, any>
   ? string extends Alias ? never
-    : true extends HasDifferentPathForAlias<AllEntries, Alias, Path> ? Alias : never
+    : true extends HasDifferentPathForAlias<(Index & Record<string, unknown>)[Alias], Alias, Path> ? Alias : never
   : never
 
 type ProjectionAliasMismatches<Entries> =
@@ -1172,28 +1178,21 @@ type ProjectionAliasMismatches<Entries> =
         : SameProjectionAlias<Alias, ExpectedAlias> extends true ? never : Alias
     : never
 
-type DerivedProjectionDuplicateAliases<Selection> =
-  DuplicateProjectionAliases<SelectionProjectionEntries<Selection>>
-
-type DerivedProjectionAliasMismatches<Selection> =
-  ProjectionAliasMismatches<SelectionProjectionEntries<Selection>>
-
-type IsAny<Value> = 0 extends (1 & Value) ? true : false
-
-type IsBroadSelection<Selection> =
-  IsAny<Selection> extends true ? true :
-    unknown extends Selection ? true : false
-
-type DerivedProjectionIssues<Selection> =
-  IsBroadSelection<Selection> extends true
-    ? never
-    : | DerivedProjectionDuplicateAliases<Selection>
-      | DerivedProjectionAliasMismatches<Selection>
+// Flat, unaliased selections use the object keys as their SQL labels.
+type CheckedProjectionEntries<Selection> =
+  unknown extends Selection ? never
+  : [Selection] extends [Record<string, Expression.Any & { readonly [ProjectionAlias.TypeId]?: never }>] ? never
+  : SelectionProjectionEntries<Selection>
 
 export type SelectionProjectionDuplicateAliases<Selection> =
-  IsBroadSelection<Selection> extends true
-    ? never
-    : DuplicateProjectionAliases<SelectionProjectionEntries<Selection>>
+  DuplicateProjectionAliases<CheckedProjectionEntries<Selection>>
+
+type DerivedProjectionAliasMismatches<Selection> =
+  ProjectionAliasMismatches<CheckedProjectionEntries<Selection>>
+
+type DerivedProjectionIssues<Selection> =
+  | SelectionProjectionDuplicateAliases<Selection>
+  | DerivedProjectionAliasMismatches<Selection>
 
 export type SelectionProjectionAliasCollisionError<Selection> = Selection & {
   readonly __effect_qb_error__: "effect-qb: projection aliases must be unique"
@@ -1209,7 +1208,7 @@ export type DerivedSourceProjectionCompatibilityError<
   PlanValue extends Plan.Any
 > = PlanValue & {
   readonly __effect_qb_error__: "effect-qb: derived subqueries require unique path-based projection aliases"
-  readonly __effect_qb_duplicate_projection_aliases__: DerivedProjectionDuplicateAliases<SelectionOfPlan<PlanValue>>
+  readonly __effect_qb_duplicate_projection_aliases__: SelectionProjectionDuplicateAliases<SelectionOfPlan<PlanValue>>
   readonly __effect_qb_alias_mismatches__: DerivedProjectionAliasMismatches<SelectionOfPlan<PlanValue>>
   readonly __effect_qb_hint__: "Use unique nested selection paths and do not override projection aliases inside derived subqueries"
 }
