@@ -1,0 +1,137 @@
+// bun run bench:runtime [postgres|mysql|sqlite] [workload-regexp]
+// Measure the built Node package in microseconds per operation. The first two
+// samples warm up V8. Compare the same script and Node version in alternating
+// processes. Decode and bulk operations each process 64 rows per iteration.
+import assert from "node:assert/strict"
+import { Column, Query, Statement, Table } from "effect-qb"
+import * as Pg from "effect-qb/postgres"
+import * as My from "effect-qb/mysql"
+import * as Sq from "effect-qb/sqlite"
+import * as Schema from "effect/Schema"
+import * as Effect from "effect/Effect"
+import { SqliteClient } from "@effect/sql-sqlite-node"
+
+const users = Table.make("users", {
+  id: Column.int().pipe(Column.primaryKey),
+  name: Column.text(),
+  active: Column.boolean()
+})
+const posts = Table.make("posts", {
+  id: Column.int(),
+  author: Column.int(),
+  title: Column.text(),
+  data: Column.json(Schema.Struct({ count: Schema.NumberFromString, tags: Schema.Array(Schema.String) }))
+})
+const read = id => Query.select({ id: users.id, name: users.name, active: users.active }).pipe(
+  Query.from(users), Query.where(Query.eq(users.id, id))
+)
+const join = author => Query.select({
+  id: users.id, name: users.name, post: { id: posts.id, title: posts.title }
+}).pipe(
+  Query.from(users), Query.leftJoin(posts, Query.eq(users.id, posts.author)),
+  Query.where(Query.gt(users.id, author)), Query.orderBy(users.id), Query.limit(20)
+)
+const statement = Statement.make({ id: users.id }, ({ id }) => read(id))
+const rows = Array.from({ length: 64 }, (_, id) => ({ id, name: "user-" + id, active: id % 2 === 0 }))
+const nested = rows.map(({ id, name }) => ({ id, name, post__id: id * 2, post__title: "post-" + id }))
+const batch = Query.values(rows)
+
+const filter = new RegExp(process.argv[3] ?? "")
+function report(dialect, name, iterations, times) {
+  const samples = times.slice(2).sort((a, b) => a - b)
+  console.log(JSON.stringify({ dialect, name, iterations, medianUs: samples[3], samples }))
+}
+
+function measure(dialect, name, iterations, run) {
+  if (!filter.test(name)) return
+  function sample() {
+    let total = 0
+    const start = performance.now()
+    for (let i = 0; i < iterations; i++) total += run(i)
+    const elapsed = performance.now() - start
+    assert.ok(Number.isFinite(total) && total > 0)
+    return elapsed * 1000 / iterations
+  }
+  report(dialect, name, iterations, Array.from({ length: 9 }, sample))
+}
+
+for (const { Compiler, Renderer } of [Pg, My, Sq]) {
+  const { dialect, render } = Renderer.make()
+  if (process.argv[2] && dialect !== process.argv[2]) continue
+  const bench = measure.bind(null, dialect)
+  const plan = read(42)
+  const fixed = Compiler.compile(Query.select({ id: users.id, name: users.name, active: users.active }).pipe(Query.from(users))).bind()
+  const joined = Compiler.compile(join(-1)).bind()
+  const prepared = Compiler.compile(statement)
+  const json = Compiler.compile(Query.select({ data: posts.data }).pipe(Query.from(posts))).bind()
+  const payloads = rows.map(({ id }) => {
+    const data = { count: String(id), tags: ["one", "two"] }
+    return { data: dialect === "sqlite" ? JSON.stringify(data) : data }
+  })
+  assert.deepEqual(render(plan).params, [42])
+  assert.equal(render(Query.insert(users).pipe(Query.from(batch))).params.length, rows.length * (dialect === "sqlite" ? 3 : 2))
+  assert.deepEqual(prepared.bind({ id: 43 }).params, [43])
+  assert.deepEqual(fixed.projection.decodeRows(fixed, rows), rows)
+  assert.deepEqual(joined.projection.decode(joined, nested[1]).post, { id: 2, title: "post-1" })
+  assert.deepEqual(json.projection.decode(json, payloads[1]).data, { count: 1, tags: ["one", "two"] })
+
+  // Keep each fresh plan observable. Rendering includes construction and
+  // compilation includes construction, rendering, decoder setup and binding.
+  let built
+  bench("build", 10000, i => {
+    built = read(i)
+    return 1
+  })
+  if (built) assert.deepEqual(render(built).params, [9999])
+  bench("render", 2000, i => render(read(i)).sql.length)
+  bench("repeat-render", 8000, () => render(plan).sql.length)
+  bench("repeat-analyze", 200000, () => Query.analyze(plan).parameters)
+  bench("compile", 2000, i => Compiler.compile(read(i)).bind().params[0])
+  bench("first-row", 1000, i => {
+    const row = rows[i % rows.length]
+    const bound = Compiler.compile(read(row.id)).bind()
+    return bound.projection.decode(bound, row).id
+  })
+  bench("join", 1000, i => Compiler.compile(join(i)).bind().sql.length)
+  bench("insert", 2000, i => render(Query.insert(users, rows[i % rows.length])).params.length)
+  bench("update", 1500, i => render(Query.update(users, { active: true }).pipe(Query.where(Query.eq(users.id, i)))).params.length)
+  bench("bulk", 100, () => render(Query.insert(users).pipe(Query.from(batch))).params.length)
+  bench("bind", 50000, i => prepared.bind({ id: i }).params[0])
+  bench("decode", 2000, () => fixed.projection.decodeRows(fixed, rows)[42].id)
+  bench("nested", 1000, () => joined.projection.decodeRows(joined, nested)[42].post.id)
+  bench("json", 500, () => json.projection.decodeRows(json, payloads)[42].data.count)
+}
+
+// Exercise the complete public path with an in-memory database and a single connection.
+if ((!process.argv[2] || process.argv[2] === "sqlite") && ["execute", "prepared", "scan"].some(name => filter.test(name))) {
+  await Effect.runPromise(Effect.gen(function*() {
+    const db = Sq.Executor.make()
+    yield* db.execute(Query.createTable(users))
+    yield* db.execute(Query.insert(users).pipe(Query.from(batch)))
+    const prepared = db.prepare(statement)
+    const scan = Query.select({ id: users.id, name: users.name, active: users.active }).pipe(
+      Query.from(users), Query.orderBy(users.id)
+    )
+    assert.deepEqual(yield* db.execute(scan), rows)
+    for (const [name, run] of [
+      ["execute", id => db.execute(read(id))],
+      ["prepared", id => prepared.execute({ id })],
+      ["scan", () => db.execute(scan)]
+    ]) {
+      if (!filter.test(name)) continue
+      const iterations = 1024
+      const samples = []
+      for (let sample = 0; sample < 9; sample++) {
+        let total = 0
+        const start = performance.now()
+        for (let i = 0; i < iterations; i++) {
+          const result = yield* run(i % rows.length)
+          total += result.at(-1).id
+        }
+        samples.push((performance.now() - start) * 1000 / iterations)
+        assert.equal(total, iterations * (rows.length - 1) / (name === "scan" ? 1 : 2))
+      }
+      report("sqlite", name, iterations, samples)
+    }
+  }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))))
+}
