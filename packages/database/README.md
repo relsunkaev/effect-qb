@@ -11,8 +11,10 @@ You can also [compare snapshots offline](#compare-snapshots-offline) or
 bun add effect-db effect-qb effect @effect/platform-node @effect/sql-pg
 ```
 
-The published CLI runs on Node.js 22 or later. Use stable Effect
-`>=4.0.0 <5.0.0` and match your Effect package versions.
+The CLI requires Node.js 22.12 or later for the native Oxc parser. Keep
+platform-specific optional dependencies enabled when installing. Use stable
+Effect `>=4.0.0 <5.0.0` and match your Effect package versions. Check the Node
+version required by your chosen Effect packages.
 
 ## Configure the project
 
@@ -35,7 +37,8 @@ export default defineConfig({
 
 The CLI resolves source globs and the migrations directory relative to the
 config file. Choose a Node.js version that can import your config and
-declaration modules directly. Keep them free of startup side effects.
+declaration modules directly. On Node 22.12, loading these `.ts` files requires
+`--experimental-strip-types`. Keep them free of startup side effects.
 Use `--config` to load a different config.
 
 ## Declare PostgreSQL objects
