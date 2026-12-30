@@ -106,10 +106,11 @@ export const diffDomains = (source: SchemaModel, database: SchemaModel): readonl
 export const renderDomain = (
   domain: DomainModel,
   builder: string | undefined,
-  renderColumn: (model: ColumnModel) => string
+  renderColumn: (model: ColumnModel) => string,
+  postgres = "Pg"
 ): string => {
   const namespace = builder ?? (domain.schemaName && domain.schemaName !== "public"
-    ? `Pg.Schema.make(${JSON.stringify(domain.schemaName)})` : "Pg")
+    ? `${postgres}.Schema.make(${JSON.stringify(domain.schemaName)})` : postgres)
   const type = inferTypeNameFromDdl(domain.baseType)
   const base = renderColumn({
     name: domain.name,
@@ -123,7 +124,7 @@ export const renderDomain = (
   if (!domain.nullable) options.push("notNull: true")
   if (domain.checks.length) {
     const checks = domain.checks.map(({ name, sql }) =>
-      `[${JSON.stringify(name)}]: Pg.SchemaExpression.fromSql(${JSON.stringify(sql)})`)
+      `[${JSON.stringify(name)}]: ${postgres}.SchemaExpression.fromSql(${JSON.stringify(sql)})`)
     options.push(`checks: { ${checks.join(", ")} }`)
   }
   const suffix = options.length ? `, undefined, { ${options.join(", ")} }` : ""

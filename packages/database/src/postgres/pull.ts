@@ -1,5 +1,5 @@
 import type { BindingPattern, BindingRestElement, ExpressionStatement, ParseResult, Program, StaticImport } from "oxc-parser"
-import { isMember, parseSchemaSource, unwrapChain, walkSource } from "../internal/schema-source.js"
+import { isMember, isStandardModule, parseSchemaSource, unwrapChain, walkSource } from "../internal/schema-source.js"
 import type { FilterConfig } from "../internal/postgres-config.js"
 import type { DomainModel, ViewModel, SequenceModel } from "effect-qb/postgres/metadata"
 import { renderDomain } from "../internal/postgres-domain.js"
@@ -23,24 +23,15 @@ import { canonicalizePostgresTypeName, inferPostgresTypeKind } from "../internal
 import { runNodePath, runNodePlatform } from "../internal/node-platform.js"
 import { parse, type Expr as PgSqlExpr } from "pgsql-ast-parser"
 
-const TABLE_ALIAS = "Table"
-const COLUMN_ALIAS = "Column"
-const CAST_ALIAS = "Cast"
-const JSON_ALIAS = "Json"
-const STD_ROOT_ALIAS = "StdRoot"
-const PG_ALIAS = "Pg"
-const PRIMARY_KEY_ALIAS = "PrimaryKey"
-const UNIQUE_ALIAS = "Unique"
-const INDEX_ALIAS = "Index"
-const FOREIGN_KEY_ALIAS = "ForeignKey"
-const CHECK_ALIAS = "Check"
-const POSTGRES_PRIMARY_KEY_ALIAS = `${PG_ALIAS}.PrimaryKey`
-const POSTGRES_UNIQUE_ALIAS = `${PG_ALIAS}.Unique`
-const POSTGRES_INDEX_ALIAS = `${PG_ALIAS}.Index`
-const POSTGRES_FOREIGN_KEY_ALIAS = `${PG_ALIAS}.ForeignKey`
-const POSTGRES_CHECK_ALIAS = `${PG_ALIAS}.Check`
-const POSTGRES_COLUMN_ALIAS = `${PG_ALIAS}.Column`
-const SCHEMA_ALIAS = "Schema"
+const standardImports = [
+  "Table", "Column", "Cast", "Json", "PrimaryKey", "Unique", "Index", "ForeignKey", "Check"
+] as const
+const namespaceImports = [
+  ["StdRoot", "effect-qb"], ["Pg", "effect-qb/postgres"], ["Schema", "effect/Schema"]
+] as const
+
+type StandardImport = typeof standardImports[number]
+type ImportNames = Record<StandardImport | typeof namespaceImports[number][0], string>
 
 export interface PullFileUpdate {
   readonly filePath: string
@@ -55,6 +46,7 @@ export interface PullPlan {
 }
 
 type RenderContext = {
+  readonly imports: ImportNames
   readonly extensions: CatalogModel["extensions"]
   readonly useModule: (module: keyof typeof extensionModules) => string
   readonly bindingByKey: ReadonlyMap<string, SourceBinding>
@@ -67,6 +59,7 @@ type RenderContext = {
 }
 
 type ExpressionRenderContext = {
+  readonly imports: ImportNames
   readonly columnByName: ReadonlyMap<string, ColumnModel>
   readonly enumKeys: ReadonlySet<string>
   readonly enumExpressionByKey?: ReadonlyMap<string, string>
@@ -236,88 +229,90 @@ const canonicalDdlType = (value: string): string => {
 
 const renderQueryTypeName = (
   typeName: string,
-  context?: ExpressionRenderContext
+  context: ExpressionRenderContext
 ): string => {
+  const { Pg, StdRoot } = context.imports
   const normalized = normalizeType(typeName)
   const { schemaName, kind } = inferTypeNameFromDdl(typeName)
   const key = schemaObjectKey(schemaName, kind)
-  if (context !== undefined && context.enumKeys.has(key)) {
+  if (context.enumKeys.has(key)) {
     const expression = context.enumExpressionByKey?.get(key)
     if (expression !== undefined) {
       return `${expression}.type()`
     }
     const qualified = renderQualifiedDdlType(schemaName, kind)
-    return `${PG_ALIAS}.Type.enum(${renderStringLiteral(qualified)})`
+    return `${Pg}.Type.enum(${renderStringLiteral(qualified)})`
   }
   if (normalized.endsWith("[]")) {
     const elementType = typeName.trim().slice(0, -2)
-    return `${PG_ALIAS}.Type.array(${renderQueryTypeName(elementType, context)})`
+    return `${Pg}.Type.array(${renderQueryTypeName(elementType, context)})`
   }
   switch (kind) {
     case "bool":
-      return `${PG_ALIAS}.Type.bool()`
+      return `${Pg}.Type.bool()`
     case "date":
-      return `${STD_ROOT_ALIAS}.Type.date()`
+      return `${StdRoot}.Type.date()`
     case "int2":
-      return `${PG_ALIAS}.Type.int2()`
+      return `${Pg}.Type.int2()`
     case "int4":
-      return `${PG_ALIAS}.Type.int4()`
+      return `${Pg}.Type.int4()`
     case "int8":
-      return `${PG_ALIAS}.Type.int8()`
+      return `${Pg}.Type.int8()`
     case "numeric":
-      return `${STD_ROOT_ALIAS}.Type.numeric()`
+      return `${StdRoot}.Type.numeric()`
     case "float4":
-      return `${PG_ALIAS}.Type.float4()`
+      return `${Pg}.Type.float4()`
     case "float8":
-      return `${PG_ALIAS}.Type.float8()`
+      return `${Pg}.Type.float8()`
     case "time":
-      return `${STD_ROOT_ALIAS}.Type.time()`
+      return `${StdRoot}.Type.time()`
     case "timetz":
-      return `${PG_ALIAS}.Type.timetz()`
+      return `${Pg}.Type.timetz()`
     case "timestamp":
-      return `${STD_ROOT_ALIAS}.Type.timestamp()`
+      return `${StdRoot}.Type.timestamp()`
     case "timestamptz":
-      return `${PG_ALIAS}.Type.timestamptz()`
+      return `${Pg}.Type.timestamptz()`
     case "uuid":
-      return `${STD_ROOT_ALIAS}.Type.uuid()`
+      return `${StdRoot}.Type.uuid()`
     case "text":
-      return `${STD_ROOT_ALIAS}.Type.text()`
+      return `${StdRoot}.Type.text()`
     case "varchar":
-      return `${STD_ROOT_ALIAS}.Type.varchar()`
+      return `${StdRoot}.Type.varchar()`
     case "char":
     case "bpchar":
-      return `${STD_ROOT_ALIAS}.Type.char()`
+      return `${StdRoot}.Type.char()`
     case "name":
-      return `${PG_ALIAS}.Type.name()`
+      return `${Pg}.Type.name()`
     case "interval":
-      return `${PG_ALIAS}.Type.interval()`
+      return `${Pg}.Type.interval()`
     case "bytea":
-      return `${PG_ALIAS}.Type.bytea()`
+      return `${Pg}.Type.bytea()`
     case "json":
-      return `${STD_ROOT_ALIAS}.Type.json()`
+      return `${StdRoot}.Type.json()`
     case "jsonb":
-      return `${PG_ALIAS}.Type.jsonb()`
+      return `${Pg}.Type.jsonb()`
     case "regclass":
-      return `${PG_ALIAS}.Type.regclass()`
+      return `${Pg}.Type.regclass()`
     case "oid":
-      return `${PG_ALIAS}.Type.oid()`
+      return `${Pg}.Type.oid()`
     case "bit":
-      return `${PG_ALIAS}.Type.bit()`
+      return `${Pg}.Type.bit()`
     case "varbit":
-      return `${PG_ALIAS}.Type.varbit()`
+      return `${Pg}.Type.varbit()`
     case "xml":
-      return `${PG_ALIAS}.Type.xml()`
+      return `${Pg}.Type.xml()`
     case "pg_lsn":
-      return `${PG_ALIAS}.Type.pg_lsn()`
+      return `${Pg}.Type.pg_lsn()`
     default:
-      return `${PG_ALIAS}.Type.custom(${renderStringLiteral(typeName)})`
+      return `${Pg}.Type.custom(${renderStringLiteral(typeName)})`
   }
 }
 
 const renderCastTarget = (
   target: unknown,
-  context?: ExpressionRenderContext
+  context: ExpressionRenderContext
 ): string => {
+  const { Pg } = context.imports
   if (typeof target === "string") {
     return renderQueryTypeName(target, context)
   }
@@ -331,18 +326,18 @@ const renderCastTarget = (
       readonly arrayOf?: unknown
     }
     if (record.kind === "array" && record.arrayOf !== undefined) {
-      return `${PG_ALIAS}.Type.array(${renderCastTarget(record.arrayOf, context)})`
+      return `${Pg}.Type.array(${renderCastTarget(record.arrayOf, context)})`
     }
     if (typeof record.schema === "string" && typeof record.name === "string") {
       const qualified = `${renderSqlIdentifier(catalogName(record.schema))}.${renderSqlIdentifier(catalogName(record.name))}`
       if (Array.isArray(record.config) && record.config.length > 0) {
-        return `${PG_ALIAS}.Type.custom(${renderStringLiteral(`${qualified}(${record.config.join(", ")})`)})`
+        return `${Pg}.Type.custom(${renderStringLiteral(`${qualified}(${record.config.join(", ")})`)})`
       }
       return renderQueryTypeName(qualified, context)
     }
     if (typeof record.name === "string") {
       if (Array.isArray(record.config) && record.config.length > 0) {
-        return `${PG_ALIAS}.Type.custom(${renderStringLiteral(`${record.name}(${record.config.join(", ")})`)})`
+        return `${Pg}.Type.custom(${renderStringLiteral(`${record.name}(${record.config.join(", ")})`)})`
       }
       return renderQueryTypeName(record.name, context)
     }
@@ -355,8 +350,9 @@ const renderCastTarget = (
 
 const renderQueryTypeExpression = (
   column: ColumnModel,
-  context: RenderContext | ExpressionRenderContext
+  context: ExpressionRenderContext
 ): string => {
+  const { Pg } = context.imports
   const ddlType = column.ddlType.trim()
   if (ddlType.endsWith("[]")) {
     const elementType = ddlType.slice(0, -2)
@@ -367,24 +363,25 @@ const renderQueryTypeExpression = (
       typeKind: undefined,
       typeSchema: undefined
     }
-    return `${PG_ALIAS}.Type.array(${renderQueryTypeExpression(elementColumn, context)})`
+    return `${Pg}.Type.array(${renderQueryTypeExpression(elementColumn, context)})`
   }
-  if (column.typeKind === "e" || ("enumKeys" in context && context.enumKeys.has(schemaObjectKey(column.typeSchema, column.dbTypeKind)))) {
+  if (column.typeKind === "e" || context.enumKeys.has(schemaObjectKey(column.typeSchema, column.dbTypeKind))) {
     const typeName = renderQualifiedDdlType(column.typeSchema, column.dbTypeKind)
-    return `${PG_ALIAS}.Type.enum(${renderStringLiteral(typeName)})`
+    return `${Pg}.Type.enum(${renderStringLiteral(typeName)})`
   }
-  return renderQueryTypeName(ddlType)
+  return renderQueryTypeName(ddlType, context)
 }
 
 const renderQueryColumnReference = (
   name: string,
   context: ExpressionRenderContext
 ): string => {
+  const { StdRoot } = context.imports
   const column = context.columnByName.get(name)
   if (column === undefined) {
     throw new Error(`Unsupported PostgreSQL expression: unknown column reference '${name}'`)
   }
-  return `${STD_ROOT_ALIAS}.Query.column(${renderStringLiteral(name)}, ${renderQueryTypeExpression(column, context)}${column.nullable ? ", true" : ""})`
+  return `${StdRoot}.Query.column(${renderStringLiteral(name)}, ${renderQueryTypeExpression(column, context)}${column.nullable ? ", true" : ""})`
 }
 
 type PipeRender = {
@@ -424,17 +421,18 @@ const extractStringArrayLiterals = (value: PgSqlExpr): readonly string[] | undef
   }
 }
 
-const renderJsonPathOperations = (members: readonly string[]): readonly string[] =>
-  members.map((member) => `${JSON_ALIAS}.key(${renderStringLiteral(member)})`)
+const renderJsonPathOperations = (members: readonly string[], Json: string): readonly string[] =>
+  members.map((member) => `${Json}.key(${renderStringLiteral(member)})`)
 
 const renderPipeRender = (
   expression: PgSqlExpr,
   context: ExpressionRenderContext
 ): PipeRender | undefined => {
+  const { Cast, Json } = context.imports
   switch (expression.type) {
     case "cast": {
       const inner = renderPipeRender(expression.operand, context)
-      const operation = `${CAST_ALIAS}.to(${renderCastTarget(expression.to, context)})`
+      const operation = `${Cast}.to(${renderCastTarget(expression.to, context)})`
       return inner === undefined
         ? {
             baseExpression: expression.operand,
@@ -451,10 +449,10 @@ const renderPipeRender = (
         : expression.operand
       const member = expression.member as string | number
       const path = typeof member === "number"
-        ? `${JSON_ALIAS}.index(${member})`
-        : `${JSON_ALIAS}.key(${renderStringLiteral(member)})`
+        ? `${Json}.index(${member})`
+        : `${Json}.key(${renderStringLiteral(member)})`
       const operations = expression.op === "->>"
-        ? [path, `${JSON_ALIAS}.text`]
+        ? [path, `${Json}.text`]
         : [path]
       const inner = renderPipeRender(operand, context)
       return inner === undefined
@@ -477,8 +475,8 @@ const renderPipeRender = (
         return undefined
       }
       const operations = op === "#>>"
-        ? [...renderJsonPathOperations(members), `${JSON_ALIAS}.text`]
-        : renderJsonPathOperations(members)
+        ? [...renderJsonPathOperations(members, Json), `${Json}.text`]
+        : renderJsonPathOperations(members, Json)
       const inner = renderPipeRender(expression.left, context)
       return inner === undefined
         ? {
@@ -500,6 +498,7 @@ const renderSqlExpressionCode = (
   context: ExpressionRenderContext,
   allowPipe = true
 ): string => {
+  const { Cast, Json, Pg, StdRoot } = context.imports
   const collectBooleanOperands = (
     value: PgSqlExpr,
     operator: "AND" | "OR"
@@ -522,7 +521,7 @@ const renderSqlExpressionCode = (
   ): string => {
     const operands = collectBooleanOperands(value, operator.toUpperCase() as "AND" | "OR")
       .map((item) => renderSqlExpressionCode(item, context))
-    return `${STD_ROOT_ALIAS}.Query.${operator}(${operands.join(", ")})`
+    return `${StdRoot}.Query.${operator}(${operands.join(", ")})`
   }
 
   if (allowPipe) {
@@ -539,29 +538,29 @@ const renderSqlExpressionCode = (
     case "ref":
       return renderQueryColumnReference(expression.name, context)
     case "string":
-      return `${STD_ROOT_ALIAS}.Query.literal(${renderStringLiteral(expression.value)})`
+      return `${StdRoot}.Query.literal(${renderStringLiteral(expression.value)})`
     case "integer":
       if (!Number.isSafeInteger(expression.value)) throw new Error("Preserve PostgreSQL integer precision")
-      return `${STD_ROOT_ALIAS}.Query.literal(${String(expression.value)})`
+      return `${StdRoot}.Query.literal(${String(expression.value)})`
     case "numeric":
       throw new Error("Preserve PostgreSQL decimal precision and scale")
     case "boolean":
-      return `${STD_ROOT_ALIAS}.Query.literal(${String(expression.value)})`
+      return `${StdRoot}.Query.literal(${String(expression.value)})`
     case "null":
-      return `${STD_ROOT_ALIAS}.Query.literal(null)`
+      return `${StdRoot}.Query.literal(null)`
     case "keyword": {
       const keyword = (expression.keyword as string).toLowerCase()
       switch (keyword) {
         case "current_date":
-          return `${PG_ALIAS}.Function.currentDate()`
+          return `${Pg}.Function.currentDate()`
         case "current_time":
-          return `${PG_ALIAS}.Function.currentTime()`
+          return `${Pg}.Function.currentTime()`
         case "current_timestamp":
-          return `${PG_ALIAS}.Function.currentTimestamp()`
+          return `${Pg}.Function.currentTimestamp()`
         case "localtime":
-          return `${PG_ALIAS}.Function.localTime()`
+          return `${Pg}.Function.localTime()`
         case "localtimestamp":
-          return `${PG_ALIAS}.Function.localTimestamp()`
+          return `${Pg}.Function.localTimestamp()`
         case "current_schema":
         case "current_catalog":
         case "current_role":
@@ -575,18 +574,18 @@ const renderSqlExpressionCode = (
       throw new Error("Preserve PostgreSQL keywords as SQL")
     }
     case "cast":
-      return `${CAST_ALIAS}.to(${renderSqlExpressionCode(expression.operand, context, false)}, ${renderCastTarget(expression.to, context)})`
+      return `${Cast}.to(${renderSqlExpressionCode(expression.operand, context, false)}, ${renderCastTarget(expression.to, context)})`
     case "member": {
       const base = expression.operand.type === "cast" && isTextCastTarget(expression.operand.to)
         ? renderSqlExpressionCode(expression.operand.operand, context, false)
         : renderSqlExpressionCode(expression.operand, context, false)
       const member = expression.member as string | number
       const path = typeof member === "number"
-        ? `${JSON_ALIAS}.index(${member})`
-        : `${JSON_ALIAS}.key(${renderStringLiteral(member)})`
+        ? `${Json}.index(${member})`
+        : `${Json}.key(${renderStringLiteral(member)})`
      return expression.op === "->>"
-        ? `${JSON_ALIAS}.text(${base}, ${path})`
-        : `${JSON_ALIAS}.get(${base}, ${path})`
+        ? `${Json}.text(${base}, ${path})`
+        : `${Json}.get(${base}, ${path})`
     }
     case "call": {
       if (expression.function.schema && expression.function.schema !== "pg_catalog") {
@@ -599,25 +598,25 @@ const renderSqlExpressionCode = (
         case "jsonb_matches_schema":
           throw new Error("Preserve the pg_jsonschema call as SQL to retain its extension schema and document")
         case "lower":
-          return `${PG_ALIAS}.Function.lower(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${Pg}.Function.lower(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         case "upper":
-          return `${PG_ALIAS}.Function.upper(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${Pg}.Function.upper(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         case "coalesce":
-          return `${STD_ROOT_ALIAS}.Function.coalesce(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${StdRoot}.Function.coalesce(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         case "now":
-          return `${PG_ALIAS}.Function.now()`
+          return `${Pg}.Function.now()`
         case "current_timestamp":
-          return `${PG_ALIAS}.Function.currentTimestamp()`
+          return `${Pg}.Function.currentTimestamp()`
         case "current_date":
-          return `${PG_ALIAS}.Function.currentDate()`
+          return `${Pg}.Function.currentDate()`
         case "current_time":
-          return `${PG_ALIAS}.Function.currentTime()`
+          return `${Pg}.Function.currentTime()`
         case "localtime":
-          return `${PG_ALIAS}.Function.localTime()`
+          return `${Pg}.Function.localTime()`
         case "localtimestamp":
-          return `${PG_ALIAS}.Function.localTimestamp()`
+          return `${Pg}.Function.localTimestamp()`
         case "uuid_generate_v4":
-          return `${PG_ALIAS}.Function.uuidGenerateV4()`
+          return `${Pg}.Function.uuidGenerateV4()`
         case "gen_random_uuid":
           throw new Error("Preserve PostgreSQL gen_random_uuid")
         case "nextval": {
@@ -627,10 +626,10 @@ const renderSqlExpressionCode = (
           if (sequenceReference !== undefined) {
             const expression = context.sequenceExpressionByKey?.get(schemaObjectKey(sequenceReference.schemaName, sequenceReference.name))
             if (expression !== undefined) {
-              return `${PG_ALIAS}.Function.nextVal(${expression})`
+              return `${Pg}.Function.nextVal(${expression})`
             }
           }
-          return `${PG_ALIAS}.Function.nextVal(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${Pg}.Function.nextVal(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         }
         case "jsonb_build_object": {
           if (args.length % 2 !== 0) {
@@ -645,18 +644,18 @@ const renderSqlExpressionCode = (
             }
             entries.push(`${renderStringLiteral(key.value)}: ${renderSqlExpressionCode(value, context)}`)
           }
-          return `${PG_ALIAS}.Jsonb.buildObject({ ${entries.join(", ")} })`
+          return `${Pg}.Jsonb.buildObject({ ${entries.join(", ")} })`
         }
         case "jsonb_build_array":
-          return `${PG_ALIAS}.Jsonb.buildArray(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${Pg}.Jsonb.buildArray(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         case "to_json":
-          return `${JSON_ALIAS}.toJson(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${Json}.toJson(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         case "to_jsonb":
-          return `${PG_ALIAS}.Jsonb.toJsonb(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${Pg}.Jsonb.toJsonb(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         case "jsonb_strip_nulls":
-          return `${PG_ALIAS}.Jsonb.stripNulls(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${Pg}.Jsonb.stripNulls(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
         case "jsonb_typeof":
-          return `${PG_ALIAS}.Jsonb.typeOf(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
+          return `${Pg}.Jsonb.typeOf(${args.map((arg) => renderSqlExpressionCode(arg, context)).join(", ")})`
       }
       throw new Error("Preserve custom PostgreSQL functions as SQL")
     }
@@ -666,7 +665,7 @@ const renderSqlExpressionCode = (
         const anyArgs = Array.isArray(expression.right.args) ? expression.right.args : []
         if (anyArgs.length === 1 && anyArgs[0]?.type === "array") {
           const arrayValues = anyArgs[0].expressions.map((item: PgSqlExpr) => renderSqlExpressionCode(item, context))
-          return `${STD_ROOT_ALIAS}.Query.in(${renderSqlExpressionCode(expression.left, context)}, ${arrayValues.join(", ")})`
+          return `${StdRoot}.Query.in(${renderSqlExpressionCode(expression.left, context)}, ${arrayValues.join(", ")})`
         }
       }
       if (op === "#>" || op === "#>>") {
@@ -677,26 +676,26 @@ const renderSqlExpressionCode = (
         return renderPipeChain(
           renderSqlExpressionCode(expression.left, context, false),
           op === "#>>"
-            ? [...renderJsonPathOperations(members), `${JSON_ALIAS}.text`]
-            : renderJsonPathOperations(members)
+            ? [...renderJsonPathOperations(members, Json), `${Json}.text`]
+            : renderJsonPathOperations(members, Json)
         )
       }
       const left = renderSqlExpressionCode(expression.left, context)
       const right = renderSqlExpressionCode(expression.right, context)
       switch (op) {
         case "=":
-          return `${STD_ROOT_ALIAS}.Query.eq(${left}, ${right})`
+          return `${StdRoot}.Query.eq(${left}, ${right})`
         case "!=":
         case "<>":
-          return `${STD_ROOT_ALIAS}.Query.neq(${left}, ${right})`
+          return `${StdRoot}.Query.neq(${left}, ${right})`
         case "<":
-          return `${STD_ROOT_ALIAS}.Query.lt(${left}, ${right})`
+          return `${StdRoot}.Query.lt(${left}, ${right})`
         case "<=":
-          return `${STD_ROOT_ALIAS}.Query.lte(${left}, ${right})`
+          return `${StdRoot}.Query.lte(${left}, ${right})`
         case ">":
-          return `${STD_ROOT_ALIAS}.Query.gt(${left}, ${right})`
+          return `${StdRoot}.Query.gt(${left}, ${right})`
         case ">=":
-          return `${STD_ROOT_ALIAS}.Query.gte(${left}, ${right})`
+          return `${StdRoot}.Query.gte(${left}, ${right})`
         case "AND":
         case "and":
           return renderBooleanChain("and", expression)
@@ -705,53 +704,53 @@ const renderSqlExpressionCode = (
           return renderBooleanChain("or", expression)
         case "LIKE":
         case "like":
-          return `${STD_ROOT_ALIAS}.Query.like(${left}, ${right})`
+          return `${StdRoot}.Query.like(${left}, ${right})`
         case "ILIKE":
         case "ilike":
-          return `${STD_ROOT_ALIAS}.Query.ilike(${left}, ${right})`
+          return `${StdRoot}.Query.ilike(${left}, ${right})`
         case "~":
-          return `${STD_ROOT_ALIAS}.Query.regexMatch(${left}, ${right})`
+          return `${StdRoot}.Query.regexMatch(${left}, ${right})`
         case "~*":
-          return `${STD_ROOT_ALIAS}.Query.regexIMatch(${left}, ${right})`
+          return `${StdRoot}.Query.regexIMatch(${left}, ${right})`
         case "!~":
-          return `${STD_ROOT_ALIAS}.Query.regexNotMatch(${left}, ${right})`
+          return `${StdRoot}.Query.regexNotMatch(${left}, ${right})`
         case "!~*":
-          return `${STD_ROOT_ALIAS}.Query.regexNotIMatch(${left}, ${right})`
+          return `${StdRoot}.Query.regexNotIMatch(${left}, ${right})`
         case "?": {
           const key = extractStringLiteral(expression.right)
           if (key === undefined) {
             throw new Error("Unsupported PostgreSQL expression: jsonb key predicate requires a literal string key")
           }
-          return `${PG_ALIAS}.Jsonb.hasKey(${left}, ${renderStringLiteral(key)})`
+          return `${Pg}.Jsonb.hasKey(${left}, ${renderStringLiteral(key)})`
         }
         case "?|": {
           const keys = extractStringArrayLiterals(expression.right)
           if (keys === undefined || keys.length === 0) {
             throw new Error("Unsupported PostgreSQL expression: jsonb any-key predicate requires a literal text array")
           }
-          return `${PG_ALIAS}.Jsonb.hasAnyKeys(${left}, ${keys.map((key) => renderStringLiteral(key)).join(", ")})`
+          return `${Pg}.Jsonb.hasAnyKeys(${left}, ${keys.map((key) => renderStringLiteral(key)).join(", ")})`
         }
         case "?&": {
           const keys = extractStringArrayLiterals(expression.right)
           if (keys === undefined || keys.length === 0) {
             throw new Error("Unsupported PostgreSQL expression: jsonb all-keys predicate requires a literal text array")
           }
-          return `${PG_ALIAS}.Jsonb.hasAllKeys(${left}, ${keys.map((key) => renderStringLiteral(key)).join(", ")})`
+          return `${Pg}.Jsonb.hasAllKeys(${left}, ${keys.map((key) => renderStringLiteral(key)).join(", ")})`
         }
         case "@?":
-          return `${PG_ALIAS}.Jsonb.pathExists(${left}, ${right})`
+          return `${Pg}.Jsonb.pathExists(${left}, ${right})`
         case "@@":
-          return `${PG_ALIAS}.Jsonb.pathMatch(${left}, ${right})`
+          return `${Pg}.Jsonb.pathMatch(${left}, ${right})`
         case "IS DISTINCT FROM":
-          return `${STD_ROOT_ALIAS}.Query.isDistinctFrom(${left}, ${right})`
+          return `${StdRoot}.Query.isDistinctFrom(${left}, ${right})`
         case "IS NOT DISTINCT FROM":
-          return `${STD_ROOT_ALIAS}.Query.isNotDistinctFrom(${left}, ${right})`
+          return `${StdRoot}.Query.isNotDistinctFrom(${left}, ${right})`
         case "@>":
-          return `${STD_ROOT_ALIAS}.Query.contains(${left}, ${right})`
+          return `${StdRoot}.Query.contains(${left}, ${right})`
         case "<@":
-          return `${STD_ROOT_ALIAS}.Query.containedBy(${left}, ${right})`
+          return `${StdRoot}.Query.containedBy(${left}, ${right})`
         case "&&":
-          return `${STD_ROOT_ALIAS}.Query.overlaps(${left}, ${right})`
+          return `${StdRoot}.Query.overlaps(${left}, ${right})`
       }
       throw new Error(`Unsupported PostgreSQL binary operator in pulled schema: ${expression.op}`)
     }
@@ -759,23 +758,23 @@ const renderSqlExpressionCode = (
       const operand = renderSqlExpressionCode(expression.operand, context)
       switch (expression.op.toUpperCase()) {
         case "IS NULL":
-          return `${STD_ROOT_ALIAS}.Query.isNull(${operand})`
+          return `${StdRoot}.Query.isNull(${operand})`
         case "IS NOT NULL":
-          return `${STD_ROOT_ALIAS}.Query.isNotNull(${operand})`
+          return `${StdRoot}.Query.isNotNull(${operand})`
         case "IS TRUE":
-          return `${STD_ROOT_ALIAS}.Query.and(${STD_ROOT_ALIAS}.Query.isNotNull(${operand}), ${STD_ROOT_ALIAS}.Query.eq(${operand}, ${STD_ROOT_ALIAS}.Query.literal(true)))`
+          return `${StdRoot}.Query.and(${StdRoot}.Query.isNotNull(${operand}), ${StdRoot}.Query.eq(${operand}, ${StdRoot}.Query.literal(true)))`
         case "IS FALSE":
-          return `${STD_ROOT_ALIAS}.Query.and(${STD_ROOT_ALIAS}.Query.isNotNull(${operand}), ${STD_ROOT_ALIAS}.Query.eq(${operand}, ${STD_ROOT_ALIAS}.Query.literal(false)))`
+          return `${StdRoot}.Query.and(${StdRoot}.Query.isNotNull(${operand}), ${StdRoot}.Query.eq(${operand}, ${StdRoot}.Query.literal(false)))`
         case "IS NOT TRUE":
-          return `${STD_ROOT_ALIAS}.Query.or(${STD_ROOT_ALIAS}.Query.isNull(${operand}), ${STD_ROOT_ALIAS}.Query.eq(${operand}, ${STD_ROOT_ALIAS}.Query.literal(false)))`
+          return `${StdRoot}.Query.or(${StdRoot}.Query.isNull(${operand}), ${StdRoot}.Query.eq(${operand}, ${StdRoot}.Query.literal(false)))`
         case "IS NOT FALSE":
-          return `${STD_ROOT_ALIAS}.Query.or(${STD_ROOT_ALIAS}.Query.isNull(${operand}), ${STD_ROOT_ALIAS}.Query.eq(${operand}, ${STD_ROOT_ALIAS}.Query.literal(true)))`
+          return `${StdRoot}.Query.or(${StdRoot}.Query.isNull(${operand}), ${StdRoot}.Query.eq(${operand}, ${StdRoot}.Query.literal(true)))`
         case "IS UNKNOWN":
-          return `${STD_ROOT_ALIAS}.Query.isNull(${operand})`
+          return `${StdRoot}.Query.isNull(${operand})`
         case "IS NOT UNKNOWN":
-          return `${STD_ROOT_ALIAS}.Query.isNotNull(${operand})`
+          return `${StdRoot}.Query.isNotNull(${operand})`
         case "NOT":
-          return `${STD_ROOT_ALIAS}.Query.not(${operand})`
+          return `${StdRoot}.Query.not(${operand})`
       }
       throw new Error(`Unsupported PostgreSQL unary operator in pulled schema: ${expression.op}`)
     }
@@ -783,8 +782,8 @@ const renderSqlExpressionCode = (
       {
         const values = Array.isArray(expression.expressions) ? expression.expressions : []
         return values.length === 0
-          ? `${STD_ROOT_ALIAS}.Function.call("array")`
-          : `${STD_ROOT_ALIAS}.Function.call("array", ${values.map((item: PgSqlExpr) => renderSqlExpressionCode(item, context)).join(", ")})`
+          ? `${StdRoot}.Function.call("array")`
+          : `${StdRoot}.Function.call("array", ${values.map((item: PgSqlExpr) => renderSqlExpressionCode(item, context)).join(", ")})`
       }
     case "case": {
       const whens = Array.isArray(expression.whens) ? expression.whens : []
@@ -792,20 +791,20 @@ const renderSqlExpressionCode = (
         throw new Error("Unsupported PostgreSQL case expression in pulled schema")
       }
       const base = expression.value === null
-        ? `${STD_ROOT_ALIAS}.Query.case()`
+        ? `${StdRoot}.Query.case()`
         : expression.value === undefined
-          ? `${STD_ROOT_ALIAS}.Query.case()`
-          : `${STD_ROOT_ALIAS}.Query.match(${renderSqlExpressionCode(expression.value, context)})`
+          ? `${StdRoot}.Query.case()`
+          : `${StdRoot}.Query.match(${renderSqlExpressionCode(expression.value, context)})`
       const chained = whens.reduce(
         (acc, branch) => `${acc}.when(${renderSqlExpressionCode(branch.when, context)}, ${renderSqlExpressionCode(branch.value, context)})`,
         base
       )
       return expression.else == null
-        ? `${chained}.else(${STD_ROOT_ALIAS}.Query.literal(null))`
+        ? `${chained}.else(${StdRoot}.Query.literal(null))`
         : `${chained}.else(${renderSqlExpressionCode(expression.else, context)})`
     }
     case "extract":
-      return `${STD_ROOT_ALIAS}.Function.call("extract", ${renderStringLiteral((expression.field as { readonly name: string }).name)}, ${renderSqlExpressionCode(expression.from, context)})`
+      return `${StdRoot}.Function.call("extract", ${renderStringLiteral((expression.field as { readonly name: string }).name)}, ${renderSqlExpressionCode(expression.from, context)})`
     default:
       throw new Error(`Unsupported PostgreSQL expression in pulled schema: ${expression.type}`)
   }
@@ -932,6 +931,7 @@ const tryRenderCollateExpressionCode = (
   sql: string,
   context: ExpressionRenderContext
 ): string | undefined => {
+  const { StdRoot } = context.imports
   const trimmed = trimEnclosingParentheses(sql)
 
   const binary = scanTopLevelExpression(trimmed, (value, index) => {
@@ -957,7 +957,7 @@ const tryRenderCollateExpressionCode = (
               : "gte"
     const a = tryRenderDdlExpressionCode(left, context)
     const b = tryRenderDdlExpressionCode(right, context)
-    return a && b ? `${STD_ROOT_ALIAS}.Query.${method}(${a}, ${b})` : undefined
+    return a && b ? `${StdRoot}.Query.${method}(${a}, ${b})` : undefined
   })
   if (binary !== undefined) {
     return binary
@@ -981,7 +981,7 @@ const tryRenderCollateExpressionCode = (
       ? renderStringLiteral(collationParts[0]!)
       : `[${collationParts.map((part) => renderStringLiteral(part)).join(", ")}]`
     const expression = tryRenderDdlExpressionCode(expressionSql, context)
-    return expression && `${STD_ROOT_ALIAS}.Query.collate(${expression}, ${renderedCollation})`
+    return expression && `${StdRoot}.Query.collate(${expression}, ${renderedCollation})`
   })
   if (collate !== undefined) {
     return collate
@@ -1001,7 +1001,7 @@ const tryRenderDdlExpressionCode = (sql: string, context: ExpressionRenderContex
 // A raw schema expression is valid at the DDL boundary only. Nested Query
 // helpers would treat it as a literal, changing the meaning of the predicate.
 const renderDdlExpressionCode = (sql: string, context: ExpressionRenderContext): string =>
-  tryRenderDdlExpressionCode(sql, context) ?? `${PG_ALIAS}.SchemaExpression.fromSql(${renderStringLiteral(sql)})`
+  tryRenderDdlExpressionCode(sql, context) ?? `${context.imports.Pg}.SchemaExpression.fromSql(${renderStringLiteral(sql)})`
 
 const isKnownTableOption = (option: unknown): option is TableOptionSpec => {
   if (typeof option !== "object" || option === null || !("kind" in option)) {
@@ -1059,9 +1059,6 @@ const enumShapeSignature = (enumType: EnumModel): string =>
 const schemaNameOfTable = (table: TableModel): string =>
   table.schemaName ?? "public"
 
-const schemaNameOfEnum = (enumType: EnumModel): string =>
-  enumType.schemaName ?? "public"
-
 const runtimeTagOfColumn = (column: ColumnModel): string | undefined => {
   if (normalizeType(column.ddlType).endsWith("[]")) {
     return "array"
@@ -1072,7 +1069,7 @@ const runtimeTagOfColumn = (column: ColumnModel): string | undefined => {
   return Datatypes.postgresDatatypeKinds[column.dbTypeKind as keyof typeof Datatypes.postgresDatatypeKinds]?.runtime
 }
 
-const schemaExpressionForRuntimeTag = (runtimeTag: string | undefined): string => {
+const schemaExpressionForRuntimeTag = (runtimeTag: string | undefined, Schema: string): string => {
   switch (runtimeTag) {
     case "string":
     case "bigintString":
@@ -1083,13 +1080,13 @@ const schemaExpressionForRuntimeTag = (runtimeTag: string | undefined): string =
     case "instant":
     case "decimalString":
     case "year":
-      return `${SCHEMA_ALIAS}.String`
+      return `${Schema}.String`
     case "number":
-      return `${SCHEMA_ALIAS}.Number`
+      return `${Schema}.Number`
     case "boolean":
-      return `${SCHEMA_ALIAS}.Boolean`
+      return `${Schema}.Boolean`
     default:
-      return `${SCHEMA_ALIAS}.Unknown`
+      return `${Schema}.Unknown`
   }
 }
 
@@ -1180,6 +1177,7 @@ const renderColumnBase = (
   readonly arrayDepth?: number
   readonly nullableElements?: boolean
 } => {
+  const { Column, Pg, Schema } = context.imports
   const normalizeArrayType = (value: string): {
     readonly baseType: string
     readonly arrayDepth: number
@@ -1253,7 +1251,7 @@ const renderColumnBase = (
   }
   if (baseType === "jsonb" || normalizeType(column.dbTypeKind) === "jsonb") {
     return {
-      code: `${POSTGRES_COLUMN_ALIAS}.jsonb(${SCHEMA_ALIAS}.Unknown)`,
+      code: `${Pg}.Column.jsonb(${Schema}.Unknown)`,
       defaultDdlType: "jsonb"
     }
   }
@@ -1262,87 +1260,87 @@ const renderColumnBase = (
     const qualified = renderQualifiedDdlType(column.typeSchema, column.dbTypeKind)
     return {
       code: expression === undefined
-        ? `${COLUMN_ALIAS}.custom(${SCHEMA_ALIAS}.String, ${renderDbTypeDescriptor(column, context)})`
+        ? `${Column}.custom(${Schema}.String, ${renderDbTypeDescriptor(column, context)})`
         : `${expression}.column()`,
       defaultDdlType: qualified
     }
   }
   switch (column.dbTypeKind) {
     case "uuid":
-      return { code: `${COLUMN_ALIAS}.uuid()`, defaultDdlType: "uuid" }
+      return { code: `${Column}.uuid()`, defaultDdlType: "uuid" }
     case "text":
-      return { code: `${COLUMN_ALIAS}.text()`, defaultDdlType: "text" }
+      return { code: `${Column}.text()`, defaultDdlType: "text" }
     case "varchar":
       {
         const length = sizedTextLength("varchar")
         return length === undefined
-          ? { code: `${COLUMN_ALIAS}.varchar()`, defaultDdlType: "varchar" }
-          : { code: `${COLUMN_ALIAS}.varchar(${length})`, defaultDdlType: `varchar(${length})` }
+          ? { code: `${Column}.varchar()`, defaultDdlType: "varchar" }
+          : { code: `${Column}.varchar(${length})`, defaultDdlType: `varchar(${length})` }
       }
     case "char":
       {
         const length = sizedTextLength("char") ?? 1
-        return { code: `${COLUMN_ALIAS}.char(${length})`, defaultDdlType: `char(${length})` }
+        return { code: `${Column}.char(${length})`, defaultDdlType: `char(${length})` }
       }
     case "int2":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.int2()`, defaultDdlType: "int2" }
+      return { code: `${Pg}.Column.int2()`, defaultDdlType: "int2" }
     case "int4":
-      return { code: `${COLUMN_ALIAS}.int()`, defaultDdlType: "int4" }
+      return { code: `${Column}.int()`, defaultDdlType: "int4" }
     case "int8":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.int8()`, defaultDdlType: "int8" }
+      return { code: `${Pg}.Column.int8()`, defaultDdlType: "int8" }
     case "numeric":
       {
         const config = numericConfig()
         return config === undefined
-          ? { code: `${COLUMN_ALIAS}.number()`, defaultDdlType: "numeric" }
+          ? { code: `${Column}.number()`, defaultDdlType: "numeric" }
           : {
             code: config.scale === undefined
-              ? `${COLUMN_ALIAS}.number({ precision: ${config.precision} })`
-              : `${COLUMN_ALIAS}.number({ precision: ${config.precision}, scale: ${config.scale} })`,
+              ? `${Column}.number({ precision: ${config.precision} })`
+              : `${Column}.number({ precision: ${config.precision}, scale: ${config.scale} })`,
             defaultDdlType: config.scale === undefined
               ? `numeric(${config.precision})`
               : `numeric(${config.precision},${config.scale})`
           }
       }
     case "float4":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.float4()`, defaultDdlType: "float4" }
+      return { code: `${Pg}.Column.float4()`, defaultDdlType: "float4" }
     case "float8":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.float8()`, defaultDdlType: "float8" }
+      return { code: `${Pg}.Column.float8()`, defaultDdlType: "float8" }
     case "bool":
-      return { code: `${COLUMN_ALIAS}.boolean()`, defaultDdlType: "bool" }
+      return { code: `${Column}.boolean()`, defaultDdlType: "bool" }
     case "date":
-      return { code: `${COLUMN_ALIAS}.date()`, defaultDdlType: "date" }
+      return { code: `${Column}.date()`, defaultDdlType: "date" }
     case "time":
-      return { code: `${COLUMN_ALIAS}.time()`, defaultDdlType: "time" }
+      return { code: `${Column}.time()`, defaultDdlType: "time" }
     case "timetz":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.timetz()`, defaultDdlType: "timetz" }
+      return { code: `${Pg}.Column.timetz()`, defaultDdlType: "timetz" }
     case "timestamp":
-      return { code: `${COLUMN_ALIAS}.timestamp()`, defaultDdlType: "timestamp" }
+      return { code: `${Column}.timestamp()`, defaultDdlType: "timestamp" }
     case "timestamptz":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.timestamptz()`, defaultDdlType: "timestamptz" }
+      return { code: `${Pg}.Column.timestamptz()`, defaultDdlType: "timestamptz" }
     case "interval":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.interval()`, defaultDdlType: "interval" }
+      return { code: `${Pg}.Column.interval()`, defaultDdlType: "interval" }
     case "bytea":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.bytea()`, defaultDdlType: "bytea" }
+      return { code: `${Pg}.Column.bytea()`, defaultDdlType: "bytea" }
     case "json":
-      return { code: `${COLUMN_ALIAS}.json(${SCHEMA_ALIAS}.Unknown)`, defaultDdlType: "json" }
+      return { code: `${Column}.json(${Schema}.Unknown)`, defaultDdlType: "json" }
     case "name":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.name()`, defaultDdlType: "name" }
+      return { code: `${Pg}.Column.name()`, defaultDdlType: "name" }
     case "oid":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.oid()`, defaultDdlType: "oid" }
+      return { code: `${Pg}.Column.oid()`, defaultDdlType: "oid" }
     case "regclass":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.regclass()`, defaultDdlType: "regclass" }
+      return { code: `${Pg}.Column.regclass()`, defaultDdlType: "regclass" }
     case "bit":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.bit()`, defaultDdlType: "bit" }
+      return { code: `${Pg}.Column.bit()`, defaultDdlType: "bit" }
     case "varbit":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.varbit()`, defaultDdlType: "varbit" }
+      return { code: `${Pg}.Column.varbit()`, defaultDdlType: "varbit" }
     case "xml":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.xml()`, defaultDdlType: "xml" }
+      return { code: `${Pg}.Column.xml()`, defaultDdlType: "xml" }
     case "pg_lsn":
-      return { code: `${POSTGRES_COLUMN_ALIAS}.pg_lsn()`, defaultDdlType: "pg_lsn" }
+      return { code: `${Pg}.Column.pg_lsn()`, defaultDdlType: "pg_lsn" }
     default:
       return {
-        code: `${COLUMN_ALIAS}.custom(${schemaExpressionForRuntimeTag(runtimeTagOfColumn(column))}, ${renderDbTypeDescriptor(column, context)})`
+        code: `${Column}.custom(${schemaExpressionForRuntimeTag(runtimeTagOfColumn(column), Schema)}, ${renderDbTypeDescriptor(column, context)})`
       }
   }
 }
@@ -1351,6 +1349,7 @@ const renderExpressionContext = (
   table: TableModel,
   context: RenderContext
 ): ExpressionRenderContext => ({
+  imports: context.imports,
   columnByName: new Map(table.columns.map((column) => [column.name, column])),
   enumKeys: context.enumKeys,
   enumExpressionByKey: context.enumExpressionByKey,
@@ -1363,19 +1362,20 @@ const renderColumnDefinition = (
   context: RenderContext,
   inlinePrimaryKey: boolean
 ): string => {
+  const { Column, Pg } = context.imports
   const base = renderColumnBase(column, context)
   const expressionContext = renderExpressionContext(table, context)
   const pipes: string[] = base.arrayDepth === undefined
     ? []
     : Array.from({ length: base.arrayDepth }, (_, i) =>
-      `${POSTGRES_COLUMN_ALIAS}.array(${i === 0 && base.nullableElements ? "{ nullableElements: true }" : ""})`)
+      `${Pg}.Column.array(${i === 0 && base.nullableElements ? "{ nullableElements: true }" : ""})`)
   const ddlType = column.typeKind === "b" && column.typeSchema && column.typeSchema !== "pg_catalog"
     ? columnType(column) : column.ddlType
   if (base.defaultDdlType === undefined || canonicalDdlType(ddlType) !== canonicalDdlType(base.defaultDdlType)) {
-    pipes.push(`${POSTGRES_COLUMN_ALIAS}.ddlType(${renderStringLiteral(ddlType)})`)
+    pipes.push(`${Pg}.Column.ddlType(${renderStringLiteral(ddlType)})`)
   }
   if (column.nullable) {
-    pipes.push(`${COLUMN_ALIAS}.nullable`)
+    pipes.push(`${Column}.nullable`)
   }
   pipes.push(
     ...normalizedTableOptions(table)
@@ -1383,16 +1383,16 @@ const renderColumnDefinition = (
       .filter((value): value is string => value !== undefined)
   )
   if (inlinePrimaryKey) {
-    pipes.push(`${COLUMN_ALIAS}.primaryKey`)
+    pipes.push(`${Column}.primaryKey`)
   }
   if (column.identity) {
     pipes.push(column.identity.generation === "always"
-      ? `${POSTGRES_COLUMN_ALIAS}.identityAlways`
-      : `${POSTGRES_COLUMN_ALIAS}.identityByDefault`)
+      ? `${Pg}.Column.identityAlways`
+      : `${Pg}.Column.identityByDefault`)
   } else if (column.generatedSql) {
-    pipes.push(`${COLUMN_ALIAS}.generated(${renderDdlExpressionCode(column.generatedSql, expressionContext)})`)
+    pipes.push(`${Column}.generated(${renderDdlExpressionCode(column.generatedSql, expressionContext)})`)
   } else if (column.defaultSql) {
-    pipes.push(`${COLUMN_ALIAS}.default(${renderDdlExpressionCode(column.defaultSql, expressionContext)})`)
+    pipes.push(`${Column}.default(${renderDdlExpressionCode(column.defaultSql, expressionContext)})`)
   }
   return renderPipeChain(base.code, pipes)
 }
@@ -1400,10 +1400,11 @@ const renderColumnDefinition = (
 const renderIndexKey = (
   key: IndexKeySpec,
   table: TableModel,
-  context: RenderContext
+  context: RenderContext,
+  parameter: string
 ): string | undefined => {
   if (key.kind === "column") {
-    return `{ column: ${renderColumnAccess("table", key.column)}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
+    return `{ column: ${renderColumnAccess(parameter, key.column)}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
   }
   const expressionSql = tryRenderDdlExpressionSql(key.expression)
   if (expressionSql === null) {
@@ -1444,41 +1445,44 @@ const renderIndexOption = (
   option: Extract<TableOptionSpec, { readonly kind: "index" }>,
   context: RenderContext
 ): string => {
+  const { Index, Pg } = context.imports
+  // Mixed keys reference both the table parameter and imported expression helpers.
+  const parameter = uniqueIdentifier("table", new Set(Object.values(context.imports)))
   const normalizedKeys = indexKeysOf(option)
   const includeColumns = normalizedIndexInclude(option)
   const renderedKeys = normalizedKeys
-    .map((key) => renderIndexKey(key, table, context))
+    .map((key) => renderIndexKey(key, table, context, parameter))
     .filter((key): key is string => key !== undefined)
   const baseColumns = Array.isArray(option.columns) && option.columns.length > 0
     ? option.columns
     : normalizedKeys.length > 0 && normalizedKeys[0]?.kind === "column"
       ? [normalizedKeys[0].column]
       : [table.columns[0]?.name ?? "__expression__"]
-  const base = `${INDEX_ALIAS}.make(${renderColumnSelector(baseColumns)})`
+  const base = `${Index}.make(${renderColumnSelector(baseColumns)})`
   const pipes: string[] = []
   if (option.name) {
-    pipes.push(`${INDEX_ALIAS}.named(${renderStringLiteral(option.name)})`)
+    pipes.push(`${Index}.named(${renderStringLiteral(option.name)})`)
   }
   if (option.unique === true) {
-    pipes.push(`${POSTGRES_INDEX_ALIAS}.uniqueIndex`)
+    pipes.push(`${Pg}.Index.uniqueIndex`)
   }
   if (option.method) {
-    pipes.push(`${POSTGRES_INDEX_ALIAS}.using(${renderStringLiteral(option.method)})`)
+    pipes.push(`${Pg}.Index.using(${renderStringLiteral(option.method)})`)
   }
   if (includeColumns.length > 0) {
-    pipes.push(`${POSTGRES_INDEX_ALIAS}.include(${renderColumnSelector(includeColumns)})`)
+    pipes.push(`${Pg}.Index.include(${renderColumnSelector(includeColumns)})`)
   }
   if (renderedKeys.length === 1) {
     const key = normalizedKeys[0]
     pipes.push(key?.kind === "column"
-      ? `${POSTGRES_INDEX_ALIAS}.key((table) => ${renderColumnAccess("table", key.column)}${renderIndexKeyOptions(key)})`
-      : `${POSTGRES_INDEX_ALIAS}.keys(() => [${renderedKeys[0]}])`)
+      ? `${Pg}.Index.key((table) => ${renderColumnAccess("table", key.column)}${renderIndexKeyOptions(key)})`
+      : `${Pg}.Index.keys(() => [${renderedKeys[0]}])`)
   } else if (renderedKeys.length > 1) {
-    pipes.push(`${POSTGRES_INDEX_ALIAS}.keys((table) => [${renderedKeys.join(", ")}])`)
+    pipes.push(`${Pg}.Index.keys((${parameter}) => [${renderedKeys.join(", ")}])`)
   }
   const predicateSql = tryRenderDdlExpressionSql(option.predicate)
   if (predicateSql !== null) {
-    pipes.push(`${POSTGRES_INDEX_ALIAS}.where(${renderDdlExpressionCode(predicateSql, renderExpressionContext(table, context))})`)
+    pipes.push(`${Pg}.Index.where(${renderDdlExpressionCode(predicateSql, renderExpressionContext(table, context))})`)
   }
   return renderPipeChain(base, pipes)
 }
@@ -1542,6 +1546,7 @@ const renderInlineColumnOption = (
   option: TableOptionSpec,
   context: RenderContext
 ): string | undefined => {
+  const { Column, Pg } = context.imports
   switch (option.kind) {
     case "unique": {
       if (option.columns.length !== 1 || option.columns[0] !== columnName) {
@@ -1561,8 +1566,8 @@ const renderInlineColumnOption = (
         parts.push(`initiallyDeferred: ${String(option.initiallyDeferred)}`)
       }
       return parts.length === 0
-        ? `${COLUMN_ALIAS}.unique`
-        : `${POSTGRES_COLUMN_ALIAS}.unique.options({ ${parts.join(", ")} })`
+        ? `${Column}.unique`
+        : `${Pg}.Column.unique.options({ ${parts.join(", ")} })`
     }
     case "foreignKey": {
       const inlineColumn = inlineForeignKeyColumn(table, option, context.cyclicTableKeys)
@@ -1585,7 +1590,7 @@ const renderInlineColumnOption = (
         option.deferrable === undefined &&
         option.initiallyDeferred === undefined
       if (simple) {
-        return `${POSTGRES_COLUMN_ALIAS}.foreignKey(${targetExpression})`
+        return `${Pg}.Column.foreignKey(${targetExpression})`
       }
       const parts: string[] = [`target: ${targetExpression}`]
       if (option.name !== undefined) {
@@ -1603,7 +1608,7 @@ const renderInlineColumnOption = (
       if (option.initiallyDeferred !== undefined) {
         parts.push(`initiallyDeferred: ${String(option.initiallyDeferred)}`)
       }
-      return `${POSTGRES_COLUMN_ALIAS}.foreignKey({ ${parts.join(", ")} })`
+      return `${Pg}.Column.foreignKey({ ${parts.join(", ")} })`
     }
     case "index": {
       if (option.unique === true) {
@@ -1626,7 +1631,7 @@ const renderInlineColumnOption = (
         inlineColumn.operatorClass === undefined &&
         inlineColumn.collation === undefined
       if (simple) {
-        return `${POSTGRES_COLUMN_ALIAS}.index`
+        return `${Pg}.Column.index`
       }
       const parts: string[] = []
       if (option.name !== undefined) {
@@ -1651,7 +1656,7 @@ const renderInlineColumnOption = (
       if (inlineColumn.collation !== undefined) {
         parts.push(`collation: ${renderStringLiteral(inlineColumn.collation)}`)
       }
-      return `${POSTGRES_COLUMN_ALIAS}.index({ ${parts.join(", ")} })`
+      return `${Pg}.Column.index({ ${parts.join(", ")} })`
     }
     default:
       return undefined
@@ -1690,35 +1695,37 @@ const renderTableOption = (
   option: TableOptionSpec,
   context: RenderContext
 ): string => {
+  const { Check, ForeignKey, Pg, PrimaryKey, Unique } = context.imports
   switch (option.kind) {
     case "primaryKey": {
       const pipes: string[] = []
-      if (option.name) {
-        pipes.push(`${PRIMARY_KEY_ALIAS}.named(${renderStringLiteral(option.name)})`)
+      // Keep the selector directly in the table pipe for contextual typing of nullable tables.
+      if (option.name && (option.name !== defaultConstraintName(table, option) || option.deferrable || option.initiallyDeferred)) {
+        pipes.push(`${PrimaryKey}.named(${renderStringLiteral(option.name)})`)
       }
       if (option.deferrable === true) {
-        pipes.push(`${POSTGRES_PRIMARY_KEY_ALIAS}.deferrable`)
+        pipes.push(`${Pg}.PrimaryKey.deferrable`)
       }
       if (option.initiallyDeferred === true) {
-        pipes.push(`${POSTGRES_PRIMARY_KEY_ALIAS}.initiallyDeferred`)
+        pipes.push(`${Pg}.PrimaryKey.initiallyDeferred`)
       }
-      return renderPipeChain(`${PRIMARY_KEY_ALIAS}.make(${renderColumnSelector(option.columns)})`, pipes)
+      return renderPipeChain(`${PrimaryKey}.make(${renderColumnSelector(option.columns)})`, pipes)
     }
     case "unique": {
       const pipes: string[] = []
       if (option.name) {
-        pipes.push(`${UNIQUE_ALIAS}.named(${renderStringLiteral(option.name)})`)
+        pipes.push(`${Unique}.named(${renderStringLiteral(option.name)})`)
       }
       if (option.nullsNotDistinct === true) {
-        pipes.push(`${POSTGRES_UNIQUE_ALIAS}.nullsNotDistinct`)
+        pipes.push(`${Pg}.Unique.nullsNotDistinct`)
       }
       if (option.deferrable === true) {
-        pipes.push(`${POSTGRES_UNIQUE_ALIAS}.deferrable`)
+        pipes.push(`${Pg}.Unique.deferrable`)
       }
       if (option.initiallyDeferred === true) {
-        pipes.push(`${POSTGRES_UNIQUE_ALIAS}.initiallyDeferred`)
+        pipes.push(`${Pg}.Unique.initiallyDeferred`)
       }
-      return renderPipeChain(`${UNIQUE_ALIAS}.make(${renderColumnSelector(option.columns)})`, pipes)
+      return renderPipeChain(`${Unique}.make(${renderColumnSelector(option.columns)})`, pipes)
     }
     case "index":
       return renderIndexOption(table, option, context)
@@ -1732,29 +1739,29 @@ const renderTableOption = (
       }
       const pipes: string[] = []
       if (option.name) {
-        pipes.push(`${FOREIGN_KEY_ALIAS}.named(${renderStringLiteral(option.name)})`)
+        pipes.push(`${ForeignKey}.named(${renderStringLiteral(option.name)})`)
       }
       if (option.onUpdate) {
-        pipes.push(`${FOREIGN_KEY_ALIAS}.onUpdate(${renderStringLiteral(option.onUpdate)})`)
+        pipes.push(`${ForeignKey}.onUpdate(${renderStringLiteral(option.onUpdate)})`)
       }
       if (option.onDelete) {
-        pipes.push(`${FOREIGN_KEY_ALIAS}.onDelete(${renderStringLiteral(option.onDelete)})`)
+        pipes.push(`${ForeignKey}.onDelete(${renderStringLiteral(option.onDelete)})`)
       }
       if (option.deferrable === true) {
-        pipes.push(`${POSTGRES_FOREIGN_KEY_ALIAS}.deferrable`)
+        pipes.push(`${Pg}.ForeignKey.deferrable`)
       }
       if (option.initiallyDeferred === true) {
-        pipes.push(`${POSTGRES_FOREIGN_KEY_ALIAS}.initiallyDeferred`)
+        pipes.push(`${Pg}.ForeignKey.initiallyDeferred`)
       }
       return renderPipeChain(
-        `${FOREIGN_KEY_ALIAS}.make(${renderColumnSelector(option.columns)}, ${renderExternalColumnSelector(target.declaration.identifier, reference.columns)})`,
+        `${ForeignKey}.make(${renderColumnSelector(option.columns)}, ${renderExternalColumnSelector(target.declaration.identifier, reference.columns)})`,
         pipes
       )
     }
     case "check":
       return renderPipeChain(
-        `${CHECK_ALIAS}.make(${renderStringLiteral(option.name)}, ${renderDdlExpressionCode(renderDdlExpressionSql(option.predicate), renderExpressionContext(table, context))})`,
-        option.noInherit === true ? [`${POSTGRES_CHECK_ALIAS}.noInherit`] : []
+        `${Check}.make(${renderStringLiteral(option.name)}, ${renderDdlExpressionCode(renderDdlExpressionSql(option.predicate), renderExpressionContext(table, context))})`,
+        option.noInherit === true ? [`${Pg}.Check.noInherit`] : []
       )
   }
 }
@@ -1803,6 +1810,7 @@ const renderTableDeclaration = (
   table: TableModel,
   context: RenderContext
 ): string => {
+  const { Table } = context.imports
   const inlinePrimaryKey = inlinePrimaryKeyColumn(declaration, table)
   const normalizedOptions = normalizedTableOptions(table)
   const hasForeignKeys = normalizedOptions.some((option) => option.kind === "foreignKey" && !isInlineForeignKeyOption(table, option, context.cyclicTableKeys))
@@ -1822,16 +1830,16 @@ const renderTableDeclaration = (
     case "tableFactory":
     case "tableSchema": {
       const make = declaration.kind === "tableFactory"
-        ? `${TABLE_ALIAS}.make(${nameLiteral}, ${fields}${schemaLiteral})`
+        ? `${Table}.make(${nameLiteral}, ${fields}${schemaLiteral})`
         : `${declaration.schemaBuilderIdentifier}.table(${nameLiteral}, ${fields})`
       return `${hasForeignKeys ? "let" : "const"} ${declaration.identifier} = ${renderPipeChain(make, renderedOptions)}`
     }
     case "tableClass": {
-      const head = `class ${declaration.identifier} extends ${TABLE_ALIAS}.Class<${declaration.identifier}>(${nameLiteral}${schemaLiteral})(${fields})`
+      const head = `class ${declaration.identifier} extends ${Table}.Class<${declaration.identifier}>(${nameLiteral}${schemaLiteral})(${fields})`
       if (renderedOptions.length === 0) {
         return `${head} {}`
       }
-      return `${head} {\n${indent(`static override readonly [${TABLE_ALIAS}.options] = [\n${indent(renderedOptions.join(",\n"))}\n]`)}\n}`
+      return `${head} {\n${indent(`static override readonly [${Table}.options] = [\n${indent(renderedOptions.join(",\n"))}\n]`)}\n}`
     }
     default:
       throw new Error(`Cannot render table declaration for kind '${declaration.kind}'`)
@@ -1855,19 +1863,20 @@ const renderTableForeignKeyUpdate = (
   )}`
 }
 
-const renderSchemaFactoryExpression = (schemaName: string): string =>
-  `${PG_ALIAS}.Schema.make(${renderStringLiteral(schemaName)})`
+const renderSchemaFactoryExpression = (schemaName: string, Pg: string): string =>
+  `${Pg}.Schema.make(${renderStringLiteral(schemaName)})`
 
 const renderEnumDeclaration = (
   declaration: SourceDeclaration,
-  enumType: EnumModel
+  enumType: EnumModel,
+  Pg: string
 ): string => {
   const values = renderStringTuple(enumType.values)
   switch (declaration.kind) {
     case "enumFactory":
       return enumType.schemaName === undefined || enumType.schemaName === "public"
-        ? `const ${declaration.identifier} = ${PG_ALIAS}.enum(${renderStringLiteral(enumType.name)}, ${values})`
-        : `const ${declaration.identifier} = ${renderSchemaFactoryExpression(enumType.schemaName)}.enum(${renderStringLiteral(enumType.name)}, ${values})`
+        ? `const ${declaration.identifier} = ${Pg}.enum(${renderStringLiteral(enumType.name)}, ${values})`
+        : `const ${declaration.identifier} = ${renderSchemaFactoryExpression(enumType.schemaName, Pg)}.enum(${renderStringLiteral(enumType.name)}, ${values})`
     case "enumSchema":
       return `const ${declaration.identifier} = ${declaration.schemaBuilderIdentifier}.enum(${renderStringLiteral(enumType.name)}, ${values})`
     default:
@@ -1884,13 +1893,13 @@ const renderDomainExpression = (domain: DomainModel, builder: string | undefined
       { ...column, typeKind },
       context, false
     )
-  })
+  }, context.imports.Pg)
 
 const renderRelated = (declaration: SourceDeclaration, model: RelatedModel, context: RenderContext): string => {
   const builder = "schemaBuilderIdentifier" in declaration ? declaration.schemaBuilderIdentifier : undefined
   const expression = model.kind === "domain" ? renderDomainExpression(model, builder, context)
-    : model.kind === "sequence" ? renderManagedSequence(model, builder)
-    : renderView(model)
+    : model.kind === "sequence" ? renderManagedSequence(model, builder, context.imports.Pg)
+    : renderView(model, context.imports.Pg)
   return `const ${declaration.identifier} = ${expression}`
 }
 
@@ -1940,28 +1949,22 @@ type CanonicalSequence = SequenceReference & {
 
 const renderSequenceExpression = (
   sequence: SequenceReference,
+  Pg: string,
   schemaBuilderIdentifier?: string,
   hoisted = false
 ): string => {
   const owner = sequence.schemaName === undefined || sequence.schemaName === "public"
-    ? PG_ALIAS
-    : schemaBuilderIdentifier ?? renderSchemaFactoryExpression(sequence.schemaName)
+    ? Pg
+    : schemaBuilderIdentifier ?? renderSchemaFactoryExpression(sequence.schemaName, Pg)
   return `${owner}.sequence(${renderStringLiteral(sequence.name)}${hoisted ? ", { managed: false }" : ""})`
 }
 
 const renderSequenceDeclaration = (
   sequence: CanonicalSequence,
+  Pg: string,
   schemaBuilderIdentifier?: string
 ): string =>
-  `const ${sequence.identifier} = ${renderSequenceExpression(sequence, schemaBuilderIdentifier, true)}`
-
-const standardImports = [
-  TABLE_ALIAS, COLUMN_ALIAS, CAST_ALIAS, JSON_ALIAS, PRIMARY_KEY_ALIAS, UNIQUE_ALIAS,
-  INDEX_ALIAS, FOREIGN_KEY_ALIAS, CHECK_ALIAS
-]
-const namespaces = new Map([
-  [STD_ROOT_ALIAS, "effect-qb"], [PG_ALIAS, "effect-qb/postgres"], [SCHEMA_ALIAS, "effect/Schema"]
-])
+  `const ${sequence.identifier} = ${renderSequenceExpression(sequence, Pg, schemaBuilderIdentifier, true)}`
 
 const referencedOutsideImports = (file: Program): Set<string> => {
   const names = new Set<string>()
@@ -1972,23 +1975,65 @@ const referencedOutsideImports = (file: Program): Set<string> => {
   return names
 }
 
-// Merge only imports used by generated declarations. User aliases and other named imports may
-// still be needed by views, custom codecs and declarations outside the configured filter.
-const ensureImports = (file: ParseResult, contents: string, previous: Program): string => {
+// Resolve imports before allocating schema objects. Only a runtime import of the
+// same export can satisfy an occupied name, including aliases from an earlier pull.
+const planImports = (file: ParseResult, used: Set<string>) => {
+  const namespaces = new Map<string, string>()
+  const named = new Map<string, string>()
+  const foreignKeys = new Set<string>()
+  for (const { moduleRequest, entries } of file.module.staticImports) {
+    const path = moduleRequest.value
+    for (const { importName, localName, isType } of entries) {
+      if (isType) continue
+      const local = localName.value
+      if (importName.kind === "NamespaceObject") {
+        if (!namespaces.has(path) || namespaceImports.some(([name, module]) => module === path && name === local)) {
+          namespaces.set(path, local)
+        }
+      } else if (isStandardModule(path) && importName.kind === "Name" && importName.name !== null) {
+        const name = importName.name
+        if (!named.has(name) || local === name) named.set(name, local)
+        if (name === "ForeignKey") foreignKeys.add(local)
+      }
+    }
+  }
+
+  const imports = {} as ImportNames
+  const missing: string[] = []
+  const required = new Set<StandardImport>()
+  for (const [name, path] of namespaceImports) {
+    const existing = namespaces.get(path)
+    if (existing && used.has(name)) imports[name] = existing
+    else {
+      imports[name] = uniqueIdentifier(name, used)
+      missing.push(`import * as ${imports[name]} from "${path}"`)
+    }
+  }
+  for (const name of standardImports) {
+    const existing = named.get(name)
+    if (existing && used.has(name)) imports[name] = existing
+    else {
+      imports[name] = uniqueIdentifier(name, used)
+      required.add(name)
+    }
+  }
+  return { imports, namespaces, foreignKeys, missing, required }
+}
+
+// Preserve user aliases and mixed imports that may serve declarations outside the pull filter.
+const ensureImports = (file: ParseResult, contents: string, previous: Program, plan: ReturnType<typeof planImports>): string => {
   let currentReferences: Set<string> | undefined
   let previousReferences: Set<string> | undefined
-  const missing = new Map(namespaces)
-  const required = new Set(standardImports)
-  const canonical: Array<{ statement: StaticImport; names: readonly string[] }> = []
+  const { imports, required } = plan
+  const canonical: Array<{ statement: StaticImport; names: readonly StandardImport[] }> = []
   let cleaned = contents
   for (const item of [...file.module.staticImports].reverse()) {
-    const names: string[] = []
+    const names: StandardImport[] = []
     for (const { importName, localName, isType } of item.entries) {
       if (isType) continue
       const name = localName.value
       if (importName.kind === "NamespaceObject") {
         const path = item.moduleRequest.value
-        if (missing.get(name) === path) missing.delete(name)
         // Prune only a standalone generated namespace whose last use this pull removed.
         const generated = item.entries.length === 1 && Object.entries(extensionModules).some(
           ([module, alias]) => path === `effect-qb/postgres/${module}` && name.replace(/_\d+$/, "") === alias
@@ -1998,14 +2043,14 @@ const ensureImports = (file: ParseResult, contents: string, previous: Program): 
           canonical.push({ statement: item, names: [] })
         }
       } else if (item.moduleRequest.value === "effect-qb" && importName.kind === "Name" &&
-          importName.start === localName.start && standardImports.includes(name)) {
-        names.push(name)
-        required.delete(name)
+          importName.start === localName.start) {
+        const standard = standardImports.find(key => key === name)
+        if (standard) names.push(standard)
       }
     }
     if (names.length && names.length === item.entries.length) canonical.push({ statement: item, names })
   }
-  const lines = Array.from(missing, ([alias, module]) => `import * as ${alias} from "${module}"`)
+  const lines = plan.missing
   // Consolidate only when adding missing imports. Moving an already complete set
   // of partial imports on every pull would change ordering and leave blank lines.
   for (const { statement, names } of canonical) {
@@ -2015,9 +2060,12 @@ const ensureImports = (file: ParseResult, contents: string, previous: Program): 
     for (const name of names) required.add(name)
   }
   if (required.size) {
-    lines.push(`import { ${standardImports.filter((name) => required.has(name)).join(", ")} } from "effect-qb"`)
+    const specifiers = standardImports.filter(name => required.has(name))
+      .map(name => name === imports[name] ? name : `${name} as ${imports[name]}`)
+    lines.push(`import { ${specifiers.join(", ")} } from "effect-qb"`)
   }
-  return lines.length === 0 ? cleaned : `${lines.join("\n")}\n${cleaned.trimStart()}`
+  if (!lines.length) return cleaned
+  return [lines.join("\n"), cleaned.trimStart()].join(previous.body.length ? "\n" : "\n\n")
 }
 
 // Reserved words in strict ES modules, plus names unsafe to shadow in generated code.
@@ -2059,12 +2107,13 @@ const uniqueIdentifier = (
 
 const renderInlineEnumExpression = (
   enumType: EnumModel,
+  Pg: string,
   schemaBuilderIdentifier?: string
 ): string => {
   const values = renderStringTuple(enumType.values)
   return enumType.schemaName === undefined || enumType.schemaName === "public"
-    ? `${PG_ALIAS}.enum(${renderStringLiteral(enumType.name)}, ${values})`
-    : `${schemaBuilderIdentifier ?? renderSchemaFactoryExpression(enumType.schemaName)}.enum(${renderStringLiteral(enumType.name)}, ${values})`
+    ? `${Pg}.enum(${renderStringLiteral(enumType.name)}, ${values})`
+    : `${schemaBuilderIdentifier ?? renderSchemaFactoryExpression(enumType.schemaName, Pg)}.enum(${renderStringLiteral(enumType.name)}, ${values})`
 }
 
 const sequenceReferenceOfKey = (key: string): SequenceReference => {
@@ -2104,6 +2153,7 @@ const renderCanonicalNewModule = (
   baseContext: RenderContext,
   usedIdentifiers: Set<string>
 ): string => {
+  const { Pg } = baseContext.imports
   const tables = additions.filter((addition): addition is PulledAddition & { readonly kind: "table"; readonly model: TableModel } => addition.kind === "table")
   const enums = additions.filter((addition): addition is PulledAddition & { readonly kind: "enum"; readonly model: EnumModel } => addition.kind === "enum")
   const related = relatedAdditions(additions)
@@ -2138,10 +2188,10 @@ const renderCanonicalNewModule = (
       key,
       hoist
         ? addition.declaration.identifier
-        : renderInlineEnumExpression(addition.model, schemaBuilderIdentifier)
+        : renderInlineEnumExpression(addition.model, Pg, schemaBuilderIdentifier)
     )
     if (hoist) {
-      hoistedEnumDeclarations.push(renderEnumDeclaration(normalizeDeclaration(addition.declaration), addition.model))
+      hoistedEnumDeclarations.push(renderEnumDeclaration(normalizeDeclaration(addition.declaration), addition.model, Pg))
       hoistedEnumExports.push(addition.declaration.identifier)
     }
   }
@@ -2157,7 +2207,7 @@ const renderCanonicalNewModule = (
     if (sequenceExpressionByKey.has(key)) continue
     const sequenceReference = sequenceReferenceOfKey(key)
     if (usageCount === 1) {
-      sequenceExpressionByKey.set(key, renderSequenceExpression(sequenceReference, sequenceReference.schemaName === schemaName ? schemaBuilderIdentifier : undefined))
+      sequenceExpressionByKey.set(key, renderSequenceExpression(sequenceReference, Pg, sequenceReference.schemaName === schemaName ? schemaBuilderIdentifier : undefined))
       continue
     }
     const identifier = uniqueIdentifier(sequenceReference.name, usedIdentifiers)
@@ -2180,17 +2230,11 @@ const renderCanonicalNewModule = (
   }
   const orderedTables = sortTableAdditionsByDependency(tables)
 
-  const lines: string[] = [
-    `import * as ${STD_ROOT_ALIAS} from "effect-qb"`,
-    `import * as ${PG_ALIAS} from "effect-qb/postgres"`,
-    `import { ${TABLE_ALIAS}, ${COLUMN_ALIAS}, ${CAST_ALIAS}, ${JSON_ALIAS}, ${PRIMARY_KEY_ALIAS}, ${UNIQUE_ALIAS}, ${INDEX_ALIAS}, ${FOREIGN_KEY_ALIAS}, ${CHECK_ALIAS} } from "effect-qb"`,
-    `import * as ${SCHEMA_ALIAS} from "effect/Schema"`
-  ]
   const body: string[] = []
   if (schemaBuilderIdentifier !== undefined) {
-    body.push(`const ${schemaBuilderIdentifier} = ${renderSchemaFactoryExpression(schemaName!)}`)
+    body.push(`const ${schemaBuilderIdentifier} = ${renderSchemaFactoryExpression(schemaName!, Pg)}`)
   }
-  body.push(...hoistedSequences.map((sequence) => renderSequenceDeclaration(sequence, sequence.schemaName === schemaName ? schemaBuilderIdentifier : undefined)))
+  body.push(...hoistedSequences.map((sequence) => renderSequenceDeclaration(sequence, Pg, sequence.schemaName === schemaName ? schemaBuilderIdentifier : undefined)))
   body.push(...hoistedEnumDeclarations)
   body.push(...related.map(({ declaration, model }) => renderRelated(normalizeDeclaration(declaration), model, fileContext)))
   body.push(...orderedTables.map((addition) => renderTableDeclaration(normalizeDeclaration(addition.declaration), addition.model, fileContext)))
@@ -2206,7 +2250,7 @@ const renderCanonicalNewModule = (
   const exportBlock = exportNames.length === 0
     ? ""
     : `export { ${exportNames.join(", ")} }`
-  return `${lines.join("\n")}\n\n${[...body, exportBlock].filter((value) => value.length > 0).join("\n\n")}\n`
+  return `${[...body, exportBlock].filter((value) => value.length > 0).join("\n\n")}\n`
 }
 
 const inferSourceRoot = (
@@ -2252,12 +2296,16 @@ const moduleBindings = (file: Program): Set<string> => {
     }
   }
   walkSource(file, (node) => {
-    if (node.type === "BlockStatement") return false
+    // A var inside a module-level block still competes with imports.
+    if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" ||
+        node.type === "ClassExpression") return false
     if (node.type === "VariableDeclarator") reserve(node.id)
     if (node.type === "FunctionDeclaration" || node.type === "TSDeclareFunction" ||
         node.type === "ClassDeclaration" || node.type === "TSEnumDeclaration" ||
+        node.type === "TSTypeAliasDeclaration" || node.type === "TSInterfaceDeclaration" ||
         node.type === "TSModuleDeclaration" || node.type === "TSImportEqualsDeclaration") {
       if (node.id?.type === "Identifier") names.add(node.id.name)
+      return false
     }
     if (node.type === "ImportDeclaration") {
       for (const specifier of node.specifiers) names.add(specifier.local.name)
@@ -2269,8 +2317,9 @@ const moduleBindings = (file: Program): Set<string> => {
 
 // Multi-column and cyclic foreign keys are emitted as a separate assignment.
 // Reuse that exact statement on subsequent pulls, preserving unrelated code.
-const foreignKeyAssignments = (file: Program, contents: string) => {
+const foreignKeyAssignments = (file: Program, contents: string, aliases: ReadonlySet<string>) => {
   const assignments = new Map<string, ExpressionStatement[]>()
+  const factories = Array.from(aliases, name => `${name}.make(`)
   for (const stmt of file.body) {
     if (stmt.type !== "ExpressionStatement" || stmt.expression.type !== "AssignmentExpression") continue
     const { left, operator, right } = stmt.expression
@@ -2279,7 +2328,7 @@ const foreignKeyAssignments = (file: Program, contents: string) => {
     let base = value
     while (base.type === "CallExpression" && isMember(base.callee) &&
            base.callee.property.name === "pipe" && base.arguments.length &&
-           base.arguments.every(argument => contents.startsWith("ForeignKey.make(", argument.start))) {
+           base.arguments.every(argument => factories.some(factory => contents.startsWith(factory, argument.start)))) {
       base = unwrapChain(base.callee.object)
     }
     if (base === value || base.type !== "Identifier" || base.name !== left.name) continue
@@ -2379,23 +2428,14 @@ export const planPostgresPullEffect = (
   const matchedDbTableKeys = new Set<string>()
   const matchedDbEnumKeys = new Set<string>()
   const replacementModels = new Map<SourceBinding, PullObject>()
-  const filePlans = new Map<string, {
+  type FilePlan = {
     readonly original: string
     readonly replacements: SourceBinding[]
-    readonly additions: Array<{
-      readonly binding: SourceBinding
-      readonly model: PullObject
-    }>
-  }>()
+    readonly additions: PullObject[]
+  }
+  const filePlans = new Map<string, FilePlan>()
 
-  const ensureFilePlan = (filePath: string): Effect.Effect<{
-    readonly original: string
-    readonly replacements: SourceBinding[]
-    readonly additions: Array<{
-      readonly binding: SourceBinding
-      readonly model: PullObject
-    }>
-  }, unknown> => Effect.gen(function*() {
+  const ensureFilePlan = (filePath: string): Effect.Effect<FilePlan, unknown> => Effect.gen(function*() {
     const existing = filePlans.get(filePath)
     if (existing !== undefined) {
       return existing
@@ -2406,14 +2446,7 @@ export const planPostgresPullEffect = (
         () => Effect.succeed("")
       )
     )
-    const created = {
-      original,
-      replacements: [] as SourceBinding[],
-      additions: [] as Array<{
-        readonly binding: SourceBinding
-        readonly model: PullObject
-      }>
-    }
+    const created: FilePlan = { original, replacements: [], additions: [] }
     filePlans.set(filePath, created)
     return created
   })
@@ -2473,82 +2506,10 @@ export const planPostgresPullEffect = (
     yield* scheduleReplacement(binding, enumType)
   }
 
-  const newBindingsByFile = new Map<string, Array<{
-    readonly binding: SourceBinding
-    readonly model: PullObject
-  }>>()
-
-  for (const table of database.tables) {
-    const key = schemaObjectKey(table.schemaName, table.name)
-    if (matchedDbTableKeys.has(key)) {
-      continue
-    }
-    const schemaName = schemaNameOfTable(table)
-    const filePath = schemaFile(schemaName)
-    const list = newBindingsByFile.get(filePath) ?? []
-    const declaration: SourceDeclaration = schemaName === "public"
-      ? {
-          kind: "tableFactory",
-          filePath,
-          identifier: "",
-          start: 0,
-          end: 0
-        }
-      : {
-          kind: "tableSchema",
-          filePath,
-          identifier: "",
-          start: 0,
-          end: 0,
-          schemaBuilderIdentifier: sanitizeIdentifier(schemaName)
-        }
-    list.push({
-      binding: {
-        declaration,
-        kind: "table",
-        key,
-        value: table
-      },
-      model: table
-    })
-    newBindingsByFile.set(filePath, list)
-  }
-
-  for (const enumType of database.enums) {
-    const key = schemaObjectKey(enumType.schemaName, enumType.name)
-    if (matchedDbEnumKeys.has(key)) {
-      continue
-    }
-    const schemaName = schemaNameOfEnum(enumType)
-    const filePath = schemaFile(schemaName)
-    const list = newBindingsByFile.get(filePath) ?? []
-    const declaration: SourceDeclaration = schemaName === "public"
-      ? {
-          kind: "enumFactory",
-          filePath,
-          identifier: "",
-          start: 0,
-          end: 0
-        }
-      : {
-          kind: "enumSchema",
-          filePath,
-          identifier: "",
-          start: 0,
-          end: 0,
-          schemaBuilderIdentifier: sanitizeIdentifier(schemaName)
-        }
-    list.push({
-      binding: {
-        declaration,
-        kind: "enum",
-        key,
-        value: enumType
-      },
-      model: enumType
-    })
-    newBindingsByFile.set(filePath, list)
-  }
+  const additions: PullObject[] = [
+    ...database.tables.filter(table => !matchedDbTableKeys.has(schemaObjectKey(table.schemaName, table.name))),
+    ...database.enums.filter(item => !matchedDbEnumKeys.has(schemaObjectKey(item.schemaName, item.name)))
+  ]
 
   const existingViews = new Map((discovered.model.views ?? []).map((view) => [schemaObjectKey(view.schemaName, view.name), view]))
   const unmanagedDomains = new Set((discovered.model.domains ?? []).filter((item) => !item.managed)
@@ -2575,21 +2536,12 @@ export const planPostgresPullEffect = (
     const named = filter?.tables?.includes(model.name)
     if (model.kind === "view" && !named) continue
     if (model.kind === "sequence" && !model.managed && !named) continue
-    const filePath = schemaFile(schemaName)
-    const additions = newBindingsByFile.get(filePath) ?? []
-    const declaration: SourceDeclaration = {
-      filePath, identifier: "", start: 0, end: 0,
-      ...(model.kind === "view" || schemaName === "public"
-        ? { kind: `${model.kind}Factory` as const }
-        : { kind: `${model.kind}Schema` as const, schemaBuilderIdentifier: sanitizeIdentifier(schemaName) })
-    }
-    additions.push({ binding: { declaration, kind: model.kind, key, value: model }, model })
-    newBindingsByFile.set(filePath, additions)
+    additions.push(model)
   }
 
-  for (const [filePath, additions] of newBindingsByFile) {
-    const plan = yield* ensureFilePlan(filePath)
-    plan.additions.push(...additions)
+  for (const model of additions) {
+    const plan = yield* ensureFilePlan(schemaFile(model.schemaName ?? "public"))
+    plan.additions.push(model)
   }
 
   const updates: PullFileUpdate[] = []
@@ -2597,23 +2549,23 @@ export const planPostgresPullEffect = (
     const original = yield* parseSchemaSource(filePath, plan.original)
     const sourceFile = original.program
     const usedIdentifiers = moduleBindings(sourceFile)
-    for (const name of [...standardImports, ...namespaces.keys()]) usedIdentifiers.add(name)
-    const syntheticAdditions = plan.additions.map(({ binding, model }, sourceIndex) => {
+    const importPlan = planImports(original, usedIdentifiers)
+    const { imports } = importPlan
+    const newFile = plan.original.trim().length === 0
+    const syntheticAdditions = plan.additions.map((model, sourceIndex): PulledAddition => {
       const identifier = uniqueIdentifier(model.name, usedIdentifiers)
-      return {
-        ...binding,
-        model,
-        sourceIndex,
-        declaration: {
-          ...binding.declaration,
-          identifier,
-          ...(
-            "schemaBuilderIdentifier" in binding.declaration
-              ? { schemaBuilderIdentifier: builderFor(filePath, model.schemaName) ?? renderSchemaFactoryExpression(model.schemaName!) }
-              : {}
-          )
-        }
+      const schema = model.schemaName ?? "public"
+      // Discovery sees an inline Schema.make(...).table(...) as a table factory.
+      // Use that form from the start unless the file has its own named builder.
+      const builder = schema === "public" || model.kind === "view" ? undefined
+        : newFile ? sanitizeIdentifier(schema) : builderFor(filePath, schema)
+      const declaration: SourceDeclaration = {
+        filePath, identifier, start: 0, end: 0,
+        ...(builder === undefined
+          ? { kind: `${model.kind}Factory` as const }
+          : { kind: `${model.kind}Schema` as const, schemaBuilderIdentifier: builder })
       }
+      return { declaration, kind: model.kind, key: schemaObjectKey(schema, model.name), value: model, model, sourceIndex }
     })
     const combinedBindingByKey = new Map(bindingByKey)
     for (const binding of syntheticAdditions) combinedBindingByKey.set(binding.key, binding)
@@ -2631,24 +2583,19 @@ export const planPostgresPullEffect = (
     const enumExpressionByKey = new Map<string, string>()
     const sequenceExpressionByKey = new Map<string, string>()
     for (const [key, model] of databaseEnumsByKey) {
-      enumExpressionByKey.set(key, renderInlineEnumExpression(model, builderFor(filePath, model.schemaName, firstUse)))
+      enumExpressionByKey.set(key, renderInlineEnumExpression(model, imports.Pg, builderFor(filePath, model.schemaName, firstUse)))
     }
     for (const key of fileUsage.sequenceUsageByKey.keys()) {
       const reference = sequenceReferenceOfKey(key)
-      sequenceExpressionByKey.set(key, renderSequenceExpression(reference, builderFor(filePath, reference.schemaName, firstUse)))
-    }
-    const existingNamespaces = new Map<string, string>()
-    for (const { moduleRequest, entries } of original.module.staticImports) {
-      for (const { importName, localName, isType } of entries) {
-        if (!isType && importName.kind === "NamespaceObject") existingNamespaces.set(moduleRequest.value, localName.value)
-      }
+      sequenceExpressionByKey.set(key, renderSequenceExpression(reference, imports.Pg, builderFor(filePath, reference.schemaName, firstUse)))
     }
     const extensionImports = new Map<string, string>()
     const fileContext: RenderContext = {
       ...context,
+      imports,
       useModule(path) {
         const specifier = `effect-qb/postgres/${path}`
-        const existing = existingNamespaces.get(specifier) ?? extensionImports.get(specifier)
+        const existing = importPlan.namespaces.get(specifier) ?? extensionImports.get(specifier)
         if (existing) return existing
         const alias = uniqueIdentifier(extensionModules[path], usedIdentifiers)
         extensionImports.set(specifier, alias)
@@ -2661,7 +2608,7 @@ export const planPostgresPullEffect = (
       cyclicTableKeys: collectCyclicTableKeys(tableModelsToRender)
     }
 
-    const assignments = foreignKeyAssignments(sourceFile, plan.original)
+    const assignments = foreignKeyAssignments(sourceFile, plan.original, importPlan.foreignKeys)
     const edits: Array<{ start: number; end: number; text: string }> = []
     // Evaluate eager references in source order. Inline any prerequisite whose
     // declaration occurs later. Foreign key callbacks are lazy and may look ahead.
@@ -2674,7 +2621,7 @@ export const planPostgresPullEffect = (
         const original = plan.original.slice(start, end)
         const rendered = model.kind === "table"
           ? renderTableDeclaration(declaration, model, fileContext)
-          : model.kind === "enum" ? renderEnumDeclaration(declaration, model)
+          : model.kind === "enum" ? renderEnumDeclaration(declaration, model, imports.Pg)
           : renderRelated(declaration, model, fileContext)
         const prefix = original.startsWith("export default ") ? "export default " : original.startsWith("export ") ? "export " : ""
         let text = prefix + rendered
@@ -2700,7 +2647,7 @@ export const planPostgresPullEffect = (
     }
 
     if (plan.additions.length > 0) {
-      if (plan.original.trim().length === 0 && plan.replacements.length === 0) {
+      if (newFile) {
         next = renderCanonicalNewModule(syntheticAdditions, fileContext, usedIdentifiers)
       } else {
         const orderedTables = sortTableAdditionsByDependency(
@@ -2717,7 +2664,7 @@ export const planPostgresPullEffect = (
           if (item.kind === "sequence") sequenceExpressionByKey.set(item.key, item.declaration.identifier)
         }
         const renderedAdditions = [
-          ...renderedEnumAdditions.map((binding) => renderEnumDeclaration(binding.declaration, binding.model)),
+          ...renderedEnumAdditions.map((binding) => renderEnumDeclaration(binding.declaration, binding.model, imports.Pg)),
           ...related.map((item) => renderRelated(item.declaration, item.model, fileContext)),
           ...orderedTables.map((binding) => renderTableDeclaration(
             binding.declaration,
@@ -2747,10 +2694,11 @@ export const planPostgresPullEffect = (
       }
     }
 
-    if (plan.original.trim().length > 0) next = ensureImports(yield* parseSchemaSource(filePath, next), next, sourceFile)
+    const rendered = newFile ? original : yield* parseSchemaSource(filePath, next)
+    next = ensureImports(rendered, next, sourceFile, importPlan)
     if (extensionImports.size) {
-      const imports = Array.from(extensionImports, ([path, alias]) => `import * as ${alias} from "${path}"`)
-      next = imports.join("\n") + "\n" + next
+      const lines = Array.from(extensionImports, ([path, alias]) => `import * as ${alias} from "${path}"`)
+      next = lines.join("\n") + "\n" + next
     }
     if (next !== plan.original) {
       updates.push({

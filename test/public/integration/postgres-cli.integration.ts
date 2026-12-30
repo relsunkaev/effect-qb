@@ -1654,6 +1654,56 @@ test("postgres cli canonicalizes pulled enums, schemas, and sequences in new fil
   }
 })
 
+test("pull preserves occupied import aliases across additions and repeated pulls", async () => {
+  const { workspace, schemaName } = await makeEmptyWorkspace()
+  const config = configFile(workspace)
+  const file = join(workspace, "src", `${schemaName}.schema.ts`)
+  const original = `import * as Pg from "effect-qb/postgres/trigram"
+import type * as Schema from "effect/Schema"
+import { Query as Column } from "effect-qb"
+export const search = Pg.similarity
+export const marker = Column.literal("Pg.Schema.make")
+export const Pg_2 = "reserved"
+export type Table = "application table"
+export const PrimaryKey = "application id"
+export const ForeignKey = "application key"`
+  try {
+    await writeFile(file, original + "\n")
+    await execPostgres(`
+      create schema "${schemaName}";
+      create table "${schemaName}".people (
+        id integer primary key, parent integer references "${schemaName}".people(id), profile jsonb
+      );
+    `)
+    const pull = await runCli("pull", "--config", config)
+    expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
+    const pulled = await readFile(file, "utf8")
+    expect(pulled).toContain(original)
+    expect(pulled).toContain('import * as Pg_3 from "effect-qb/postgres"')
+    expect(pulled).toContain('import * as Schema_2 from "effect/Schema"')
+    expect(pulled).toContain("Column as Column_2")
+    expect(pulled).toContain('Table_2.make("people"')
+    expect(pulled).toContain("PrimaryKey_2.make(")
+    expect(pulled).toContain("ForeignKey as ForeignKey_2")
+    expect(pulled).toContain("Pg_3.Column.jsonb(Schema_2.Unknown)")
+    expect(pulled).toContain("Column_2.int()")
+    expect(pulled).toContain("ForeignKey_2.make(")
+    await Bun.$`bunx --no-install tsrs --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --module NodeNext ${file}`
+    await assertIdempotentPullPush(config)
+    expect(await readFile(file, "utf8")).toBe(pulled)
+    await execPostgres(`alter table "${schemaName}".people drop constraint people_parent_fkey`)
+    const removed = await runCli("pull", "--config", config)
+    expect(removed.exitCode, removed.stdout + removed.stderr).toBe(0)
+    const withoutKey = await readFile(file, "utf8")
+    expect(withoutKey).toContain(original)
+    expect(withoutKey).not.toContain("ForeignKey_2.make(")
+    await assertIdempotentPullPush(config)
+  } finally {
+    await dropSchema(schemaName)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
 const assertExtensionPull = async (schema: string) => {
   const ext = `"${schema.replaceAll('"', '""')}"`
   // PostGIS's installer disallows embedded double quotes, so rename after installation.

@@ -36,6 +36,10 @@ Pull checks the type's extension membership before choosing a codec. Unknown
 types use custom columns. A trigram index on ordinary text needs no special
 column import.
 
+Keep your existing import aliases. If you already use `Pg` for
+`effect-qb/postgres/trigram`, pull can import `effect-qb/postgres` as `Pg_2`.
+Later pulls reuse that name and leave your trigram calls alone.
+
 Preview the file changes, apply them, then check for drift against the same
 database with these commands.
 
