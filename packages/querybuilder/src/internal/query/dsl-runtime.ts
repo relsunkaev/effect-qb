@@ -419,11 +419,12 @@ type Profile = QueryDialectProfile<
 type OrdinaryComparison = QuantifiedComparisonOperator | "isDistinctFrom" | "isNotDistinctFrom"
 type TextComparison = "like" | "ilike" | "regexMatch" | "regexIMatch" | "regexNotMatch" | "regexNotIMatch"
 
-// Bound operands already carry their database types. Run the same coercion
-// check directly, without inferring either operand through a literal codec.
-type ComparableExpressions<L, R, D extends Profile, K extends OrdinaryComparison> =
-  [L] extends [Expression.Any]
-    ? [R] extends [Expression.Any]
+// Only two columns bypass literal binding. A wrapped literal, even in a
+// union, still needs the opposite column's codec.
+type ColumnOperand = Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode }
+type ComparableColumns<L, R, D extends Profile, K extends OrdinaryComparison> =
+  [L] extends [ColumnOperand]
+    ? [R] extends [ColumnOperand]
       ? CanCompareDbTypes<Expression.DbTypeOf<L>, Expression.DbTypeOf<R>, D["dialect"], K>
       : false
     : false
@@ -434,7 +435,7 @@ export interface Comparison<D extends Profile, K extends OrdinaryComparison, Mod
   <L extends CoreQuery.ExpressionInput, R extends CoreQuery.ExpressionInput>(
     left: L,
     right: R & NoInfer<
-      ComparableExpressions<L, R, D, K> extends true
+      ComparableColumns<L, R, D, K> extends true
         ? unknown
         : ComparableInput<NoInfer<L>, NoInfer<R>, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
     >
