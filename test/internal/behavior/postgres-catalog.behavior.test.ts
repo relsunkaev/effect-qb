@@ -442,3 +442,37 @@ test("external extension requirements survive declaration discovery, filters and
   expect(moved.manualChanges).toHaveLength(2)
   expect(moved.executableChanges).toEqual([])
 })
+
+test("pull preserves exported declaration boundaries, Unicode and destructured bindings", async () => {
+  const directory = await mkdtemp(join(process.cwd(), "test/.tmp-catalog-spans-"))
+  try {
+    const file = join(directory, "schema.ts")
+    const source = { include: [relative(process.cwd(), file)] }
+    const declaration = 'export const logs = Table.make("logs", { id: Column.int() });'
+    const original = [
+      'import { Column, Table } from "effect-qb"',
+      'const { label: items } = { label: "café 🐘" }',
+      '/* keep 🐘 */ ' + declaration + ' // keep tail',
+      'export { items as label, }'
+    ].join("\r\n")
+    await Bun.write(file, original)
+    const before = await discoverSourceSchema(process.cwd(), source)
+    const { start, end } = before.declarations[0]!
+    expect(original.slice(start, end)).toBe(declaration)
+    const database = fromDiscoveredValues([
+      Table.make("logs", { id: Column.int(), note: Column.text() }),
+      Table.make("items", { id: Column.int() })
+    ])
+    const plan = await planPostgresPull(process.cwd(), source, before, database)
+    const updated = plan.updates[0]!.after
+    expect(updated).toContain('/* keep 🐘 */ export const logs = Table.make("logs"')
+    expect(updated).toContain("; // keep tail")
+    expect(updated).toContain("export { items as label, items_2, }")
+    await Bun.write(file, updated)
+    expect((await import(file)).label).toBe("café 🐘")
+    const after = await discoverSourceSchema(process.cwd(), source)
+    expect((await planPostgresPull(process.cwd(), source, after, database)).updates).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
