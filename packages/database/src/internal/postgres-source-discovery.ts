@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 import { glob } from "tinyglobby"
-import type { CallExpression, Expression, Program, StaticImport } from "oxc-parser"
+import type { CallExpression, Expression, ParseResult, Program, StaticImport } from "oxc-parser"
 import { isMember, parseSchemaSource, walkSource } from "./schema-source.js"
 
 import {
@@ -235,8 +235,7 @@ const unwrapExport = (statement: Program["body"][number]) =>
   statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
     ? statement.declaration : statement
 
-const discoverInFile = (filePath: string, contents: string): readonly SourceDeclaration[] => {
-  const file = parseSchemaSource(filePath, contents)
+const discoverInFile = (filePath: string, file: ParseResult): readonly SourceDeclaration[] => {
   // Skip the tree walk for unrelated modules.
   const imports = collectImportInfo(file.module.staticImports)
   if (!imports) return []
@@ -363,7 +362,8 @@ export const discoverSourceSchemaEffect = (
     const declarations: SourceDeclaration[] = []
     for (const filePath of [...included].filter((file) => !excluded.has(file)).sort()) {
       const contents = yield* fs.readFileString(filePath)
-      declarations.push(...discoverInFile(filePath, contents))
+      const file = yield* parseSchemaSource(filePath, contents)
+      declarations.push(...discoverInFile(filePath, file))
     }
     const duplicateKeys = new Set<string>()
     for (const declaration of declarations) {

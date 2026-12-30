@@ -1,4 +1,4 @@
-import type { BindingPattern, BindingRestElement, ExpressionStatement, Program, StaticImport } from "oxc-parser"
+import type { BindingPattern, BindingRestElement, ExpressionStatement, ParseResult, Program, StaticImport } from "oxc-parser"
 import { isMember, parseSchemaSource, walkSource } from "../internal/schema-source.js"
 import type { FilterConfig } from "../internal/postgres-config.js"
 import type { DomainModel, ViewModel, SequenceModel } from "effect-qb/postgres/metadata"
@@ -1935,8 +1935,7 @@ const namespaces = new Map([
 
 // Merge only imports used by generated declarations. User aliases and other named imports may
 // still be needed by views, custom codecs and declarations outside the configured filter.
-const ensureImports = (filePath: string, contents: string): string => {
-  const file = parseSchemaSource(filePath, contents)
+const ensureImports = (file: ParseResult, contents: string): string => {
   const missing = new Map(namespaces)
   const required = new Set(standardImports)
   const canonical: Array<{ statement: StaticImport; names: readonly string[] }> = []
@@ -2238,12 +2237,11 @@ const foreignKeyAssignments = (file: Program, contents: string) => {
 }
 
 const renderDeclaredModule = (
-  filePath: string,
+  file: ParseResult,
   original: string,
   declarations: readonly string[],
   exportNames: readonly string[]
 ): string => {
-  const file = parseSchemaSource(filePath, original)
   const last = file.program.body.at(-1)
   if (last?.type === "ExportNamedDeclaration" && last.exportKind !== "type" &&
       !last.source && !last.declaration && exportNames.length) {
@@ -2542,7 +2540,7 @@ export const planPostgresPullEffect = (
 
   const updates: PullFileUpdate[] = []
   for (const [filePath, plan] of filePlans) {
-    const sourceFile = parseSchemaSource(filePath, plan.original).program
+    const { program: sourceFile } = yield* parseSchemaSource(filePath, plan.original)
     const usedIdentifiers = moduleBindings(sourceFile)
     for (const name of [...standardImports, ...namespaces.keys()]) usedIdentifiers.add(name)
     const syntheticAdditions = plan.additions.map(({ binding, model }, sourceIndex) => {
@@ -2667,7 +2665,7 @@ export const planPostgresPullEffect = (
           })
         ]
         next = renderDeclaredModule(
-          filePath,
+          yield* parseSchemaSource(filePath, next),
           next,
           renderedAdditions,
           [
@@ -2680,7 +2678,7 @@ export const planPostgresPullEffect = (
       }
     }
 
-    if (plan.original.trim().length > 0) next = ensureImports(filePath, next)
+    if (plan.original.trim().length > 0) next = ensureImports(yield* parseSchemaSource(filePath, next), next)
     if (next !== plan.original) {
       updates.push({
         filePath,

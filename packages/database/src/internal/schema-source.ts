@@ -1,15 +1,20 @@
+import * as Effect from "effect/Effect"
 import {
   parseSync, rawTransferSupported, visitorKeys,
   type Expression, type Node, type ParseResult, type StaticMemberExpression
 } from "oxc-parser"
 
-export const parseSchemaSource = (filePath: string, contents: string): ParseResult => {
-  const result = parseSync(filePath, contents, { sourceType: "module", rawTransfer: rawTransferSupported() })
-  // A partial tree could make existing database objects appear to have been removed.
-  const error = result.errors.find((error) => error.severity === "Error")
-  if (error) throw new Error(`Cannot parse '${filePath}': ${error.message}`)
-  return result
-}
+export const parseSchemaSource = (filePath: string, contents: string): Effect.Effect<ParseResult, Error> =>
+  Effect.try({
+    try: () => {
+      const result = parseSync(filePath, contents, { rawTransfer: rawTransferSupported() })
+      // A partial tree could make existing database objects appear to have been removed.
+      const error = result.errors.find((error) => error.severity === "Error")
+      if (error) throw new Error(`Cannot parse '${filePath}': ${error.message}`)
+      return result
+    },
+    catch: (cause) => cause instanceof Error ? cause : new Error(String(cause))
+  })
 
 export const isMember = (expression: Expression): expression is StaticMemberExpression =>
   expression.type === "MemberExpression" && !expression.computed && expression.property.type === "Identifier"
