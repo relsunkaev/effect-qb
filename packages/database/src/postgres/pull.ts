@@ -1,4 +1,5 @@
-import ts from "typescript"
+import type { BindingPattern, BindingRestElement, ExpressionStatement, ImportDeclaration, Program } from "oxc-parser"
+import { isMember, parseSchemaSource, walkSource } from "../internal/schema-source.js"
 import type { FilterConfig } from "../internal/postgres-config.js"
 import type { DomainModel, ViewModel, SequenceModel } from "effect-qb/postgres/metadata"
 import { renderDomain } from "../internal/postgres-domain.js"
@@ -1934,33 +1935,33 @@ const namespaces = new Map([
 
 // Merge only imports used by generated declarations. User aliases and other named imports may
 // still be needed by views, custom codecs and declarations outside the configured filter.
-const ensureImports = (contents: string): string => {
-  const file = ts.createSourceFile("schema.ts", contents, ts.ScriptTarget.Latest)
+const ensureImports = (filePath: string, contents: string): string => {
+  const file = parseSchemaSource(filePath, contents)
   const missing = new Map(namespaces)
   const required = new Set(standardImports)
-  const canonical: Array<{ statement: ts.ImportDeclaration; names: readonly string[] }> = []
+  const canonical: Array<{ statement: ImportDeclaration; names: readonly string[] }> = []
   let cleaned = contents
-  for (const item of [...file.statements].reverse()) {
-    if (!ts.isImportDeclaration(item) || !ts.isStringLiteral(item.moduleSpecifier) || item.importClause?.isTypeOnly) continue
-    const bindings = item.importClause?.namedBindings
-    if (!bindings) continue
-    if (ts.isNamespaceImport(bindings)) {
-      if (missing.get(bindings.name.text) === item.moduleSpecifier.text) missing.delete(bindings.name.text)
-    } else if (item.moduleSpecifier.text === "effect-qb") {
-      const generated = bindings.elements.filter((entry) =>
-        !entry.propertyName && !entry.isTypeOnly && standardImports.includes(entry.name.text))
-      for (const entry of generated) required.delete(entry.name.text)
-      if (!item.importClause?.name && generated.length && generated.length === bindings.elements.length) {
-        canonical.push({ statement: item, names: generated.map((entry) => entry.name.text) })
+  for (const item of [...file.body].reverse()) {
+    if (item.type !== "ImportDeclaration" || item.importKind === "type") continue
+    const names: string[] = []
+    for (const entry of item.specifiers) {
+      const name = entry.local.name
+      if (entry.type === "ImportNamespaceSpecifier" && missing.get(name) === item.source.value) {
+        missing.delete(name)
+      } else if (item.source.value === "effect-qb" && entry.type === "ImportSpecifier" &&
+          entry.importKind !== "type" && entry.imported.start === entry.local.start && standardImports.includes(name)) {
+        names.push(name)
+        required.delete(name)
       }
     }
+    if (names.length && names.length === item.specifiers.length) canonical.push({ statement: item, names })
   }
   const lines = Array.from(missing, ([alias, module]) => `import * as ${alias} from "${module}"`)
   // Consolidate only when adding missing imports. Moving an already complete set
   // of partial imports on every pull would change ordering and leave blank lines.
   if (required.size) {
     for (const { statement, names } of canonical) {
-      cleaned = cleaned.slice(0, statement.getStart(file)) + cleaned.slice(statement.end)
+      cleaned = cleaned.slice(0, statement.start) + cleaned.slice(statement.end)
       for (const name of names) required.add(name)
     }
     lines.push(`import { ${standardImports.filter((name) => required.has(name)).join(", ")} } from "effect-qb"`)
@@ -1968,14 +1969,21 @@ const ensureImports = (contents: string): string => {
   return lines.length === 0 ? cleaned : `${lines.join("\n")}\n${cleaned.trimStart()}`
 }
 
+// Reserved words in strict ES modules, plus names unsafe to shadow in generated code.
+const reservedBindings = new Set([
+  "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
+  "do", "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements",
+  "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public",
+  "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "undefined", "var", "void",
+  "while", "with", "yield"
+])
+
 const sanitizeIdentifier = (value: string): string => {
   const normalized = value.trim().replace(/[^A-Za-z0-9_$]+/g, "_").replace(/^_+|_+$/g, "")
   if (normalized.length === 0) {
     return "item"
   }
-  const keyword = ts.identifierToKeywordKind(ts.factory.createIdentifier(normalized))
-  const reserved = keyword !== undefined && keyword <= ts.SyntaxKind.LastFutureReservedWord
-  return !/^[A-Za-z_$]/.test(normalized) || reserved || ["await", "eval", "arguments", "undefined"].includes(normalized)
+  return !/^[A-Za-z_$]/.test(normalized) || reservedBindings.has(normalized)
     ? `_${normalized}`
     : normalized
 }
@@ -2171,56 +2179,77 @@ const inferSourceRoot = (
 }
 
 // Reserve all existing bindings, including declarations outside the pull filter.
-const moduleBindings = (file: ts.SourceFile): Set<string> => {
+const moduleBindings = (file: Program): Set<string> => {
   const names = new Set<string>()
-  const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) ||
-        ts.isClassDeclaration(node) || ts.isEnumDeclaration(node) || ts.isNamespaceImport(node) ||
-        ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isExportSpecifier(node)) {
-      if (node.name && ts.isIdentifier(node.name)) names.add(node.name.text)
+  const reserve = (binding: BindingPattern | BindingRestElement): void => {
+    switch (binding.type) {
+      case "Identifier":
+        names.add(binding.name)
+        break
+      case "AssignmentPattern":
+        reserve(binding.left)
+        break
+      case "RestElement":
+        reserve(binding.argument)
+        break
+      case "ObjectPattern":
+        for (const item of binding.properties) reserve(item.type === "Property" ? item.value : item)
+        break
+      case "ArrayPattern":
+        for (const item of binding.elements) if (item) reserve(item)
+        break
     }
-    if (!ts.isBlock(node)) ts.forEachChild(node, visit)
   }
-  visit(file)
+  walkSource(file, (node) => {
+    if (node.type === "BlockStatement") return false
+    if (node.type === "VariableDeclarator") reserve(node.id)
+    if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration" || node.type === "TSEnumDeclaration") {
+      if (node.id) names.add(node.id.name)
+    }
+    if (node.type === "ImportDeclaration") {
+      for (const specifier of node.specifiers) names.add(specifier.local.name)
+    }
+    if (node.type === "ExportSpecifier" && node.exported.type === "Identifier") names.add(node.exported.name)
+  })
   return names
 }
 
 // Multi-column and cyclic foreign keys are emitted as a separate assignment.
 // Reuse that exact statement on subsequent pulls, preserving unrelated code.
-const foreignKeyAssignments = (file: ts.SourceFile) => {
-  const assignments = new Map<string, ts.ExpressionStatement[]>()
-  for (const stmt of file.statements) {
-    if (!ts.isExpressionStatement(stmt) || !ts.isBinaryExpression(stmt.expression)) continue
-    const { left, operatorToken, right } = stmt.expression
-    if (!ts.isIdentifier(left) || operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue
+const foreignKeyAssignments = (file: Program, contents: string) => {
+  const assignments = new Map<string, ExpressionStatement[]>()
+  for (const stmt of file.body) {
+    if (stmt.type !== "ExpressionStatement" || stmt.expression.type !== "AssignmentExpression") continue
+    const { left, operator, right } = stmt.expression
+    if (left.type !== "Identifier" || operator !== "=") continue
     let base = right
-    while (ts.isCallExpression(base) && ts.isPropertyAccessExpression(base.expression) &&
-           base.expression.name.text === "pipe" && base.arguments.length &&
-           base.arguments.every(argument => argument.getText(file).startsWith("ForeignKey.make("))) {
-      base = base.expression.expression
+    while (base.type === "CallExpression" && isMember(base.callee) &&
+           base.callee.property.name === "pipe" && base.arguments.length &&
+           base.arguments.every(argument => contents.startsWith("ForeignKey.make(", argument.start))) {
+      base = base.callee.object
     }
-    if (base === right || !ts.isIdentifier(base) || base.text !== left.text) continue
-    const entries = assignments.get(left.text) ?? []
+    if (base === right || base.type !== "Identifier" || base.name !== left.name) continue
+    const entries = assignments.get(left.name) ?? []
     entries.push(stmt)
-    assignments.set(left.text, entries)
+    assignments.set(left.name, entries)
   }
   return assignments
 }
 
 const renderDeclaredModule = (
+  filePath: string,
   original: string,
   declarations: readonly string[],
   exportNames: readonly string[]
 ): string => {
-  const file = ts.createSourceFile("schema.ts", original, ts.ScriptTarget.Latest)
-  const last = file.statements.at(-1)
-  if (last && ts.isExportDeclaration(last) && !last.isTypeOnly && !last.moduleSpecifier &&
-      last.exportClause && ts.isNamedExports(last.exportClause) && exportNames.length) {
+  const last = parseSchemaSource(filePath, original).body.at(-1)
+  if (last?.type === "ExportNamedDeclaration" && last.exportKind !== "type" &&
+      !last.source && !last.declaration && exportNames.length) {
     // Merge into a terminal local export list while preserving aliases, comments
     // and any trailing comma. Never replace intervening application statements.
-    const previous = last.exportClause.elements.at(-1)
-    const end = previous?.end ?? last.exportClause.getStart(file) + 1
-    const start = last.getStart(file)
+    const previous = last.specifiers.at(-1)
+    const end = previous?.end ?? original.indexOf("{", last.start) + 1
+    const start = last.start
     const exports = original.slice(start, end) + (previous ? ", " : " ") + exportNames.join(", ") + original.slice(end)
     return [original.slice(0, start).trimEnd(), ...declarations, exports].filter(Boolean).join("\n\n")
   }
@@ -2502,7 +2531,7 @@ export const planPostgresPullEffect = (
 
   const updates: PullFileUpdate[] = []
   for (const [filePath, plan] of filePlans) {
-    const sourceFile = ts.createSourceFile(filePath, plan.original, ts.ScriptTarget.Latest)
+    const sourceFile = parseSchemaSource(filePath, plan.original)
     const usedIdentifiers = moduleBindings(sourceFile)
     for (const name of [...standardImports, ...namespaces.keys()]) usedIdentifiers.add(name)
     const syntheticAdditions = plan.additions.map(({ binding, model }, sourceIndex) => {
@@ -2554,7 +2583,7 @@ export const planPostgresPullEffect = (
       cyclicTableKeys: collectCyclicTableKeys(tableModelsToRender)
     }
 
-    const assignments = foreignKeyAssignments(sourceFile)
+    const assignments = foreignKeyAssignments(sourceFile, plan.original)
     const edits: Array<{ start: number; end: number; text: string }> = []
     // Evaluate eager references in source order. Inline any prerequisite whose
     // declaration occurs later. Foreign key callbacks are lazy and may look ahead.
@@ -2576,8 +2605,8 @@ export const planPostgresPullEffect = (
           const previous = assignments.get(identifier) ?? []
           if (update && !previous.length) text += "\n" + update
           for (const [index, stmt] of previous.entries()) {
-            edits.push({ start: stmt.getStart(sourceFile), end: stmt.end,
-              text: index === 0 && update ? update + (stmt.getText(sourceFile).endsWith(";") ? ";" : "") : "" })
+            edits.push({ start: stmt.start, end: stmt.end,
+              text: index === 0 && update ? update + (plan.original[stmt.end - 1] === ";" ? ";" : "") : "" })
           }
         }
         edits.push({ start, end, text: text + (original.endsWith(";") ? ";" : "") })
@@ -2627,6 +2656,7 @@ export const planPostgresPullEffect = (
           })
         ]
         next = renderDeclaredModule(
+          filePath,
           next,
           renderedAdditions,
           [
@@ -2639,7 +2669,7 @@ export const planPostgresPullEffect = (
       }
     }
 
-    if (plan.original.trim().length > 0) next = ensureImports(next)
+    if (plan.original.trim().length > 0) next = ensureImports(filePath, next)
     if (next !== plan.original) {
       updates.push({
         filePath,
