@@ -1,5 +1,7 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
+import { simpleSelect } from "../internal/dialect-renderers/common-query.js"
+import { standardDialect } from "./dialect.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import * as Casing from "../internal/casing.js"
 import type * as Expression from "../internal/scalar.js"
@@ -25,6 +27,8 @@ interface RendererState extends MakeOptions {
   readonly casing?: Casing.Options
 }
 
+const renderSimple = /*#__PURE__*/ simpleSelect(standardDialect)
+
 const RendererProto = {
   pipe(this: Pipeable) {
     return pipeArguments(this, arguments)
@@ -33,7 +37,9 @@ const RendererProto = {
 
 const makeWithState = (state: RendererState = {}): Renderer => {
   const renderer = CoreRenderer.makeTrusted(
-    "standard", (plan) => renderStandardPlan(plan, state), !state.casing && !state.valueMappings
+    "standard",
+    (plan) => renderStandardPlan(plan, state),
+    state.casing || state.valueMappings ? undefined : renderSimple
   )
   return Object.assign(Object.create(RendererProto), renderer, {
     [Casing.TypeId]: {

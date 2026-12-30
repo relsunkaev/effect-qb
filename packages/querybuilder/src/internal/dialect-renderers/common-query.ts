@@ -11,9 +11,10 @@ import { flattenSelection, type FlattenedProjection, type Projection } from "../
 import { compileDriverEncoder, renderSelectSql } from "../runtime/driver-value-mapping.js"
 import { resultTypes } from "../runtime/branch-type.js"
 import { normalizeDbValue } from "../runtime/normalize.js"
-import { expressionDriverContext } from "./common-expression.js"
+import { expressionDriverContext, renderCommonExpression } from "./common-expression.js"
 import { renderNestedQuery, renderSqliteOperand } from "./query-scope.js"
-import { quoteColumn } from "./source-context.js"
+import { simpleSelection } from "../query/simple-select.js"
+import { quoteColumn, registerQuerySources, renderPhysicalTable } from "./source-context.js"
 import { postgresParameterType } from "../datatypes/postgres-type.js"
 
 const projectionOf = ({ path, alias, presence }: FlattenedProjection): Projection =>
@@ -305,8 +306,16 @@ export const renderSelectionList = (
   state: RenderState,
   dialect: SqlDialect
 ): RenderedAst => {
-  const flattened = flattenSelection(ast.select)
-  validateGrouping(ast, flattened)
+  const fields = flattenSelection(ast.select)
+  validateGrouping(ast, fields)
+  return renderFields(fields, state, dialect)
+}
+
+const renderFields = (
+  flattened: readonly FlattenedProjection[],
+  state: RenderState,
+  dialect: SqlDialect
+): RenderedAst => {
   const projections: Projection[] = []
   const client = state.projection !== "server"
   let sql = ""
@@ -355,4 +364,30 @@ export const renderSelectClauses = (
   else if (ast.offset && dialect.name === "sqlite") sql += " limit -1"
   if (ast.offset) sql += " offset " + dialect.renderExpression(ast.offset, state, dialect)
   return sql
+}
+
+// All admitted expressions have common SQL syntax. These clauses emit each
+// parameter exactly once, in SQL order, with no fragments to reorder.
+export const simpleSelect = (engine: SqlDialect) => {
+  const dialect: SqlDialect = {
+    ...engine,
+    renderExpression: renderCommonExpression,
+    renderSourceReference: renderPhysicalTable
+  }
+  return (plan: Query.Plan.Any) => {
+    const fields = simpleSelection(plan, dialect.name)
+    if (!fields) return
+    const ast = Query.getAst(plan)
+    const state: RenderState = {
+      params: [], placeholder: dialect.name === "postgres" ? "$" : "?",
+      sourceNames: new Map(), ctes: [], cteSources: new Map()
+    }
+    registerQuerySources(ast, state)
+    const selected = renderFields(fields, state, dialect)
+    return {
+      sql: "select " + selected.sql + renderSelectClauses(ast, state, dialect),
+      projections: selected.projections,
+      params: state.params
+    }
+  }
 }

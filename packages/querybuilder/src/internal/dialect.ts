@@ -14,6 +14,7 @@ import type * as Table from "./table.js"
  */
 export interface RenderState {
   readonly params: unknown[]
+  readonly placeholder?: "$" | "?"
   readonly valueMappings?: Expression.DriverValueMappings
   readonly casing?: Casing.Options
   readonly projection?: "client" | "server"

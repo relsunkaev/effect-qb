@@ -6,8 +6,10 @@ import { toDriverValue, type DriverValueContext } from "./runtime/driver-value-m
 // A fragment may be reordered or spliced more than once. Keep references to
 // value slots until the entire statement (including its WITH clause) is ready.
 // NUL is reserved by the compiler and cannot occur in SQL text or identifiers.
-export const slot = (state: RenderState, value: unknown): string =>
-  `\0${state.params.push(value)}\0`
+export const slot = (state: RenderState, value: unknown): string => {
+  const n = state.params.push(value)
+  return state.placeholder === "$" ? "$" + n : state.placeholder ?? `\0${n}\0`
+}
 
 export const boundLiteral = (dialect: string) =>
   (value: unknown, state: RenderState, context: DriverValueContext = {}): string => {

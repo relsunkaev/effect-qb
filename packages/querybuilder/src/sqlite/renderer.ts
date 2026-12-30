@@ -1,5 +1,7 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
+import { simpleSelect } from "../internal/dialect-renderers/common-query.js"
+import { sqliteDialect } from "./internal/dialect.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import * as Casing from "../internal/casing.js"
 import type * as Expression from "../internal/scalar.js"
@@ -29,6 +31,8 @@ interface RendererState extends MakeOptions {
 export { TypeId } from "../internal/renderer.js"
 export type { Projection } from "../internal/renderer.js"
 
+const renderSimple = /*#__PURE__*/ simpleSelect(sqliteDialect)
+
 const RendererProto = {
   pipe(this: Pipeable) {
     return pipeArguments(this, arguments)
@@ -38,7 +42,9 @@ const RendererProto = {
 /** Creates the built-in SQLite renderer. */
 const makeWithState = (state: RendererState = {}): Renderer => {
   const renderer = CoreRenderer.makeTrusted(
-    "sqlite", (plan) => renderSqlitePlan(plan, state), !state.casing && !state.valueMappings
+    "sqlite",
+    (plan) => renderSqlitePlan(plan, state),
+    state.casing || state.valueMappings ? undefined : renderSimple
   )
   return Object.assign(Object.create(RendererProto), renderer, {
     [Casing.TypeId]: {
