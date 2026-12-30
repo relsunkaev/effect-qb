@@ -42,9 +42,10 @@ function report(dialect, name, iterations, times) {
   console.log(JSON.stringify({ dialect, name, iterations, medianUs: samples[3], samples }))
 }
 
-function measure(dialect, name, iterations, run) {
+function measure(dialect, name, iterations, run, setup) {
   if (!filter.test(name)) return
   function sample() {
+    setup?.()
     let total = 0
     const start = performance.now()
     for (let i = 0; i < iterations; i++) total += run(i)
@@ -55,7 +56,7 @@ function measure(dialect, name, iterations, run) {
   report(dialect, name, iterations, Array.from({ length: 9 }, sample))
 }
 
-for (const { Compiler, Renderer } of [Pg, My, Sq]) {
+for (const { Compiler, Renderer, Executor } of [Pg, My, Sq]) {
   const { dialect, render } = Renderer.make()
   if (process.argv[2] && dialect !== process.argv[2]) continue
   const bench = measure.bind(null, dialect)
@@ -83,8 +84,17 @@ for (const { Compiler, Renderer } of [Pg, My, Sq]) {
     return 1
   })
   if (built) assert.deepEqual(render(built).params, [9999])
-  bench("render", 2000, i => render(read(i)).sql.length)
-  bench("repeat-render", 8000, () => render(plan).sql.length)
+  bench("render", 12000, i => render(read(i)).sql.length)
+  // Exclude construction while guaranteeing a first render for every plan.
+  const count = 4000
+  let plans
+  bench("render-only", count, i => render(plans[i]).sql.length, () => {
+    plans = Array.from({ length: count }, (_, i) => read(i))
+  })
+  bench("repeat-render", 100000, () => render(plan).sql.length)
+  bench("render-join", 6000, i => render(join(i)).sql.length)
+  const sameJoin = join(-1)
+  bench("repeat-join", 50000, () => render(sameJoin).sql.length)
   bench("repeat-analyze", 200000, () => Query.analyze(plan).parameters)
   bench("compile", 2000, i => Compiler.compile(read(i)).bind().params[0])
   bench("first-row", 1000, i => {
@@ -93,10 +103,32 @@ for (const { Compiler, Renderer } of [Pg, My, Sq]) {
     return bound.projection.decode(bound, row).id
   })
   bench("join", 1000, i => Compiler.compile(join(i)).bind().sql.length)
-  bench("insert", 2000, i => render(Query.insert(users, rows[i % rows.length])).params.length)
-  bench("update", 1500, i => render(Query.update(users, { active: true }).pipe(Query.where(Query.eq(users.id, i)))).params.length)
-  bench("bulk", 100, () => render(Query.insert(users).pipe(Query.from(batch))).params.length)
+  bench("insert", 5000, i => render(Query.insert(users, rows[i % rows.length])).params.length)
+  bench("update", 5000, i => render(Query.update(users, { active: true }).pipe(Query.where(Query.eq(users.id, i)))).params.length)
+  bench("bulk", 250, () => render(Query.insert(users).pipe(Query.from(batch))).params.length)
   bench("bind", 50000, i => prepared.bind({ id: i }).params[0])
+  // Isolate the executor, binding and decoding from database round trips.
+  // Rotate the input on every call and consume the decoded result in one fiber.
+  if (filter.test("prepared-driver")) {
+    const db = Executor.make({ driver: Executor.driver(query => Effect.succeed([rows[query.params[0]]])) })
+    const byId = db.prepare(statement)
+    const iterations = 16384
+    const samples = Effect.runSync(Effect.gen(function*() {
+      const times = []
+      for (let sample = 0; sample < 9; sample++) {
+        let total = 0
+        const start = performance.now()
+        for (let i = 0; i < iterations; i++) {
+          const result = yield* byId.execute({ id: i % rows.length })
+          total += result[0].id
+        }
+        times.push((performance.now() - start) * 1000 / iterations)
+        assert.equal(total, iterations * (rows.length - 1) / 2)
+      }
+      return times
+    }))
+    report(dialect, "prepared-driver", iterations, samples)
+  }
   bench("decode", 2000, () => fixed.projection.decodeRows(fixed, rows)[42].id)
   bench("nested", 1000, () => joined.projection.decodeRows(joined, nested)[42].post.id)
   bench("json", 500, () => json.projection.decodeRows(json, payloads)[42].data.count)

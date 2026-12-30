@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
+import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
-import { Column, Projection, Query, Statement, Table } from "#standard"
+import { Column, Projection, Query, Renderer, Statement, Table } from "#standard"
 import * as Pg from "#postgres"
 import * as My from "#mysql"
 import * as Sq from "#sqlite"
@@ -97,5 +98,79 @@ test("wrapped renderers still run, and unbound named inputs stay private to comp
   expect(compiled.bind({ id: 4 }).params).toEqual([4, 4])
   expect(() => compiled.bind({ id: 2 ** 53 })).toThrow()
   expect(calls).toBe(1)
-  expect(() => renderer.render(template.plan as never)).toThrow(/Unbound statement parameter/)
+  for (let i = 0; i < 3; i++) {
+    expect(() => renderer.render(template.plan as never)).toThrow(/Unbound statement parameter/)
+  }
+})
+
+test("repeated renders isolate parameters and nested projections across dialects", () => {
+  const plan = Query.select({ user: { key: users.id } }).pipe(
+    Query.from(users), Query.where(Query.eq(users.id, 7)), Query.limit(10), Query.offset(2)
+  )
+  for (const renderer of [Renderer.make(), Pg.Renderer.make(), My.Renderer.make(), Sq.Renderer.make()]) {
+    const expected = renderer.render(plan)
+    for (let i = 0; i < 4; i++) {
+      const result = renderer.render(plan)
+      expect(result.sql).toBe(expected.sql)
+      expect(result.params).toEqual([7, 10, 2])
+      expect(result.projections).toEqual([{ path: ["user", "key"], alias: "user__key" }])
+      Object.assign(result.params, { 0: 42 })
+      Object.assign(result.projections[0]!, { alias: "changed" })
+      Object.assign(result.projections[0]!.path, { 0: "changed" })
+    }
+  }
+  const report = Query.analyze(plan)
+  expect(report.parameters).toBe(3)
+  expect(report.dependencies.map(column => column.column)).toEqual(["id", "id"])
+  expect(report.tables.map(table => table.name)).toEqual(["users"])
+})
+
+test("rendering always reevaluates dynamic names, mappings and mutable literals", () => {
+  let version = 0
+  const app = Pg.Schema.make("app", { casing: { tables: name => name + version } })
+  const items = app.table("item", { id: Column.int() })
+  const named = Query.select({ id: items.id }).pipe(Query.from(items))
+  const mapped = Table.make("mapped", {
+    id: Column.int().pipe(Column.driverValueMapping({ toDriver: n => Number(n) + version }))
+  })
+  const byId = Query.select({ id: mapped.id }).pipe(Query.from(mapped), Query.where(Query.eq(mapped.id, 1)))
+  const query = Query.select({ id: users.id }).pipe(Query.from(users), Query.where(Query.eq(users.id, 1)))
+  const renderer = Pg.Renderer.make()
+  const override = Pg.Renderer.make({ valueMappings: { number: { toDriver: n => Number(n) + version } } })
+  const cased = renderer.withCasing({ columns: name => name + version })
+  const date = new Date("2026-01-01T00:00:00Z")
+  const literal = Query.select({ value: Query.literal(date) })
+  for (; version < 4; version++) {
+    expect(renderer.render(named).sql).toContain("item" + version)
+    expect(renderer.render(byId).params).toEqual([1 + version])
+    expect(override.render(query).params).toEqual([1 + version])
+    expect(cased.render(query).sql).toContain("id" + version)
+    date.setUTCDate(1 + version)
+    expect(renderer.render(literal).params).toEqual(Pg.Renderer.make().render(literal).params)
+  }
+  date.setTime(NaN)
+  expect(() => renderer.render(literal)).toThrow("Expected a valid Date value")
+})
+
+test("each run of a prepared Effect binds the current input before calling the driver", () => {
+  const statement = Statement.make({ id: users.id }, ({ id }) => Query.select({ id }))
+  const calls: unknown[] = []
+  const db = Pg.Executor.make({ driver: Pg.Executor.driver(({ params }) => {
+    const id = params[0]
+    calls.push(id)
+    Object.assign(params, { 0: -1 })
+    return Effect.succeed([{ id }])
+  }) })
+  const input = { id: 1 }
+  const prepared = db.prepare(statement)
+  const execute = prepared.execute(input)
+  const result = prepared.executeResult(input)
+  expect(calls).toEqual([])
+  expect(Effect.runSync(execute)).toEqual([{ id: 1 }])
+  input.id = 2 ** 53
+  expect(Effect.runSync(Effect.result(execute))).toMatchObject({ _tag: "Failure", failure: { _tag: "ParameterEncodingError" } })
+  input.id = 3
+  expect(Effect.runSync(execute)).toEqual([{ id: 3 }])
+  expect(Effect.runSync(result)).toEqual({ rows: [{ id: 3 }] })
+  expect(calls).toEqual([1, 3, 3])
 })
