@@ -79,10 +79,12 @@ export interface QueryState<
   Target,
   InsertState extends InsertSourceState,
   Facts extends PredicateContext,
-  Keys extends PropertyKey = PropertyKey
+  Keys extends PropertyKey = PropertyKey,
+  CheckPhysicalNames extends boolean = boolean
 > extends SelectionKeys<Keys> {
   readonly required: Outstanding
   readonly availableNames: AvailableNames
+  readonly checkPhysicalNames?: CheckPhysicalNames
   readonly grouped: Grouped
   readonly assumptions: Assumptions
   readonly facts: Facts
@@ -118,7 +120,8 @@ export interface QueryPlan<
   Statement extends QueryAst.QueryStatement = "select",
   Target = any,
   InsertState extends InsertSourceState = InsertSourceState,
-  Facts extends PredicateContext = PredicateContext
+  Facts extends PredicateContext = PredicateContext,
+  CheckPhysicalNames extends boolean = boolean
 > extends RowSet.RowSet<Selection, Required, Available, Dialect> {
   readonly [QueryTypeId]: QueryState<
     Outstanding,
@@ -130,7 +133,8 @@ export interface QueryPlan<
     Target,
     InsertState,
     Facts,
-    keyof Selection
+    keyof Selection,
+    CheckPhysicalNames
   >
   readonly [QueryAst.TypeId]: QueryAst.Ast<Selection, Grouped, Statement>
 }
@@ -1345,12 +1349,6 @@ export type TableDialectOf<T extends TableLike> = T[typeof RowSet.TypeId]["diale
 /** Names of sources already available to a plan. */
 export type AvailableNames<Available extends Record<string, RowSet.AnySource>> = keyof Available & string
 
-/** Availability mode of a named source within the current plan scope. */
-type SourceModeOf<
-  Available extends Record<string, RowSet.AnySource>,
-  Name extends string
-> = Name extends keyof Available ? Available[Name]["mode"] : never
-
 export type TrueAssumptions = TrueFormula
 
 /** Extracts the public plan state carried under `RowSet.TypeId`. */
@@ -1413,6 +1411,8 @@ export type OutstandingOfPlan<
 export type AssumptionsOfPlan<
   PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
 > = QueryPlanState<PlanValue>["assumptions"]
+
+export type CheckPhysicalNamesOfPlan<Input extends Plan.Any> = QueryPlanState<Input>["checkPhysicalNames"] & boolean
 
 export type FactsOfPlan<
   PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
@@ -1963,15 +1963,20 @@ type JoinDependents<Available extends Record<string, RowSet.AnySource>> = {
   [K in AvailableNames<Available> as ImpliedNames<Available[K]>]: K
 }
 
-// Keep the keys fixed across steps. Recomputing them from a reverse map
-// or scanning all joins on every step makes a long chain quadratic.
+// Intersect the pending names with a finite key set rather than testing
+// every edge at each step. Index signatures and template keys still need
+// the original assignability test to avoid narrowing an unknown alias.
+type HasOpenName<N extends PropertyKey> = N extends unknown
+  ? {} extends Record<N, never> ? true : false
+  : never
+
 type Reachable<
   Edges extends Record<string, string>,
   Pending extends string,
   Seen extends string = never,
   Names extends keyof Edges = keyof Edges
 > = [Pending] extends [never] ? Seen
-  : Reachable<Edges, Exclude<Edges[Extract<Names, Pending>], Pending | Seen>, Pending | Seen, Names>
+  : Reachable<Edges, Exclude<Edges[true extends HasOpenName<Names> ? Extract<Names, Pending> : Names & Pending], Pending | Seen>, Pending | Seen, Names>
 
 type DirectlyAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
@@ -2024,22 +2029,12 @@ export type EffectiveAvailable<
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = {
-  readonly [K in keyof Available]:
-    Available[K] extends RowSet.Source<
-      infer Name extends string,
-      infer Mode extends RowSet.SourceMode,
-      infer PresentFormula extends PredicateFormula,
-      infer PresenceWitness extends string
-    >
-      ? RowSet.Source<
-          Name,
-          K extends RequiredSourceNamesInScope<Available, Assumptions, Facts> ? "required" : Mode,
-          PresentFormula,
-          PresenceWitness
-        > & {
-          readonly baseName?: Available[K]["baseName"]
-        }
-      : never
+  readonly [K in keyof Available]: RowSet.Source<
+    Available[K]["name"],
+    K extends RequiredSourceNamesInScope<Available, Assumptions, Facts> ? "required" : Available[K]["mode"],
+    PresentFormulaOfSource<Available[K]>,
+    PresenceWitnessesOfSource<Available[K]>
+  > & { readonly baseName?: Available[K]["baseName"] }
 }
 
 type HasAbsentSource<
@@ -2048,12 +2043,6 @@ type HasAbsentSource<
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = Extract<Dependencies, AbsentSourceNamesInScope<Available, Assumptions, Facts>> extends never ? false : true
-
-type OptionalSourceNamesInScope<
-  Available extends Record<string, RowSet.AnySource>
-> = Extract<{
-  [K in AvailableNames<Available>]: SourceModeOf<Available, K> extends "optional" ? K : never
-}[AvailableNames<Available>], string>
 
 type EffectiveNullabilityFromBase<
   Value extends Expression.Any,
@@ -3224,7 +3213,9 @@ export type SetCompatibleRightPlan<
 type HasOptionalSource<
   Dependencies extends Expression.BindingId,
   Available extends Record<string, RowSet.AnySource>
-> = Extract<Dependencies, OptionalSourceNamesInScope<Available>> extends never ? false : true
+> = true extends (
+  Dependencies extends keyof Available ? Available[Dependencies]["mode"] extends "optional" ? true : false : false
+) ? true : false
 
 /** Sort direction accepted by `orderBy(...)`. */
 export type OrderDirection = QueryAst.OrderDirection

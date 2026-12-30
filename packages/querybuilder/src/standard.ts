@@ -63,7 +63,7 @@ export type { JsonArrayOutput, JsonDb, JsonMutationResult, JsonObjectOutput, Jso
 export type { KeySegment, IndexSegment } from "./internal/json/path.js"
 export type { RenderedQuery } from "./internal/renderer.js"
 export type {
-  AddAvailable, AvailableAfterJoin, BooleanExpressionInput, DerivedLeafExpression, DerivedProjectionCompatiblePlan, DerivedTableCompatiblePlan,
+  AddAvailable, AvailableAfterJoin, CheckPhysicalNamesOfPlan, BooleanExpressionInput, DerivedLeafExpression, DerivedProjectionCompatiblePlan, DerivedTableCompatiblePlan,
   Plan, PlanRequirements, ProjectionRow, SelectionShape, TableFunctionSource, UnnestSource, ValuesInput, ValuesSource
 } from "./internal/query/plan-types.js"
 export type { EmptyContext, Context as PredicateContext } from "./internal/predicate/context.js"

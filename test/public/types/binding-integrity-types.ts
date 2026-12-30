@@ -42,8 +42,21 @@ const rows = Pg.Schema.make("MyApp").pipe(Casing.withCasing("snake_case")).table
 const alias = Table.alias(items, "other")
 const line = Q.select({ id: rows.id }).pipe(Q.from(rows))
 pg.render(line.pipe(Q.innerJoin(alias, Q.eq(rows.id, alias.id))))
+// @ts-expect-error Adding an ordinary alias must preserve earlier physical names.
+line.pipe(Q.crossJoin(alias), Q.crossJoin(items))
 // @ts-expect-error Both sources render the same identifier.
 line.pipe(Q.innerJoin(items, Q.eq(rows.id, items.id)))
+
+// The source name can vary even when its emitted spelling cannot.
+declare const capitalized: boolean
+const folded = Table.make(capitalized ? "Foo" : "foo", { id: Column.int() }).pipe(Casing.withCasing("snake_case"))
+const upper = Table.make("FOO", { id: Column.int() }).pipe(Casing.withCasing("PascalCase"))
+const lower = Table.make("FOO", { id: Column.int() }).pipe(Casing.withCasing("snake_case"))
+const base = Q.select({ one: Q.literal(1) }).pipe(Q.from(folded))
+base.pipe(Q.crossJoin(upper))
+base.pipe(Q.leftJoin(upper, true))
+// @ts-expect-error Both logical alternatives render as foo, which collides with the second source.
+base.pipe(Q.crossJoin(lower))
 
 const first = Symbol(), second = Symbol()
 const d = Q.scoped(q.pipe(Q.as("tmp")), first)

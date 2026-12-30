@@ -787,7 +787,7 @@ export type ClauseSource<Source extends FromInput> =
             : never,
           Source[typeof Table.TypeId] extends { readonly kind: "alias"; readonly fields: infer F }
             ? Source extends { readonly __effect_qb_owner__: symbol } ? Source[typeof Plan.TypeId]["selection"]
-              : AliasColumns<F, Source[typeof Plan.TypeId]["selection"]>
+              : AliasColumns<F, true extends NeedsBoundColumn<F[keyof F]> ? Source[typeof Plan.TypeId]["selection"] : never>
             : Source[typeof Plan.TypeId]["selection"],
           Source[typeof Table.TypeId] extends { readonly kind: "alias" } ? Source[typeof Table.TypeId]["name"]
             : Casing.Name<Casing.Of<Source>, "tables", Source[typeof Table.TypeId]["baseName"]>,
@@ -822,7 +822,7 @@ export type ClausePresenceWitnessKeys<Source extends CoreQuery.SourceLike> =
 export type SourceDialectConstraint<
   CurrentSource extends CoreQuery.SourceLike,
   Dialect extends string
-> = [CoreQuery.SourceDialectOf<CurrentSource>] extends [never]
+> = [Dialect] extends ["standard"]
   ? unknown
   : Exclude<CoreQuery.SourceDialectOf<CurrentSource>, Dialect | "standard"> extends never
     ? unknown
@@ -978,9 +978,21 @@ export type JoinIssue<P, S> = S extends SourceBinding
 type Emitted<B> = B extends { readonly physical: infer Name extends string } ? string extends Name ? never : Name
   : B extends { readonly name: infer Name extends string } ? string extends Name ? never : Name : never
 
+// In a chain of ordinary aliases all physical names are already keys
+// of Available. Custom casing, a broad key or a plan without this proof
+// requires the full lookup across the bindings in scope.
+export type CheckPhysicalNames<Source extends CoreQuery.SourceLike> =
+  TableBinding<Source> extends { readonly physical: infer Physical; readonly name: infer Name }
+    ? [Physical, Name] extends [Name, Physical] ? false : true
+    : true
+
+type EmittedNames<Input extends CoreQuery.Plan.Any, A extends Record<string, Plan.AnySource> = CoreQuery.AvailableOfPlan<Input>> =
+  true extends CoreQuery.CheckPhysicalNamesOfPlan<Input> ? A[keyof A]["_physicalName"]
+    : string extends keyof A ? A[keyof A]["_physicalName"] : keyof A
+
 export type DistinctSource<Input extends CoreQuery.Plan.Any, Source, Name = Emitted<TableBinding<Source>>> =
   [Name] extends [never] ? unknown
-  : true extends (Name extends CoreQuery.AvailableOfPlan<Input>[keyof CoreQuery.AvailableOfPlan<Input>]["_physicalName"]
+  : true extends (Name extends EmittedNames<Input>
       ? true : false) ? never : unknown
 
 export type SelectFromConstraint<
@@ -1019,7 +1031,8 @@ export type SelectFromResult<
   CoreQuery.StatementOfPlan<PlanValue>,
   CoreQuery.MutationTargetOfPlan<PlanValue>,
   CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-  CoreQuery.FactsOfPlan<PlanValue>
+  CoreQuery.FactsOfPlan<PlanValue>,
+  CheckPhysicalNames<CurrentSource>
 >
 
 export type UpdateFromResult<

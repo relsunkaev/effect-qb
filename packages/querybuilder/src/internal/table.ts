@@ -91,16 +91,15 @@ type FieldPolicy<Column extends AnyColumnDefinition> =
 // The parameter already infers Fields. Keep validation a guard so inference
 // can skip expanding the inline option maps when checking plain tables.
 type NonEmptyFieldMap<Fields extends TableFieldMap, Name extends string = string, SchemaName extends string | undefined = string | undefined> =
-  [
-    string extends keyof Fields ? unknown :
+  (
     keyof Fields extends symbol ? never :
-    "" extends keyof Fields ? never :
+    "" extends keyof Fields ? string extends keyof Fields ? unknown : never :
     [Multiple<InlinePrimaryKeyKeys<Fields>>] extends [never]
       ? FieldPolicy<Fields[keyof Fields]> extends "simple" ? unknown
         : FieldPolicy<Fields[keyof Fields]> extends "inline" ? ValidInlineNames<Fields, Name, SchemaName>
         : FieldPolicy<Fields[keyof Fields]> extends "computed" ? ValidGeneratedFields<Fields, Name, SchemaName> : never
       : never
-  ] extends [never] ? never : unknown
+  ) extends never ? never : unknown
 
 type LiteralName<Spec> = Spec extends { readonly name: infer Name extends string }
   ? string extends Name ? never : Name
@@ -757,7 +756,7 @@ const tableProperties = ["columns", "schemas", "pipe"] as const
 type TableProperty = typeof tableProperties[number]
 type DirectColumns<Name extends string, Fields extends TableFieldMap, SchemaName extends string | undefined, BaseName extends string> = {
   readonly [K in keyof Fields as K extends TableProperty ? never : K]:
-    BoundColumnFrom<Fields[K], Name, K & string, BaseName, SchemaName>
+    BoundColumns<Name, Fields, SchemaName, BaseName>[K]
 }
 
 export type TableDefinition<

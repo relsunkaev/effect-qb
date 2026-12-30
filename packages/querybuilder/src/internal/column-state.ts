@@ -570,6 +570,11 @@ export type BrandState<Id> = [Id] extends [never] ? {} : {
   readonly metadata: { readonly keyBrand?: Id }
 }
 
+// JSON columns require a variant. Other columns can skip the structural
+// comparison with a JSON expression each time they are rebound.
+type BoundAccess<Db extends Expression.DbType.Any, Bound> =
+  "variant" extends keyof Db ? WithJsonPathAccess<Bound> : Bound
+
 /** Rebinds a generic column definition to a specific table and key. */
 export type BoundColumnFrom<
   Column extends AnyColumnDefinition,
@@ -578,7 +583,7 @@ export type BoundColumnFrom<
   BaseTableName extends string = TableName,
   SchemaName extends string | undefined = string | undefined,
   Id = IdentityOf<Column, TableName, ColumnName, SchemaName, BaseTableName>
-> = WithJsonPathAccess<BoundColumn<
+> = BoundAccess<ColumnStateOf<Column>["dbType"], BoundColumn<
   BrandedValue<SelectType<Column>, Id>,
   BrandedValue<InsertType<Column>, Id>,
   BrandedValue<UpdateType<Column>, Id>,

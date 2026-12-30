@@ -21,6 +21,7 @@ import type {
   ForeignColumn,
   JoinIssue,
   DistinctSource,
+  CheckPhysicalNames,
   TableBinding,
   FromInput,
   FromPlan,
@@ -344,7 +345,8 @@ export type CrossJoinResult<PlanValue extends CoreQuery.Plan.Any, Source extends
     CoreQuery.StatementOfPlan<PlanValue>,
     CoreQuery.MutationTargetOfPlan<PlanValue>,
     CoreQuery.InsertSourceStateOfPlan<PlanValue>,
-    CoreQuery.FactsOfPlan<PlanValue>
+    CoreQuery.FactsOfPlan<PlanValue>,
+    CoreQuery.CheckPhysicalNamesOfPlan<PlanValue> | CheckPhysicalNames<Source>
   > : never : never
 
 export type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> =
@@ -417,7 +419,8 @@ interface JoinBranch<
       ? AssumeFactsTrue<CoreQuery.FactsOfPlan<PlanValue>,
           CoreQuery.ResultPredicate<CoreQuery.StatementOfPlan<PlanValue>, CoreQuery.MutationTargetOfPlan<PlanValue>, Predicate>
         >
-      : Kind extends "right" | "full" ? FactsOfFormula<Filters<CoreQuery.AssumptionsOfPlan<PlanValue>>> : CoreQuery.FactsOfPlan<PlanValue>
+      : Kind extends "right" | "full" ? FactsOfFormula<Filters<CoreQuery.AssumptionsOfPlan<PlanValue>>> : CoreQuery.FactsOfPlan<PlanValue>,
+    CoreQuery.CheckPhysicalNamesOfPlan<PlanValue> | CheckPhysicalNames<Source>
   >
 }
 

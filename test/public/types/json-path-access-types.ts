@@ -175,8 +175,8 @@ type OptionalProfileRuntime = Scalar.RuntimeOf<typeof optionalProfile>
 
 type _OptionalProfileRuntime = Expect<IsExact<OptionalProfileRuntime, {
   readonly name: string
-  readonly legacyName?: string | undefined
-  readonly legacySlug?: string | undefined
+  readonly legacyName?: string
+  readonly legacySlug?: string
 } | null>>
 
 Q.update(optionalDocs, {
