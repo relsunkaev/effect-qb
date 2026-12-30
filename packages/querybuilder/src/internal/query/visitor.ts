@@ -2,6 +2,7 @@ import * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
 import * as Table from "../table.js"
 import * as Ast from "./ast.js"
+import { collectRequirements, type SqlFeature } from "./requirements.js"
 import type { Plan, SourceLike } from "./plan.js"
 
 type QueryAst = Ast.Ast<Record<string, unknown>, string, Ast.QueryStatement>
@@ -67,6 +68,8 @@ export interface QueryScope {
 }
 
 export interface QueryVisitor {
+  /** Collect statement features only when traversing a full query. */
+  readonly requirements?: Set<SqlFeature>
   readonly statement?: (scope: QueryScope, plan: Plan.Any) => void
   readonly source?: (scope: QueryScope, clause: SourceClause, role: SourceRole, structured: Source | undefined) => void
   readonly cte?: (scope: QueryScope, cte: Cte) => void
@@ -90,7 +93,7 @@ export const expressionChildren = (
   expression: (value: Expression.Any | undefined, windowCall?: boolean) => void,
   subquery: (query: ExpressionAst.Subquery) => void
 ): void => {
-  if (node.kind === "literal" || node.kind === "parameter") return
+  if (node.kind === "column" || node.kind === "literal" || node.kind === "parameter") return
   if ("left" in node) expression(node.left)
   if ("right" in node) expression(node.right)
   if ("plan" in node) subquery(node)
@@ -195,6 +198,7 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
       for (const assignment of values ?? []) expression(assignment.value)
     }
 
+    if (visitor.requirements) collectRequirements(ast, visitor.requirements)
     visitor.statement?.(scope, plan)
     for (const { cte, owner } of definitions) {
       visitor.cte?.(owner, cte)

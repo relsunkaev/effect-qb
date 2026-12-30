@@ -14,6 +14,18 @@ export const runtimeTag = (dbType: DbType.Any): DbType.Any["runtime"] => {
   return dbType.runtime
 }
 
+export const primitiveTag = (schema: Schema.Top | undefined) =>
+  schema === Schema.Int || schema === Schema.Finite ? "number" :
+  schema === Schema.String ? "string" : schema === Schema.Boolean ? "boolean" : undefined
+
+// These exact built-in codecs have identical wire and application values.
+// Refined, transformed and annotated schemas always go through Effect.
+export const isPrimitiveValue = (schema: Schema.Top | undefined, value: unknown): boolean =>
+  schema === Schema.Int ? Number.isSafeInteger(value) :
+  schema === Schema.String ? typeof value === "string" :
+  schema === Schema.Boolean ? typeof value === "boolean" :
+  schema === Schema.Finite && Number.isFinite(value)
+
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 

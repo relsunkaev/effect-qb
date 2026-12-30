@@ -1,6 +1,6 @@
 import { isArray } from "../datatypes/guards.js"
 import * as Casing from "../casing.js"
-import { makeRequirements, statementCapability } from "./inspect-expression.js"
+import { makeRequirements } from "./inspect-expression.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import { projectionColumns, type ProjectionOrigin } from "../projection-model.js"
 import * as Expression from "../scalar.js"
@@ -9,7 +9,7 @@ import * as Table from "../table.js"
 import * as Ast from "./ast.js"
 import { incompleteInsert } from "./completeness.js"
 import type { Plan } from "./plan.js"
-import { supportedDialects, supportsFeature, type QueryCapability, type SqlFeature, type SupportedDialect } from "./requirements.js"
+import { statementCapability, supportedDialects, supportsFeature, type QueryCapability, type SqlFeature, type SupportedDialect } from "./requirements.js"
 import { expressionNode, visitQuery, type QueryScope } from "./visitor.js"
 
 /** A table reference, retaining aliases and schema identity across nested scopes. */
@@ -311,7 +311,7 @@ const standaloneRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature
   if (ast.ddl?.kind === "dropTable" && ast.ddl.ifExists) features.add("dropTableIfExists")
 }
 
-const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
+export const inspect = (plan: Plan.Any, visitor?: QueryVisitor, cache = false): QueryAnalysis => {
   const tables: TableAccess[] = []
   const reads = new Set<string>()
   const writes = new Set<string>()
@@ -332,6 +332,7 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
     ...features,
     statement(scope, current) {
       const { id, ast } = scope
+      if (ast.kind !== "select") cache = false
       visitor?.statement?.({ scope: id, statement: ast.kind })
       if (id !== 0) visitor?.subquery?.({ scope: id, statement: ast.kind })
       if (ast.kind === "insert" || ast.kind === "update" || ast.kind === "delete" || ast.kind === "merge" || ast.kind === "truncate") {
@@ -340,7 +341,6 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       dialect(current[RowSet.TypeId]?.dialect)
       capabilities.add(statementCapability[ast.kind])
       if (ast.kind === "select" && ast.lock) capabilities.add("locking")
-      features.statement(scope)
       standaloneRequirements(ast, requirements)
       missingInsert ??= incompleteInsert(scope)
       if (ast.kind === "truncate" || ast.kind === "update" || ast.kind === "delete") {
@@ -382,6 +382,8 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
       const source = clause.source as Table.AnyTable
       const metadata = source[Table.TypeId]
       if (!metadata) return
+      // A user-supplied naming function may return a different name on each call.
+      if (metadata.casing) cache = false
       dialect(source[RowSet.TypeId]?.dialect)
       const schemaName = metadata.schemaName ?? "public"
       const access = role === "source" ? "read" : statementCapability[ast.kind] === "ddl" ? "ddl" : "write"
@@ -441,7 +443,7 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
   }
   tables.forEach(Object.freeze)
   dependencies.forEach(Object.freeze)
-  return Object.freeze({
+  const report = Object.freeze({
     statement: plan[Ast.TypeId].kind, deterministicOrdering: deterministicOrdering(plan[Ast.TypeId]),
     tables: Object.freeze(tables), reads: Object.freeze([...reads]), writes: Object.freeze([...writes]),
     requirements: Object.freeze(required), dialects: Object.freeze(dialects),
@@ -450,10 +452,17 @@ const inspect = (plan: Plan.Any, visitor?: QueryVisitor): QueryAnalysis => {
     unboundedMutations: Object.freeze(unboundedMutations),
     ...(missingInsert && { incompleteInsert: missingInsert })
   })
+  if (cache) analyses.set(plan, report)
+  return report
 }
 
+// Share immutable public inspection reports. Execution and rendering inspect
+// their input directly and own the cache for that operation.
+const analyses = /*#__PURE__*/ new WeakMap<Plan.Any, QueryAnalysis>()
+
 /** Inspect the logical query without compiling SQL, invoking codecs or exposing bind values. */
-export const analyze = (plan: Plan.Any): QueryAnalysis => inspect(plan)
+export const analyze = (plan: Plan.Any): QueryAnalysis =>
+  analyses.get(plan) ?? inspect(plan, undefined, true)
 
 export const visit = (plan: Plan.Any, visitor: QueryVisitor): void => {
   inspect(plan, visitor)

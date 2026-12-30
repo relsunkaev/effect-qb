@@ -18,6 +18,8 @@ import type {
   QuantifiedComparisonOperator
 } from "./dsl-expression-types.js"
 import type { JsonDbOfExpression, JsonExpressionLike, JsonConversion, JsonValueExpression, JsonValueInput } from "./dsl-json-types.js"
+import { expressionNode } from "./visitor.js"
+import { isPrimitiveValue } from "../runtime/value.js"
 import { makeDialectColumn,makeDialectLiteral,type DialectLiteralExpression,type QueryDialectProfile } from "./literal.js"
 import * as CoreQuery from "./plan.js"
 
@@ -54,40 +56,21 @@ export const excludedColumn = <Dialect extends string>(dialect: Dialect) =>
     }, { kind: "excluded", columnName, tableName, schemaName, baseTableName, casing })
   }
 
-export const retargetLiteralExpression = (
-  value: Expression.Any,
-  target: Expression.Any
-): Expression.Any => {
-  const ast = (value as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
-  if (ast.kind !== "literal") {
-    return value
-  }
-  const targetState = target[Expression.TypeId]
+// Raw comparison operands inherit the other expression's codec. Construct
+// the aligned expression directly instead of discarding a literal schema.
+const alignedOperand = (value: CoreQuery.ExpressionInput, target: Expression.Any): Expression.Any => {
+  const ast = isExpressionValue(value) ? expressionNode(value) : { kind: "literal" as const, value }
+  if (ast.kind !== "literal") return value as Expression.Any
+  const original = isExpressionValue(value) ? value[Expression.TypeId] : undefined
+  const state = target[Expression.TypeId]
   return CoreQuery.makeExpression({
-    runtime: value[Expression.TypeId].runtime,
-    dbType: targetState.dbType,
-    runtimeSchema: targetState.runtimeSchema,
-    driverValueMapping: targetState.driverValueMapping,
-    nullability: value[Expression.TypeId].nullability,
-    dialect: targetState.dialect,
-    kind: "scalar",
-    dependencies: {}
+    runtime: original?.runtime,
+    dbType: state.dbType,
+    runtimeSchema: state.runtimeSchema,
+    driverValueMapping: state.driverValueMapping,
+    nullability: original?.nullability ?? (value === null ? "always" : "never"),
+    dialect: state.dialect
   }, ast)
-}
-
-export const alignBinaryPredicateExpressions = (
-  left: Expression.Any,
-  right: Expression.Any
-): readonly [Expression.Any, Expression.Any] => {
-  const leftAst = (left as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
-  const rightAst = (right as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
-  if (leftAst.kind === "literal" && rightAst.kind !== "literal") {
-    return [retargetLiteralExpression(left, right), right]
-  }
-  if (rightAst.kind === "literal" && leftAst.kind !== "literal") {
-    return [left, retargetLiteralExpression(right, left)]
-  }
-  return [left, right]
 }
 
 export const flattenVariadicBooleanExpressions = <
@@ -259,6 +242,7 @@ export const toMutationValueExpression = <Value>(
     if (candidate === null && columnState.nullability !== "never") {
       return null
     }
+    if (isPrimitiveValue(columnState.runtimeSchema, candidate)) return candidate
     const runtimeSchemaAccepts = columnState.runtimeSchema !== undefined &&
       (Schema.is(columnState.runtimeSchema) as (input: unknown) => boolean)(candidate)
     if (runtimeSchemaAccepts) {
@@ -436,6 +420,11 @@ export const bindPredicateBuilders = <D extends Profile>(
   profile: D,
   toExpression: (value: CoreQuery.ExpressionInput) => Expression.Any
 ) => {
+  const align = (left: CoreQuery.ExpressionInput, right: CoreQuery.ExpressionInput) => {
+    if (isExpressionValue(left) && expressionNode(left).kind !== "literal") return [left, alignedOperand(right, left)] as const
+    if (isExpressionValue(right) && expressionNode(right).kind !== "literal") return [alignedOperand(left, right), right] as const
+    return [toExpression(left), toExpression(right)] as const
+  }
   const buildBinaryPredicate = (
     left: CoreQuery.ExpressionInput,
     right: CoreQuery.ExpressionInput,
@@ -443,16 +432,13 @@ export const bindPredicateBuilders = <D extends Profile>(
     nullability: Expression.Nullability = "maybe",
     aggregation?: Expression.ScalarKind
   ): any => {
-    const [leftExpression, rightExpression] = alignBinaryPredicateExpressions(
-      toExpression(left),
-      toExpression(right)
-    )
+    const [leftExpression, rightExpression] = align(left, right)
     return CoreQuery.makeExpression({
       runtime: true,
       dbType: profile.boolDb,
       nullability,
       dialect: leftExpression[Expression.TypeId].dialect ?? rightExpression[Expression.TypeId].dialect,
-      kind: aggregation ?? CoreQuery.mergeAggregationManyRuntime([leftExpression, rightExpression]),
+      kind: aggregation ?? CoreQuery.mergeAggregationRuntime(leftExpression[Expression.TypeId].kind, rightExpression[Expression.TypeId].kind),
       dependencies: CoreQuery.mergeDependencies(
         leftExpression[Expression.TypeId].dependencies,
         rightExpression[Expression.TypeId].dependencies
@@ -464,11 +450,11 @@ export const bindPredicateBuilders = <D extends Profile>(
     values: readonly CoreQuery.ExpressionInput[],
     kind: ExpressionAst.VariadicKind
   ): Expression.Any => {
-    const expressions = values.map(toExpression)
-    const [head, ...tail] = expressions
-    const alignedExpressions = head !== undefined && (kind === "in" || kind === "notIn" || kind === "between")
-      ? [head, ...tail.map((value) => retargetLiteralExpression(value, head))]
-      : expressions
+    const alignTail = kind === "in" || kind === "notIn" || kind === "between"
+    const alignedExpressions: Expression.Any[] = []
+    for (const value of values) {
+      alignedExpressions.push(alignTail && alignedExpressions.length ? alignedOperand(value, alignedExpressions[0]!) : toExpression(value))
+    }
     return CoreQuery.makeExpression({
       runtime: true,
       dbType: profile.boolDb,

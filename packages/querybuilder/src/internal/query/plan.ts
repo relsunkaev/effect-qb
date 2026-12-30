@@ -57,16 +57,10 @@ export const makePlan = <
     readonly facts?: Facts
   } = {}
 ): QueryPlan<Selection, Required, Available, Dialect, Grouped, ScopedNames, Outstanding, Assumptions, Capabilities, Statement, Target, InsertState, Facts> => {
-  const plan = Object.create(PlanProto)
-  Object.defineProperty(plan, "pipe", {
-    configurable: true,
-    writable: true,
-    value: function(this: Pipeable) {
-      return pipeArguments(plan, arguments)
-    }
-  })
+  const plan = Object.create(PipeProto)
   plan[RowSet.TypeId] = state
-  plan[QueryAst.TypeId] = {
+  // Modifiers already pass a new complete AST. Only initial plans need defaults.
+  plan[QueryAst.TypeId] = ast.where && ast.having && ast.joins && ast.groupBy && ast.orderBy ? ast : {
     ...ast,
     where: ast.where ?? [],
     having: ast.having ?? [],
@@ -169,14 +163,7 @@ export const makeExpression = <
 ): Expression.Scalar<Runtime, Db, Nullable, Dialect, Kind, Deps, GroupKey> & {
   readonly [ExpressionAst.TypeId]: Ast
 } => {
-  const expression = Object.create(ExpressionProto)
-  Object.defineProperty(expression, "pipe", {
-    configurable: true,
-    writable: true,
-    value: function(this: Pipeable) {
-      return pipeArguments(expression, arguments)
-    }
-  })
+  const expression = Object.create(PipeProto)
   expression[Expression.TypeId] = {
     runtime: state.runtime,
     dbType: state.dbType,
@@ -191,29 +178,16 @@ export const makeExpression = <
   return expression
 }
 
-/**
- * Shared prototype for runtime expression values created by query helpers.
- *
- * These objects are intentionally minimal. They only need to support
- * `Pipeable.pipe(...)` plus the metadata stored under `Expression.TypeId`.
- */
-const ExpressionProto = {
-  pipe(this: Pipeable) {
-    return pipeArguments(this, arguments)
+// Most intermediate plans and operands are never piped. Bind on first
+// access so an extracted pipe still operates on its original receiver.
+const PipeProto = /*#__PURE__*/ Object.defineProperty({}, "pipe", {
+  get(this: Pipeable) {
+    const self = this
+    const pipe = function() { return pipeArguments(self, arguments) }
+    if (Object.isExtensible(self)) Object.defineProperty(self, "pipe", { configurable: true, writable: true, value: pipe })
+    return pipe
   }
-}
-
-/**
- * Shared prototype for runtime plan values created by query helpers.
- *
- * Query plans behave like other Effect-style pipeable values so builders can be
- * chained through `.pipe(...)`.
- */
-const PlanProto = {
-  pipe(this: Pipeable) {
-    return pipeArguments(this, arguments)
-  }
-}
+})
 
 /** Merges two expression dependency records into a single normalized record. */
 export const mergeDependencies = <
@@ -290,8 +264,11 @@ export const concreteDialect = (...dialects: readonly (string | undefined)[]): s
 // Snapshot all record fields (including getters), without treating class
 // methods or the prototype's constructor as SQL columns.
 export const sourceFields = <A>(row: Record<string, A>) => {
-  const names = new Set(Object.getOwnPropertyNames(row))
-  for (let proto = Object.getPrototypeOf(row); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+  const own = Object.getOwnPropertyNames(row)
+  const parent = Object.getPrototypeOf(row)
+  if (parent === Object.prototype || parent === null) return own.map(name => [name, row[name]!] as const)
+  const names = new Set(own)
+  for (let proto = parent; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
     for (const key of Object.getOwnPropertyNames(proto)) {
       const field = Object.getOwnPropertyDescriptor(proto, key)
       if (field && (field.get || typeof field.value !== "function")) names.add(key)
@@ -318,7 +295,12 @@ export const selectionMetadata = (selection: SelectionShape, dialect = "standard
     }
     // Keep the plan's structure stable even if a caller reuses and edits their
     // selection object. Expressions and their codecs retain their identity.
-    return Object.freeze(Object.fromEntries(sourceFields(value).map(([key, child]) => [key, visit(child)])))
+    const snapshot: Record<string, SelectionShape> = {}
+    for (const [key, child] of sourceFields(value)) {
+      if (key === "__proto__") Object.defineProperty(snapshot, key, { value: visit(child), enumerable: true })
+      else snapshot[key] = visit(child)
+    }
+    return Object.freeze(snapshot)
   }
   return { selection: visit(selection), required: [...required], dialect }
 }

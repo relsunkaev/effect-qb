@@ -34,8 +34,15 @@ export const renderMysqlMutationLockMode = (
   return mode === "ignore" ? " ignore" : " quick"
 }
 
-const outstandingSources = (required: unknown, available: object, added: readonly string[]) =>
-  [...new Set([...currentRequiredList(required), ...added])].filter(name => !Object.hasOwn(available, name))
+const outstandingSources = (required: unknown, available: object, added: readonly string[]) => {
+  if (!added.length && Array.isArray(required) && required.length <= 1) {
+    return required.filter(name => !Object.hasOwn(available, name))
+  }
+  if (Array.isArray(required) && !required.length && added.length === 1) {
+    return Object.hasOwn(available, added[0]!) ? [] : [added[0]!]
+  }
+  return [...new Set([...currentRequiredList(required), ...added])].filter(name => !Object.hasOwn(available, name))
+}
 
 export const makeWhere = (toExpression: (value: Query.PredicateInput) => Expression.Any) =>
   (predicate: Query.PredicateInput) =>

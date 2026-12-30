@@ -1,60 +1,10 @@
 import { hasSubtype, isArray, isComposite, isDomain } from "../datatypes/guards.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
-import { flattenSelection } from "../projections.js"
 import * as Table from "../table.js"
 import * as Ast from "./ast.js"
-import type { Plan } from "./plan.js"
-import type { QueryCapability, SqlFeature } from "./requirements.js"
-import { expressionNode, expressionWalker, type QueryScope, type QueryVisitor } from "./visitor.js"
-
-export const statementCapability = {
-  select: "read", set: "read",
-  insert: "write", update: "write", delete: "write", merge: "write", truncate: "write",
-  createTable: "ddl", createIndex: "ddl", dropTable: "ddl", dropIndex: "ddl", alterTable: "ddl",
-  transaction: "transaction", commit: "transaction", rollback: "transaction", savepoint: "transaction",
-  rollbackTo: "transaction", releaseSavepoint: "transaction"
-} as const satisfies Record<Ast.QueryStatement, QueryCapability>
-
-// PostgreSQL propagates row locks through FROM subqueries and lateral sources,
-// but not into a WITH definition or a subquery evaluated as an expression.
-const restrictsRowLock = (ast: QueryScope["ast"]): boolean => {
-  if (ast.kind === "set" || ast.distinct || ast.distinctOn?.length || ast.groupBy.length ||
-    ast.having.length || ast.joins.some(({ kind }) => kind === "left" || kind === "right" || kind === "full") ||
-    ast.orderBy.some(({ value }) => value[Expression.TypeId].kind !== "scalar") ||
-    flattenSelection(ast.select).some(({ expression }) => expression[Expression.TypeId].kind !== "scalar")) return true
-  const restricted = ({ source }: Ast.FromClause | Ast.JoinClause): boolean =>
-    typeof source === "object" && source !== null && "kind" in source &&
-    (source.kind === "derived" || source.kind === "lateral") && "plan" in source &&
-    restrictsRowLock((source.plan as Plan.Any)[Ast.TypeId])
-  return (ast.from !== undefined && restricted(ast.from)) || ast.joins.some(restricted)
-}
-
-const collectRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature>): void => {
-  if (ast.distinctOn?.length) features.add("distinctOn")
-  if (ast.lock) features.add(ast.kind === "select" ? "rowLocking" : "mysqlMutationModifier")
-  if (ast.kind === "select" && ast.lock && restrictsRowLock(ast)) features.add("extendedRowLocking")
-  if (ast.setBase && (ast.setBase as Plan.Any)[Ast.TypeId].lock) features.add("extendedRowLocking")
-  if (ast.joins.some((join) => join.kind === "full")) features.add("fullJoin")
-  if (ast.joins.some((join) => join.kind === "right")) features.add("rightJoin")
-  for (const operation of ast.setOperations ?? []) {
-    if ((operation.query as Plan.Any)[Ast.TypeId].lock) features.add("extendedRowLocking")
-    if (operation.kind !== "union") features.add(operation.all ? "setAll" : "setIntersection")
-  }
-  if (ast.kind === "merge") features.add("merge")
-  if (ast.conflict) {
-    features.add("insertConflict")
-    if (ast.conflict.target?.kind === "constraint") features.add("conflictConstraint")
-    if (ast.conflict.where || (ast.conflict.target?.kind === "columns" && ast.conflict.target.where)) features.add("conflictWhere")
-  }
-  if (ast.kind === "update" || ast.kind === "delete") {
-    if (ast.limit) features.add("mysqlMutationLimit")
-    if (ast.orderBy.length) features.add("mysqlMutationOrder")
-    if (ast.targets && ast.targets.length > 1) features.add(ast.kind === "update" ? "multiUpdate" : "multiDelete")
-    if (ast.joins.length || ast.fromSources?.length) features.add(ast.kind === "update" ? "joinedUpdate" : "joinedDelete")
-  }
-  if (statementCapability[ast.kind] === "write" && Object.keys(ast.select).length) features.add("returning")
-}
+import { statementCapability, type SqlFeature } from "./requirements.js"
+import { expressionNode, expressionWalker, type QueryVisitor } from "./visitor.js"
 
 const collectTypeExtensions = (extensions: Set<string>) => {
   const seen = new Set<Expression.DbType.Any>()
@@ -107,10 +57,8 @@ export const makeRequirements = () => {
         if (node.extension !== undefined) extensions.add(node.extension)
     }
   }
-  const visitor = {
-    statement({ ast }) {
-      collectRequirements(ast, requirements)
-    },
+  const visitor: Required<Pick<QueryVisitor, "requirements" | "cte" | "source" | "expression">> = {
+    requirements,
     cte(_, source) {
       if (statementCapability[source.plan[Ast.TypeId].kind as Ast.QueryStatement] === "write") requirements.add("modifyingCte")
     },
@@ -133,7 +81,7 @@ export const makeRequirements = () => {
     expression(_, value, node) {
       expression(value, node)
     }
-  } satisfies QueryVisitor
+  }
   return { requirements, extensions, visitor, expression, typeExtensions }
 }
 
