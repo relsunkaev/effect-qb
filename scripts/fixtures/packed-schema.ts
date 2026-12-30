@@ -20,8 +20,9 @@ export const archived = PgSchema.make("archive").table("accounts", {
 
 export const indexed = PgSchema.make("archive").table("indexed", {
   id: Column.int(),
+  slug: Column.text(),
   label: Column.text().pipe(Column.nullable)
-}, Index.make(t => t.label), PrimaryKey.make(t => t.id))
+}, Index.make(t => t.label), Unique.make(t => t.slug), PrimaryKey.make(t => t.id, PrimaryKey.named("indexed_pk")))
 
 export const nullableDocuments = Table.make("nullable_documents", {
   payload: Column.json(Profile).pipe(Column.nullable)

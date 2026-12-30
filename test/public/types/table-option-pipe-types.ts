@@ -42,7 +42,8 @@ const chainedMemberships = membershipsBase
 // One pipe call with several options types the same as one call per option.
 type _MultiOptionPipeMatchesChainedPipe = Assert<IsExact<typeof memberships, typeof chainedMemberships>>
 
-const schemaTable = Pg.Schema.make("company").table("memberships", fields)
+const company = Pg.Schema.make("company")
+const schemaTable = company.table("memberships", fields)
 const localCheck = Check.make("local", Query.literal(true)).pipe(Pg.Check.noInherit)
 const checked = schemaTable.pipe(localCheck, Index.make(t => t.role))
 const chained = schemaTable.pipe(localCheck).pipe(Index.make(t => t.role))
@@ -93,8 +94,76 @@ const chainedNine = Table.make("memberships", fields)
   .pipe(PrimaryKey.make((table) => table.userId))
 type _NineOptionsMatchChained = Assert<IsExact<typeof nine, typeof chainedNine>>
 
-// The conflict target must retain the whole tuple, including in a multi-option pipe.
 const row = { orgId: "org", userId: "user", role: "editor" }
+
+// Schema options infer the same table and constraint tuples in every position.
+const scoped = company.table("memberships", fields,
+  Index.make(t => t.note),
+  ForeignKey.make(t => t.orgId, () => organizations.id),
+  PrimaryKey.make(t => [t.orgId, t.userId], PrimaryKey.named("membership_pk")),
+  Unique.make(t => [t.orgId, t.role]),
+  localCheck
+)
+const scopedPipe = schemaTable.pipe(
+  Index.make(t => t.note),
+  ForeignKey.make(t => t.orgId, () => organizations.id),
+  PrimaryKey.make(t => [t.orgId, t.userId], PrimaryKey.named("membership_pk")),
+  Unique.make(t => [t.orgId, t.role]),
+  localCheck
+)
+type _ScopedOptionsMatchPipe = Assert<IsExact<typeof scoped, typeof scopedPipe>>
+const scopedChange: Table.UpdateOf<typeof scoped> = { role: "guest", note: null }
+// @ts-expect-error the named key still protects both columns
+const scopedKey: Table.UpdateOf<typeof scoped> = { userId: "new" }
+Query.upsert(scoped, row, ["orgId", "userId"])
+Query.upsert(scoped, row, ["role", "orgId"])
+// @ts-expect-error a partial unique tuple is not an arbiter
+Query.upsert(scoped, row, "role")
+Pg.Renderer.make().render(Query.createTable(scoped))
+// @ts-expect-error the last option still requires PostgreSQL
+Sq.Renderer.make().render(Query.createTable(scoped))
+
+const indexes = [Index.make((t: typeof schemaTable) => t.note), Index.make((t: typeof schemaTable) => t.role)] as const
+const lateKey = company.table("memberships", fields, ...indexes, ...indexes, ...indexes, ...indexes,
+  Check.make("non_empty", t => Query.neq(t.role, "")), PrimaryKey.make(t => t.userId))
+Query.upsert(lateKey, row, "userId")
+// @ts-expect-error keys after a spread are still excluded from updates
+const lateChange: Table.UpdateOf<typeof lateKey> = { userId: "new" }
+
+const dynamicIndexes = [...indexes]
+const namedKey = PrimaryKey.named("membership_pk")
+const afterSpread = company.table("memberships", fields, ...dynamicIndexes, PrimaryKey.make(t => t.userId, namedKey))
+Query.upsert(afterSpread, row, "userId")
+// @ts-expect-error the known key after a variable-length array is still read-only
+const spreadChange: Table.UpdateOf<typeof afterSpread> = { userId: "new" }
+// @ts-expect-error two variable-length spreads hide the key inside an array of possible options
+company.table("memberships", fields, ...dynamicIndexes, PrimaryKey.make(t => t.userId, namedKey), ...dynamicIndexes)
+// @ts-expect-error variable-length spreads cannot bypass column validation
+company.table("memberships", fields, ...dynamicIndexes, Table.option({ kind: "unique", columns: ["missing"] }))
+
+// @ts-expect-error named composite keys cannot include a nullable column
+company.table("memberships", fields, ...indexes, PrimaryKey.make(t => [t.orgId, t.note], PrimaryKey.named("bad_pk")))
+// @ts-expect-error raw key options cannot bypass nullability checks
+company.table("memberships", fields, ...indexes, Table.option({ kind: "primaryKey", columns: ["note"] }))
+// @ts-expect-error the third selector sees only local fields
+company.table("memberships", fields, Index.make(t => t.note), Index.make(t => t.role), Unique.make(t => t.missing))
+// @ts-expect-error a captured index must belong to this table
+company.table("memberships", fields, ...indexes, Index.make(() => organizations.id))
+// @ts-expect-error check predicates see the local table
+company.table("memberships", fields, ...indexes, Check.make("bad", t => Query.isNotNull(t.missing)))
+company.table("memberships", fields, ...indexes,
+  ForeignKey.make(t => [t.orgId, t.userId], () => [scoped.orgId, scoped.userId]))
+// @ts-expect-error a foreign key cannot refer to a missing local column
+company.table("memberships", fields, ...indexes, ForeignKey.make(t => t.missing, () => organizations.id))
+// @ts-expect-error both sides of a composite foreign key must have the same length
+company.table("memberships", fields, ...indexes, ForeignKey.make(t => [t.orgId, t.userId], () => organizations.id))
+declare const composite: boolean
+// @ts-expect-error every possible local selection must match the target arity
+schemaTable.pipe(ForeignKey.make(t => composite ? [t.orgId, t.userId] as const : t.orgId, () => organizations.id))
+// @ts-expect-error the local column is checked in table pipes too
+schemaTable.pipe(ForeignKey.make(t => t.missing, () => organizations.id))
+
+// The conflict target must retain the whole tuple, including in a multi-option pipe.
 Query.upsert(memberships, row, ["orgId", "role"])
 Query.upsert(chainedMemberships, row, ["role", "orgId"])
 const uniqueRole = membershipsBase.pipe(Unique.make(t => t.role))

@@ -95,6 +95,19 @@ export type TableColumn<Table extends SchemaTableDefinition> =
     : Table["columns"][Extract<keyof Table[typeof TypeId]["fields"], string>]
 export type AnyColumnSelection = AnyBoundColumn | readonly [AnyBoundColumn, ...AnyBoundColumn[]]
 export type SelectedColumns<Selection extends AnyColumnSelection> = ColumnSelectionNames<Selection>
+
+// Infer the target tuple from the local columns. Every branch of a
+// conditional selector must have the same arity.
+type ReferenceSelection<Local extends AnyColumnSelection, All extends AnyColumnSelection = Local> =
+  Local extends AnyColumnSelection
+    ? MatchingSelectionArityInput<All, Local> & (
+        Local extends readonly AnyBoundColumn[]
+          ? Local["length"] extends 1 ? AnyBoundColumn | readonly [AnyBoundColumn]
+            : { readonly [K in keyof Local]: AnyBoundColumn }
+          : AnyBoundColumn | readonly [AnyBoundColumn]
+      )
+    : never
+
 type MatchingSelectionArityInput<
   Left extends AnyColumnSelection,
   Right extends AnyColumnSelection
@@ -435,25 +448,42 @@ type ConflictArbitersFromOptions<Specs extends readonly TableOptionSpec[]> = {
   readonly [K in keyof Specs]: Specs[K] extends TableOptionSpec ? ConflictArbiterFromOption<Specs[K]> : never
 }[number]
 
-export type ValidateDeclaredOptions<
+// Peel off known options on both sides of a spread. A primary key inside
+// the variable part might be absent, so its update shape cannot be inferred.
+type VariableOptions<Options extends DeclaredTableOptions> =
+  Options extends readonly [unknown, ...infer Tail extends DeclaredTableOptions] ? VariableOptions<Tail>
+    : Options extends readonly [...infer Init extends DeclaredTableOptions, unknown] ? VariableOptions<Init>
+    : Options[number]
+
+type InvalidOption<Table extends SchemaTableDefinition, Spec> = Spec extends TableOptionSpec
+  ? OptionInputConstraint<Table, Spec> extends never ? Spec : never
+  : never
+
+type CheckOptions<Table extends SchemaTableDefinition, Options extends DeclaredTableOptions> =
+  [InvalidOption<Table, Options[number]["option"]>] extends [never]
+    ? number extends Options["length"]
+      ? "primaryKey" extends VariableOptions<Options>["option"]["kind"] ? never : unknown
+      : unknown
+    : never
+
+// Contextualize every selector with the table inferred from the fields.
+// Map only the tuple's literal positions so a generic numeric index cannot
+// hide that context while TypeScript infers the individual options.
+export type DeclaredOptionInputs<
   Table extends SchemaTableDefinition,
   Options extends DeclaredTableOptions
-> = {
-  readonly [K in keyof Options]: Options[K] extends TableOptionBuilderLike<infer Spec>
-    ? OptionInputTable<Table, Spec> extends never ? never : Options[K]
-    : never
-}
+> = PipeOption<TableOptionSpec, NoInfer<Table>>[] & {
+  [K in keyof Options & `${number}`]: Options[K]
+} & CheckOptions<Table, Options>
 
 export type ApplyDeclaredOptions<
   Table extends SchemaTableDefinition,
   Options extends DeclaredTableOptions
-> = Options extends readonly [infer Head, ...infer Tail]
-  ? Head extends TableOptionBuilderLike<infer Spec>
-    ? Tail extends DeclaredTableOptions
-      ? ApplyDeclaredOptions<ApplyOption<Table, Spec>, Tail>
-      : ApplyOption<Table, Spec>
+> = Options extends readonly [infer Head extends TableOptionBuilderLike, ...infer Tail extends DeclaredTableOptions]
+  ? ApplyDeclaredOptions<ApplyOption<Table, Head["option"]>, Tail>
+  : Options extends readonly [...infer Init extends DeclaredTableOptions, infer Last extends TableOptionBuilderLike]
+    ? ApplyOption<ApplyDeclaredOptions<Table, Init>, Last["option"]>
     : Table
-  : Table
 
 export type MissingSelfGeneric = "Missing `Self` generic - use `class Self extends Table.Class<Self>(...) {}`"
 
@@ -1701,18 +1731,18 @@ type ForeignKeySelectionSpec<LocalSelection extends AnyColumnSelection, TargetSe
 /** Declares a table-level foreign key. */
 export function foreignKey<
   Table extends SchemaTableDefinition,
-  LocalSelection extends TableColumnSelection<Table> = TableColumnSelection<Table>,
-  TargetSelection extends AnyColumnSelection = AnyColumnSelection
+  const LocalSelection extends TableColumnSelection<Table> = TableColumnSelection<Table>,
+  const TargetSelection extends AnyColumnSelection = AnyColumnSelection
 >(
   columns: ConcreteSelector<Table, LocalSelection>,
-  target: () => TargetSelection & MatchingSelectionArityInput<LocalSelection, TargetSelection>
-): TableOption<ForeignKeySelectionSpec<LocalSelection, TargetSelection>, Table>
+  target: () => TargetSelection & ReferenceSelection<LocalSelection>
+): SelectedOption<Table, ForeignKeySelectionSpec<LocalSelection, TargetSelection>>
 export function foreignKey<
-  LocalSelection extends AnyColumnSelection,
-  TargetSelection extends AnyColumnSelection
+  const LocalSelection extends AnyColumnSelection,
+  const TargetSelection extends AnyColumnSelection
 >(
   columns: (table: LooseTableSelection) => LocalSelection,
-  target: () => TargetSelection
+  target: () => TargetSelection & ReferenceSelection<LocalSelection>
 ): TableOption<ForeignKeySelectionSpec<LocalSelection, TargetSelection>, SelectionTable<LocalSelection>>
 export function foreignKey<
   Table extends SchemaTableDefinition,
