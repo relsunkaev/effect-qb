@@ -437,7 +437,7 @@ export interface Comparison<D extends Profile, K extends OrdinaryComparison, Mod
     right: R & NoInfer<
       ComparableColumns<L, R, D, K> extends true
         ? unknown
-        : ComparableInput<NoInfer<L>, NoInfer<R>, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
+        : ComparableInput<L, R, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
     >
   ): BinaryPredicateExpression<D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], L, R, K, Mode>
 }

@@ -149,8 +149,10 @@ export type ComparableGuard<
   NullDb extends Expression.DbType.Any,
   Operator extends string
 > = 0 extends (1 & Left) | (1 & Right) ? true
-  : DialectDbTypeOfInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer LeftDb extends Expression.DbType.Any
-    ? DialectDbTypeOfInput<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer RightDb extends Expression.DbType.Any
+  // Isolate database type inference for nested casts. The codec check
+  // still needs the original operands to distribute over literal unions.
+  : DialectDbTypeOfInput<NoInfer<Left>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer LeftDb extends Expression.DbType.Any
+    ? DialectDbTypeOfInput<NoInfer<Right>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer RightDb extends Expression.DbType.Any
       ? CanCompareDbTypes<LeftDb, RightDb, Dialect, Operator> extends true
         ? true
         : OperandCompatibilityError<Operator, LeftDb, RightDb, Dialect, "the same db type family">
