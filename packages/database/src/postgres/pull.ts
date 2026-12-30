@@ -1,4 +1,4 @@
-import type { BindingPattern, BindingRestElement, ExpressionStatement, ImportDeclaration, Program } from "oxc-parser"
+import type { BindingPattern, BindingRestElement, ExpressionStatement, Program, StaticImport } from "oxc-parser"
 import { isMember, parseSchemaSource, walkSource } from "../internal/schema-source.js"
 import type { FilterConfig } from "../internal/postgres-config.js"
 import type { DomainModel, ViewModel, SequenceModel } from "effect-qb/postgres/metadata"
@@ -1939,22 +1939,22 @@ const ensureImports = (filePath: string, contents: string): string => {
   const file = parseSchemaSource(filePath, contents)
   const missing = new Map(namespaces)
   const required = new Set(standardImports)
-  const canonical: Array<{ statement: ImportDeclaration; names: readonly string[] }> = []
+  const canonical: Array<{ statement: StaticImport; names: readonly string[] }> = []
   let cleaned = contents
-  for (const item of [...file.body].reverse()) {
-    if (item.type !== "ImportDeclaration" || item.importKind === "type") continue
+  for (const item of [...file.module.staticImports].reverse()) {
     const names: string[] = []
-    for (const entry of item.specifiers) {
-      const name = entry.local.name
-      if (entry.type === "ImportNamespaceSpecifier" && missing.get(name) === item.source.value) {
+    for (const { importName, localName, isType } of item.entries) {
+      if (isType) continue
+      const name = localName.value
+      if (importName.kind === "NamespaceObject" && missing.get(name) === item.moduleRequest.value) {
         missing.delete(name)
-      } else if (item.source.value === "effect-qb" && entry.type === "ImportSpecifier" &&
-          entry.importKind !== "type" && entry.imported.start === entry.local.start && standardImports.includes(name)) {
+      } else if (item.moduleRequest.value === "effect-qb" && importName.kind === "Name" &&
+          importName.start === localName.start && standardImports.includes(name)) {
         names.push(name)
         required.delete(name)
       }
     }
-    if (names.length && names.length === item.specifiers.length) canonical.push({ statement: item, names })
+    if (names.length && names.length === item.entries.length) canonical.push({ statement: item, names })
   }
   const lines = Array.from(missing, ([alias, module]) => `import * as ${alias} from "${module}"`)
   // Consolidate only when adding missing imports. Moving an already complete set
@@ -2242,7 +2242,7 @@ const renderDeclaredModule = (
   declarations: readonly string[],
   exportNames: readonly string[]
 ): string => {
-  const last = parseSchemaSource(filePath, original).body.at(-1)
+  const last = parseSchemaSource(filePath, original).program.body.at(-1)
   if (last?.type === "ExportNamedDeclaration" && last.exportKind !== "type" &&
       !last.source && !last.declaration && exportNames.length) {
     // Merge into a terminal local export list while preserving aliases, comments
@@ -2531,7 +2531,7 @@ export const planPostgresPullEffect = (
 
   const updates: PullFileUpdate[] = []
   for (const [filePath, plan] of filePlans) {
-    const sourceFile = parseSchemaSource(filePath, plan.original)
+    const sourceFile = parseSchemaSource(filePath, plan.original).program
     const usedIdentifiers = moduleBindings(sourceFile)
     for (const name of [...standardImports, ...namespaces.keys()]) usedIdentifiers.add(name)
     const syntheticAdditions = plan.additions.map(({ binding, model }, sourceIndex) => {

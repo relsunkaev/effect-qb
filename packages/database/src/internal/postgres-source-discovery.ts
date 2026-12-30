@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 import { glob } from "tinyglobby"
-import type { CallExpression, Expression, Program } from "oxc-parser"
+import type { CallExpression, Expression, Program, StaticImport } from "oxc-parser"
 import { isMember, parseSchemaSource, walkSource } from "./schema-source.js"
 
 import {
@@ -189,7 +189,7 @@ const validateNestedDiscoveryStatements = (
   }
 }
 
-const collectImportInfo = (program: Program): DiscoveryImportInfo | undefined => {
+const collectImportInfo = (statements: readonly StaticImport[]): DiscoveryImportInfo | undefined => {
   const imports: DiscoveryImportInfo = {
     postgresNamespaceAliases: new Set(),
     standardNamespaceAliases: new Set(),
@@ -199,20 +199,18 @@ const collectImportInfo = (program: Program): DiscoveryImportInfo | undefined =>
     schemaNamespaceAliases: new Set()
   }
   let found = false
-  for (const statement of program.body) {
-    if (statement.type !== "ImportDeclaration") continue
-    const module = statement.source.value
+  for (const { moduleRequest, entries } of statements) {
+    const module = moduleRequest.value
     const postgres = isPostgresModule(module)
     if (!postgres && !isStandardModule(module)) continue
     found = true
-    for (const specifier of statement.specifiers) {
-      const local = specifier.local.name
-      if (specifier.type === "ImportNamespaceSpecifier") {
+    for (const { importName, localName } of entries) {
+      const local = localName.value
+      if (importName.kind === "NamespaceObject") {
         if (postgres) imports.postgresNamespaceAliases.add(local)
         else imports.standardNamespaceAliases.add(local)
       }
-      if (specifier.type !== "ImportSpecifier") continue
-      const imported = specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value
+      const imported = importName.name
       if (postgres && (imported === "domain" || imported === "sequence" || imported === "View")) {
         imports.constructors.set(local, imported)
       } else if (!postgres && imported === "Table") {
@@ -232,9 +230,11 @@ const unwrapExport = (statement: Program["body"][number]) =>
     ? statement.declaration : statement
 
 const discoverInFile = (filePath: string, contents: string): readonly SourceDeclaration[] => {
-  const program = parseSchemaSource(filePath, contents)
-  const imports = collectImportInfo(program)
+  const file = parseSchemaSource(filePath, contents)
+  // Oxc decodes the tree on demand. Skip it for unrelated modules.
+  const imports = collectImportInfo(file.module.staticImports)
   if (!imports) return []
+  const program = file.program
   const schemaBuilders = new Set<string>()
   const declarations: SourceDeclaration[] = []
   for (const statement of program.body) {
