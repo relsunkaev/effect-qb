@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- `effectdb pull` generates typed PostgreSQL text search, pgvector, PostGIS, ltree, hstore and citext columns. Each file imports only the modules it uses.
 - Import PostgreSQL vector search, full-text search, PostGIS, ltree and hstore independently. Each module provides typed columns, expressions and result decoding.
 - Reuse relationship predicates with `effect-qb/relations` and check query plans with `effect-qb/lint`.
 - Stream typed rows to a PostgreSQL COPY driver with `effect-qb/postgres/copy` and compare case-insensitive text with `effect-qb/postgres/citext`.

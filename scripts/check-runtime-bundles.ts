@@ -155,6 +155,14 @@ export const verifyDatabaseBundles = async (packageDir: string) => {
     if (!target) throw new Error(`Missing effect-db entry: ${name}`)
     const file = Bun.file(join(packageDir, target))
     if (!await file.exists() || !file.size) throw new Error(`Missing effect-db bundle: ${target}`)
+    // The pull generator emits module names as source, never as imports of the CLI itself.
+    const source = (await file.text()).replace(/^#![^\n]*/, "")
+    const imports = new Bun.Transpiler({ loader: "js" }).scanImports(source)
+    for (const extension of postgresExtensions) {
+      if (imports.some(entry => entry.path === `effect-qb/postgres/${extension}`)) {
+        throw new Error(`effect-db ${target} loads the optional ${extension} module`)
+      }
+    }
     if (file.size > maximum) {
       throw new Error(`effect-db ${target} exceeds its runtime bundle budget: ${file.size} > ${maximum}`)
     }

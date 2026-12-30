@@ -11,6 +11,7 @@ export const readExtensions = (sql: SqlClient.SqlClient) => SqlSchema.findAll({
   Request: Schema.Struct({}),
   Result: Schema.Struct({
     name: Schema.String, schema_name: Schema.String, version: Schema.String,
+    type_names: Schema.NullOr(Schema.Array(Schema.String)),
     owner_kind: Schema.NullOr(Schema.Literals(["table", "view", "domain"])),
     owner_schema: Schema.NullOr(Schema.String), owner_name: Schema.NullOr(Schema.String)
   }),
@@ -18,6 +19,11 @@ export const readExtensions = (sql: SqlClient.SqlClient) => SqlSchema.findAll({
     with members as (
       select classid, objid, refobjid as extension_oid
       from pg_catalog.pg_depend where deptype = 'e' and refclassid = 'pg_extension'::regclass
+    ), member_types as (
+      select m.extension_oid, t.typnamespace, array_agg(t.typname::text order by t.typname) as names
+      from members m join pg_catalog.pg_type t on m.classid = 'pg_type'::regclass and m.objid = t.oid
+      where t.typtype = 'b'
+      group by m.extension_oid, t.typnamespace
     ), targets as (
       select * from members
       union all
@@ -42,10 +48,11 @@ export const readExtensions = (sql: SqlClient.SqlClient) => SqlSchema.findAll({
       select o.extension_oid, 'domain', t.typnamespace, t.typname
       from owners o join pg_catalog.pg_type t on t.oid = o.type_oid and t.typtype = 'd'
     )
-    select e.extname as name, n.nspname as schema_name, e.extversion as version,
+    select e.extname as name, n.nspname as schema_name, e.extversion as version, mt.names as type_names,
       d.kind as owner_kind, dn.nspname as owner_schema, d.name as owner_name
     from pg_catalog.pg_extension e
     join pg_catalog.pg_namespace n on n.oid = e.extnamespace
+    left join member_types mt on mt.extension_oid = e.oid and mt.typnamespace = e.extnamespace
     left join dependents d on d.extension_oid = e.oid
     left join pg_catalog.pg_namespace dn on dn.oid = d.namespace
     order by e.extname
@@ -54,7 +61,10 @@ export const readExtensions = (sql: SqlClient.SqlClient) => SqlSchema.findAll({
   const installed = new Map<string, Extension>()
   const references = new Map<string, string[]>()
   for (const row of rows) {
-    installed.set(row.name, { kind: "extension", name: row.name, schemaName: row.schema_name, version: row.version })
+    installed.set(row.name, {
+      kind: "extension", name: row.name, schemaName: row.schema_name, version: row.version,
+      ...(row.type_names ? { types: row.type_names } : {})
+    })
     if (!row.owner_kind || !row.owner_schema || !row.owner_name) continue
     const key = identity({ kind: row.owner_kind, schema: row.owner_schema, name: row.owner_name })
     const names = references.get(key) ?? []

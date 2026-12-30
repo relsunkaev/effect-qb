@@ -359,8 +359,10 @@ const readTypes = (
     select n.nspname as schema_name, t.typname as type_name, t.typtype::text as type_kind,
       e.enumlabel as enum_label,
       case when bn.nspname = 'pg_catalog' then format_type(t.typbasetype, t.typtypmod)
-           when b.typcategory = 'A' and element.oid is not null then format('%I.%I[]', bn.nspname, element.typname)
-           when b.oid is not null then format('%I.%I', bn.nspname, b.typname) end as base_type,
+           when b.oid is not null then
+             case when pg_catalog.pg_type_is_visible(coalesce(element.oid, b.oid))
+                  then format('%I.', bn.nspname) else '' end || format_type(t.typbasetype, t.typtypmod)
+           end || repeat('[]', greatest(t.typndims - 1, 0)) as base_type,
       not t.typnotnull as nullable,
       pg_get_expr(t.typdefaultbin, 0, true) as default_sql,
       con.conname as check_name, con.convalidated as validated, pg_get_expr(con.conbin, 0, true) as check_sql
@@ -369,7 +371,7 @@ const readTypes = (
     join selected_types s on s.oid = t.oid
     left join pg_enum e on e.enumtypid = t.oid
     left join pg_type b on b.oid = t.typbasetype
-    left join pg_type element on element.oid = b.typelem
+    left join pg_type element on element.oid = b.typelem and b.typcategory = 'A'
     left join pg_namespace bn on bn.oid = b.typnamespace
     left join pg_constraint con on con.contypid = t.oid and con.contype = 'c'
     where t.typtype in ('d', 'e') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
@@ -472,9 +474,10 @@ export const introspectPostgresSchema = (
           c.oid as table_oid,
           a.attnum as attnum,
           a.attname as column_name,
-          case when t.typcategory = 'A' and tn.nspname <> 'pg_catalog' and element.oid is not null
-               then format('%I.%I[]', tn.nspname, element.typname)
-               else format_type(a.atttypid, a.atttypmod) end as ddl_type,
+          -- format_type keeps the element's modifiers, e.g. vector(3)[].
+          case when t.typcategory = 'A' and tn.nspname <> 'pg_catalog' and pg_catalog.pg_type_is_visible(element.oid)
+               then format('%I.', tn.nspname) else '' end || format_type(a.atttypid, a.atttypmod)
+               || repeat('[]', greatest(a.attndims - 1, 0)) as ddl_type,
           t.typname as db_type_kind,
           tn.nspname as type_schema,
           t.typtype::text as type_kind,

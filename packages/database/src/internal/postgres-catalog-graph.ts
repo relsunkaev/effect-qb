@@ -78,6 +78,8 @@ export interface Extension {
   readonly name: string
   readonly schemaName: string
   readonly version: string
+  /** Base types owned by this extension in its installation schema. */
+  readonly types?: readonly string[]
 }
 
 export type CatalogModel = SchemaModel & {

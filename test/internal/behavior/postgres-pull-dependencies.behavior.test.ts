@@ -7,6 +7,7 @@ import * as Path from "effect/Path"
 import * as Schema from "effect/Schema"
 import { Column, Table } from "#standard"
 import * as Pg from "#postgres"
+import * as Catalog from "effect-db/postgres/catalog"
 import { toTableModel, type TableModel } from "effect-qb/postgres/metadata"
 import { planPostgresPullEffect, summarizePullPlanEffect } from "../../../packages/database/src/postgres/pull.js"
 
@@ -19,16 +20,42 @@ const table = (name: string, dependencies: readonly string[] = [], composite = f
   }))
 })
 
-const planFor = (tables: readonly TableModel[]) => Effect.runPromise(
+const planFor = (tables: readonly TableModel[], extensions?: readonly Catalog.Extension[]) => Effect.runPromise(
   planPostgresPullEffect("/workspace", { include: ["src/**/*.ts"] }, {
     declarations: [], bindings: [], model: { dialect: "postgres", enums: [], tables: [] }
-  }, { dialect: "postgres", enums: [], tables }).pipe(
+  }, { dialect: "postgres", enums: [], tables, extensions }).pipe(
     Effect.provide(FileSystem.layerNoop({ readFileString: () => Effect.succeed("") })),
     Effect.provide(Path.layer)
   )
 )
 
 const declarations = (source: string) => Array.from(source.matchAll(/(?:const|let) (\w+) = Table.make/g), (match) => match[1])
+
+test("pull requires evidence that the exact type belongs to the extension, including after a snapshot", async () => {
+  const embedding = (schema: string): TableModel => ({
+    ...table("Vector"),
+    columns: [{
+      name: "value", typeKind: "b", typeSchema: schema, dbTypeKind: "vector", ddlType: "vector(3)",
+      nullable: false, generated: false, hasDefault: false
+    }]
+  })
+  const installed = { kind: "extension", name: "vector", schemaName: "tools", version: "1" } as const
+  const vector = { ...installed, types: ["vector"] }
+  const model = Catalog.toModel(Catalog.decode(Catalog.encode(Catalog.fromModel({
+    dialect: "postgres", enums: [], tables: [embedding("tools")], extensions: [vector]
+  }))))
+  const typed = (await planFor(model.tables, model.extensions)).updates[0]!.after
+  expect(typed).toContain('import * as Vector_2 from "effect-qb/postgres/vector"')
+  expect(typed).toContain('Vector_2.make("tools").column(3)')
+  for (const [schema, ext] of [
+    ["other", vector], ["tools", installed], ["tools", { ...installed, types: ["halfvec"] }],
+    ["tools", { ...vector, name: "unrelated" }], ["Mixed Case", { ...vector, schemaName: "Mixed Case" }]
+  ] as const) {
+    const generic = (await planFor([embedding(schema)], [ext])).updates[0]!.after
+    expect(generic).not.toContain("effect-qb/postgres/vector")
+    expect(generic).toContain("Column.custom(")
+  }
+})
 
 test("pull preserves the pg_jsonschema function qualifier and schema document in a check", async () => {
   const docs = toTableModel(Table.make("docs", {

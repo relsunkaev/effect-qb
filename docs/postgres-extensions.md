@@ -18,6 +18,29 @@ For an extension installed outside PostgreSQL’s `search_path`, pass its
 schema to the module’s `make` function. Full-text search takes a text search
 configuration such as `"english"` instead.
 
+## Pull an existing schema
+
+`effectdb pull` imports the modules required by the columns in each schema
+file. A column of type `tools.vector(3)` becomes `Vector.make("tools").column(3)`.
+For PostGIS, the generated column keeps the shape and coordinate system
+through `Pg.Column.ddlType`. Extension arrays retain their declared dimensions
+and allow null elements. PostgreSQL does not enforce the declared array rank.
+
+Pull checks the type's extension membership before choosing a codec. It uses
+a custom column for unknown types and for extension schemas that require
+quoted names. A trigram index on ordinary text needs no special column import.
+
+Preview the file changes, apply them, then check for drift against the same
+database with these commands.
+
+```sh
+effectdb pull --dry-run
+effectdb pull
+effectdb push --dry-run
+```
+
+The final command should report `planned changes: none` for an unchanged schema.
+
 ## Search by similarity
 
 Install `pg_trgm` in your database through a migration. Import its query
