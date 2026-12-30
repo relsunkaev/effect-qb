@@ -414,7 +414,7 @@ const scalarColumns = new WeakMap<Expression.Any, ExpressionMetadata>()
 
 const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly ProjectionColumn[] => {
   const projections = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
-  validateProjections(projections)
+  validateProjections(projections, true)
   return Object.freeze(projections.map(({ path, expression, alias, presence }) => {
     const binding = { path: Object.freeze(path), alias, ...(presence && { presence }) }
     const state = expression[Expression.TypeId]

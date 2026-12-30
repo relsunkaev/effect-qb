@@ -74,21 +74,24 @@ export const flattenSelection = (
  * - duplicate decode paths
  * - conflicting prefix paths like `profile` and `profile.id`
  */
-export const validateProjections = (projections: readonly Projection[]): void => {
+export const validateProjections = (projections: readonly Projection[], fromSelection = false): void => {
   const seen = new Set<string>()
-  const pathKeys = new Set<string>()
+  // Object leaves already have unique, nonempty paths and cannot be prefixes.
+  const pathKeys = fromSelection ? undefined : new Set<string>()
   for (const projection of projections) {
     if (projection.path.length === 0) throw new Error("Projection path cannot be empty")
     if (seen.has(projection.alias)) {
       throw new Error(`Duplicate projection alias: ${projection.alias}`)
     }
     seen.add(projection.alias)
+    if (!pathKeys) continue
     const pathKey = pathKeyOf(projection.path)
     if (pathKeys.has(pathKey)) {
       throw new Error(`Duplicate projection path: ${formatProjectionPath(projection.path)}`)
     }
     pathKeys.add(pathKey)
   }
+  if (!pathKeys) return
   // Check only each path's ancestors instead of comparing every pair of columns.
   for (const { path } of projections) {
     for (let length = 1; length < path.length; length++) {

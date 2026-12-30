@@ -66,6 +66,17 @@ const assign = (row: Record<string, unknown>, column: Projection, value: unknown
   else setProjectionPath(row, column.path, value)
 }
 
+const sameLayout = (layout: readonly Projection[], columns: readonly Projection[]): boolean => {
+  if (layout.length !== columns.length) return false
+  for (let i = 0; i < layout.length; i++) {
+    const { alias, path } = layout[i]!
+    const column = columns[i]!
+    if (alias !== column.alias || path.length !== column.path.length) return false
+    for (let j = 0; j < path.length; j++) if (path[j] !== column.path[j]) return false
+  }
+  return true
+}
+
 /** Compile an immutable plan once. Rendering and driver policy remain invocation-local. */
 export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledProjection<Query.ResultRow<P>> => {
   const cached = projections.get(plan)
@@ -73,19 +84,30 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
   const columns = projectionColumns(plan)
   const grouped = columns.some(column => column.presence)
   const application = grouped ? applicationProjection(plan) : undefined
-  const byPath = new Map<string, ReturnType<typeof compileColumn>>()
-  for (const column of application?.columns ?? columns) byPath.set(pathKeyOf(column.path), compileColumn(column))
+  const decoders = (application?.columns ?? columns).map(compileColumn)
+  let byPath: Map<string, ReturnType<typeof compileColumn>> | undefined
   const layouts = new WeakMap<readonly Projection[], readonly BoundColumn[]>()
   const bind = (layout: readonly Projection[]): readonly BoundColumn[] => {
     const existing = layouts.get(layout)
     if (existing) return existing
-    validateProjections(layout)
-    if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
-    const bound = layout.map((projection) => {
-      const decoder = byPath.get(pathKeyOf(projection.path))
-      if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
-      return { projection, decoder }
-    })
+    // Built-in renderers preserve the validated selection order. Custom layouts
+    // can reorder columns and rename aliases, so resolve those by path.
+    let bound: BoundColumn[]
+    if (sameLayout(layout, columns)) {
+      bound = layout.map((projection, i) => ({ projection, decoder: decoders[i]! }))
+    } else {
+      validateProjections(layout)
+      if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
+      if (!byPath) {
+        byPath = new Map()
+        for (const decoder of decoders) byPath.set(pathKeyOf(decoder.column.path), decoder)
+      }
+      bound = layout.map(projection => {
+        const decoder = byPath!.get(pathKeyOf(projection.path))
+        if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
+        return { projection, decoder }
+      })
+    }
     if (grouped) bound.sort((a, b) => presenceOrder(a.decoder.column) - presenceOrder(b.decoder.column))
     layouts.set(layout, bound)
     return bound
