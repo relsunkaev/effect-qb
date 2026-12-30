@@ -10,10 +10,12 @@ import {
   applicationProjection, projectionColumns, projectionMetadata, resultOperands,
   type ProjectionColumn, type ProjectionMetadata
 } from "./projection-model.js"
-import { setProjectionPath, validateProjections, type Projection } from "./projections.js"
+import { pathKeyOf, setProjectionPath, validateProjections, type Projection } from "./projections.js"
+import { applicationType, nullableType } from "./result-schema.js"
 import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
 import { type DriverValueContext, fromDriverValue, hasDriverDecoder, isJsonDbType } from "./runtime/driver-value-mapping.js"
+import { isPrimitiveValue, primitiveTag, runtimeTag } from "./runtime/value.js"
 import { isJsonValue } from "./runtime/normalize.js"
 
 export type { ProjectionColumn, ProjectionOrigin } from "./projection-model.js"
@@ -71,7 +73,8 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
   const columns = projectionColumns(plan)
   const grouped = columns.some(column => column.presence)
   const application = grouped ? applicationProjection(plan) : undefined
-  const byPath = new Map((application?.columns ?? columns).map((column) => [JSON.stringify(column.path), compileColumn(column)]))
+  const byPath = new Map<string, ReturnType<typeof compileColumn>>()
+  for (const column of application?.columns ?? columns) byPath.set(pathKeyOf(column.path), compileColumn(column))
   const layouts = new WeakMap<readonly Projection[], readonly BoundColumn[]>()
   const bind = (layout: readonly Projection[]): readonly BoundColumn[] => {
     const existing = layouts.get(layout)
@@ -79,7 +82,7 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
     validateProjections(layout)
     if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
     const bound = layout.map((projection) => {
-      const decoder = byPath.get(JSON.stringify(projection.path))
+      const decoder = byPath.get(pathKeyOf(projection.path))
       if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
       return { projection, decoder }
     })
@@ -88,7 +91,6 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
     return bound
   }
   type Row = Query.ResultRow<P>
-  let schema: Schema.Codec<Row> | undefined
   let metadata: ProjectionMetadata | undefined
   // Per-column unions lose correlations between fields from the same set arm.
   const correlated = (resultOperands(plan)?.length ?? 0) > 1
@@ -108,7 +110,7 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
     columns,
     get metadata() { return metadata ??= projectionMetadata(columns) },
     get schema() {
-      return schema ??= (application ?? applicationProjection(plan)).schema as Schema.Codec<Row>
+      return (application ?? applicationProjection(plan)).schema as Schema.Codec<Row>
     },
     decode(rendered, row, options = {}) {
       return decode(rendered, bind(rendered.projections), row, options, options.rowOffset ?? 0)
@@ -122,10 +124,6 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
   projections.set(plan, Object.freeze(compiled))
   return compiled
 }
-
-/** Schema of an application's decoded query result row. No driver or renderer needed. */
-export const resultSchema = <P extends Query.Plan.Any>(plan: P): Schema.Codec<Query.ResultRow<P>> =>
-  compileProjection(plan).schema
 
 export const makeRowDecoder = <P extends Query.Plan.Any>(
   rendered: Renderer.RenderedQuery<Query.ResultRow<P>, string>,
@@ -219,17 +217,38 @@ export const formatRowDecodeError = (
   })}`
 }
 
+const prepareCodec = (codec: Schema.Top) => ({
+  accepts: Schema.is(codec),
+  decode: Schema.decodeUnknownExit(codec as Schema.Decoder<unknown>)
+})
+const codecs = new WeakMap<Schema.Top, ReturnType<typeof prepareCodec>>()
+
 const compileColumn = (column: ProjectionColumn) => {
-  const application = Schema.toType(column.codec)
+  const { dbType, codec } = column
+  const application = applicationType(codec)
+  let parser = codecs.get(codec)
+  if (!parser) {
+    parser = prepareCodec(codec)
+    codecs.set(codec, parser)
+  }
+  const tag = primitiveTag(codec)
+  // Only skip transport when this exact codec already proves the driver's
+  // normal form. Custom mappings and mismatched inputs use the full decoder.
+  const json = isJsonDbType(dbType)
+  const direct = !json && !("base" in dbType || "element" in dbType || "fields" in dbType) &&
+    !column.driverValueMapping && !dbType.driverValueMapping && column.nullability !== "always" &&
+    tag !== undefined && tag === runtimeTag(dbType)
   return {
+    direct,
     column,
-    json: isJsonDbType(column.dbType),
+    json,
     transformed: application.ast !== column.codec.ast,
-    accepts: Schema.is(column.codec),
-    decode: Schema.decodeUnknownExit(column.codec as Schema.Decoder<unknown>),
+    parser,
     // An SQL collation can equate different strings. Never return a value
     // outside the narrower application type promised by the query.
-    narrowed: column.resultSchema.ast === application.ast ? undefined : Schema.is(column.resultSchema)
+    narrowed: column.resultSchema.ast === application.ast ||
+      (direct && column.nullability === "maybe" && column.resultSchema === nullableType(application))
+      ? undefined : Schema.is(column.resultSchema)
   }
 }
 
@@ -259,7 +278,9 @@ const decodeRow = <Row>(
       throw makeRowDecodeError(rendered, column, rowIndex, row[alias], "schema",
         new Error("Decoded value does not match the query result schema"), value)
     }
-    assign(decoded, column.decoder.column, value)
+    const key = path[0]!
+    if (path.length === 1 && key !== "__proto__" && !column.decoder.column.presence) decoded[key] = value
+    else assign(decoded, column.decoder.column, value)
   }
   return decoded as Row
 }
@@ -307,7 +328,12 @@ const decodeValue = (
   raw: unknown,
   options: DecodeOptions
 ): unknown => {
-  const { column, json, transformed, accepts, decode } = bound.decoder
+  const { column, direct, json, transformed, parser } = bound.decoder
+  if (direct && isPrimitiveValue(column.codec, raw) &&
+      (options.driverMode === "normalized" || !(options.valueMappings ?? rendered.valueMappings))) {
+    return raw
+  }
+  const { accepts, decode } = parser
   let normalized = raw
   let driver: DriverValueContext | undefined
   if (options.driverMode !== "normalized") {

@@ -1,6 +1,7 @@
 import * as Exit from "effect/Exit"
 import * as Schema from "effect/Schema"
 import { valueKeyOfLiteral, type RuntimeContext } from "./predicate/runtime.js"
+import { primitiveTag } from "./runtime/value.js"
 import { isJsonDbType } from "./runtime/driver-value-mapping.js"
 import { hasTransformedJsonField } from "./runtime/schema.js"
 import type { ExpressionMetadata } from "./projection-model.js"
@@ -29,20 +30,43 @@ const jsonMatches = (value: unknown, path: readonly string[], allowed: ReadonlyS
   return value !== undefined && value !== null && allowed.has(valueKeyOfLiteral(String(value)))
 }
 
+// The same codec can back many columns and queries. Keep parameter-specific
+// filters local to the projection, outside these identity caches.
+const types = new WeakMap<Schema.Top, Schema.Top>()
+const nullable = new WeakMap<Schema.Top, Schema.Top>()
+
+export const applicationType = (codec: Schema.Top) => {
+  let value = types.get(codec)
+  if (!value) {
+    value = Schema.toType(codec)
+    types.set(codec, value)
+  }
+  return value
+}
+
+export const nullableType = (value: Schema.Top) => {
+  let schema = nullable.get(value)
+  if (!schema) {
+    schema = Schema.NullOr(value)
+    nullable.set(value, schema)
+  }
+  return schema
+}
+
 export const columnResultSchema = (
   column: ExpressionMetadata,
   key: string | undefined,
   facts: RuntimeContext,
+  nullability: ExpressionMetadata["nullability"],
   inherited?: Schema.Top
 ): Schema.Top => {
-  const { nullability } = column
   if (nullability === "always") return Schema.Null
   const json = isJsonDbType(column.dbType)
   // The application row is already decoded. Avoid repeating codec transformations.
-  const value = inherited ?? Schema.toType(column.codec)
+  const value = inherited ?? applicationType(column.codec)
   let schema: Schema.Top = value
-  if (nullability === "maybe") schema = Schema.NullOr(value)
-  else if (Schema.is(value)(null) && (!json || !Schema.is(column.codec)(null))) {
+  if (nullability === "maybe") schema = nullableType(value)
+  else if ((inherited || !primitiveTag(column.codec)) && Schema.is(value)(null) && (!json || !Schema.is(column.codec)(null))) {
     schema = value.check(Schema.makeFilter((input) => input !== null))
   }
   if (key === undefined) return schema

@@ -185,12 +185,10 @@ const applyEqColumn = (context: MutableContext, left: string, right: string): vo
     return
   }
   if (leftValue === undefined && rightValue !== undefined) {
-    addNonNull(context, left)
     addEqLiteral(context, left, rightValue)
     return
   }
   if (leftValue !== undefined && rightValue === undefined) {
-    addNonNull(context, right)
     addEqLiteral(context, right, leftValue)
     return
   }
@@ -331,9 +329,17 @@ export const analyzeFormula = (formula: PredicateFormula): RuntimeContext =>
 const astOf = (value: Expression.Any): ExpressionAst.Any =>
   (value as AstBackedExpression)[ExpressionAst.TypeId]
 
+const columnKeys = new WeakMap<ExpressionAst.ColumnNode, string>()
+
 const columnKeyOfExpression = (value: Expression.Any): string | undefined => {
   const ast = astOf(value)
-  return ast.kind === "column" ? columnPredicateKey(ast.tableName, ast.columnName) : undefined
+  if (ast.kind !== "column") return
+  let key = columnKeys.get(ast)
+  if (key === undefined) {
+    key = columnPredicateKey(ast.tableName, ast.columnName)
+    columnKeys.set(ast, key)
+  }
+  return key
 }
 
 const sameDbType = (left: Expression.DbType.Any, right: Expression.DbType.Any): boolean =>
@@ -575,12 +581,6 @@ export const contradictsFormula = (assumptions: PredicateFormula, formula: Predi
 
 export const impliesFormula = (assumptions: PredicateFormula, formula: PredicateFormula): boolean =>
   analyzeFormula(andFormula(assumptions, notFormula(formula))).contradiction
-
-export const guaranteedNonNullKeys = (assumptions: PredicateFormula): ReadonlySet<string> =>
-  analyzeFormula(assumptions).nonNullKeys
-
-export const guaranteedNullKeys = (assumptions: PredicateFormula): ReadonlySet<string> =>
-  analyzeFormula(assumptions).nullKeys
 
 export const guaranteedSourceNames = (assumptions: PredicateFormula): ReadonlySet<string> =>
   analyzeFormula(assumptions).sourceNames

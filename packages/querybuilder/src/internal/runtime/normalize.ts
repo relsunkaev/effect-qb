@@ -194,7 +194,11 @@ export const isJsonValue = (value: unknown): boolean => {
         for (const item of value) if (!isJsonValue(item)) return false
         return true
       }
-      return isPlainRecord(value) && Object.values(value).every(isJsonValue)
+      if (!isPlainRecord(value)) return false
+      for (const key in value) {
+        if (Object.hasOwn(value, key) && !isJsonValue(value[key])) return false
+      }
+      return true
     default:
       return false
   }

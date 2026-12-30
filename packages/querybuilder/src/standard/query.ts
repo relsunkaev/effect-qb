@@ -136,7 +136,7 @@ export {
 } from "../internal/analytics.js"
 
 export { allowAllRows, union_query_capabilities } from "../internal/query/plan.js"
-export { resultSchema } from "../internal/row-decoder.js"
+export { resultSchema } from "../internal/projection-model.js"
 export {
   analyze,
   visit,

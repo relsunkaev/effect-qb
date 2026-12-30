@@ -7,7 +7,7 @@ import { jsonMergeOperandNullability } from "./json/merge.js"
 import { isExpression } from "./json/path-operation.js"
 import type { StoredOf } from "./json/storage.js"
 import type { PredicateFormula } from "./predicate/formula.js"
-import { analyzeFormula, assumeFormulaTrue, caseResults, formulaOfExpression, hideBindings, predicateKeyOfExpression, trueFormula, type RuntimeContext } from "./predicate/runtime.js"
+import { assumeFormulaTrue, caseResults, formulaOfExpression, hideBindings, predicateKeyOfExpression, trueFormula } from "./predicate/runtime.js"
 import { hasPresence } from "./presence.js"
 import { columnResultSchema } from "./result-schema.js"
 import { flattenSelection, validateProjections, type Projection } from "./projections.js"
@@ -16,6 +16,7 @@ import * as Query from "./query/plan.js"
 import type { SqlFeature } from "./query/requirements.js"
 import * as RowSet from "./row-set.js"
 import { resultTypes, setOperands } from "./runtime/branch-type.js"
+import { primitiveTag } from "./runtime/value.js"
 import { expressionRuntimeSchema, runtimeSchemaForDbType } from "./runtime/schema.js"
 
 /** Logical source of a result column. Column references retain their SQL binding name. */
@@ -60,7 +61,6 @@ export interface ProjectionScope extends ImplicationScope {
     readonly scope: ProjectionScope
     readonly local: Readonly<Record<string, RowSet.Source>>
   } | undefined
-  readonly facts: RuntimeContext
   readonly nullabilityOf: (value: Expression.Any) => Expression.Nullability
   readonly branches: (ast: ExpressionAst.CaseNode) => readonly CaseResult[]
   readonly source: (value: Expression.Any) => ProjectionColumn | undefined
@@ -79,14 +79,12 @@ export const projectionScope = (
   window?: ProjectionScope,
   parent?: ProjectionScope["parent"]
 ): ProjectionScope => {
-  let facts: RuntimeContext | undefined
   let cases: Map<ExpressionAst.CaseNode, readonly CaseResult[]> | undefined
   let correlated: Map<Query.Plan.Any, readonly ProjectionColumn[]> | undefined
   const scope: ProjectionScope = {
     ...resolveImplicationScope(available, assumptions),
     window,
     parent,
-    get facts() { return facts ??= analyzeFormula(scope.assumptions) },
     nullabilityOf: (value) => effectiveNullability(value, scope),
     source: (value) => {
       const ast = astOf(value)
@@ -380,6 +378,7 @@ const describe = <Binding extends object>(
         column,
         ast && predicateKeyOfExpression(expression),
         scope.facts,
+        column.nullability,
         scope.source(expression)?.resultSchema
       )
     },
@@ -411,12 +410,28 @@ export function describeExpression(expression: Expression.Any): ExpressionMetada
   return metadata
 }
 
+const scalarColumns = new WeakMap<Expression.Any, ExpressionMetadata>()
+
 const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly ProjectionColumn[] => {
   const projections = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
   validateProjections(projections)
-  return Object.freeze(projections.map(({ path, expression, ...binding }) =>
-    describe(expression, scope, { ...binding, path: Object.freeze(path) })
-  ))
+  return Object.freeze(projections.map(({ path, expression, alias, presence }) => {
+    const binding = { path: Object.freeze(path), alias, ...(presence && { presence }) }
+    const state = expression[Expression.TypeId]
+    // Ordinary table columns share their codec and origin across queries.
+    // Resolve nullability and predicate filters in this plan's own scope.
+    if (astOf(expression)?.kind === "column" && !inherited.has(state) && primitiveTag(state.runtimeSchema)) {
+      let base = scalarColumns.get(expression)
+      if (!base) {
+        base = { ...describeExpression(expression) }
+        scalarColumns.set(expression, base)
+      }
+      const nullability = scope.nullabilityOf(expression)
+      const resultSchema = columnResultSchema(base, predicateKeyOfExpression(expression), scope.facts, nullability)
+      return Object.freeze({ ...base, ...binding, nullability, resultSchema })
+    }
+    return describe(expression, scope, binding)
+  }))
 }
 
 /** Used by both derived sources and executors. Never retains rendered SQL or invocation params. */
@@ -436,10 +451,26 @@ export const projectionColumns = (plan: Query.Plan.Any): readonly ProjectionColu
  * compiled column. A presence check adds evidence only inside its own object,
  * so derived SQL columns and siblings retain their outer nullability.
  */
-export const applicationProjection = (plan: Query.Plan.Any): {
+interface ApplicationProjection {
   readonly columns: readonly ScopedColumn[]
   readonly schema: Schema.Top
-} => {
+}
+
+const applications = /*#__PURE__*/ new WeakMap<Query.Plan.Any, ApplicationProjection>()
+
+/** The decoded row schema is also available without compiling a driver decoder. */
+export const resultSchema = <P extends Query.Plan.Any>(plan: P): Schema.Codec<Query.ResultRow<P>> =>
+  applicationProjection(plan).schema as Schema.Codec<Query.ResultRow<P>>
+
+export const applicationProjection = (plan: Query.Plan.Any): ApplicationProjection => {
+  const cached = applications.get(plan)
+  if (cached) return cached
+  const result = buildApplicationProjection(plan)
+  applications.set(plan, result)
+  return result
+}
+
+const buildApplicationProjection = (plan: Query.Plan.Any): ApplicationProjection => {
   const operands = resultOperands(plan)
   if (operands) {
     const branches = operands.map(applicationProjection)
