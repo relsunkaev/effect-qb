@@ -1,9 +1,8 @@
 # Parsing schema files in effect-db
 
 The CLI uses [oxc-parser](https://oxc.rs/docs/guide/usage/parser) to read
-JavaScript and TypeScript syntax. The workspace uses `tsgo` to typecheck
-and emit declarations. The root development dependency on `typescript`
-supplies compiler traces for query benchmarks.
+JavaScript and TypeScript syntax. The workspace uses `tsgo` for type checks,
+declaration output and query benchmark traces.
 
 ## How the CLI uses source files
 
