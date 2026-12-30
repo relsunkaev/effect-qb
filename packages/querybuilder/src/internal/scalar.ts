@@ -51,6 +51,8 @@ export declare namespace DbType {
     readonly family?: string
     readonly runtime?: RuntimeTag
     readonly compareGroup?: string
+    /** False when equal strings can have different spellings, as with citext. */
+    readonly exactStringEquality?: boolean
     readonly castTargets?: readonly string[]
     readonly implicitTargets?: readonly string[]
     readonly traits?: DatatypeTraits

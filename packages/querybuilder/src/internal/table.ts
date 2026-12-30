@@ -526,6 +526,13 @@ export type { NonEmptyFieldMap }
 export type NonEmptySchemaNameInput<Value extends string | undefined> =
   Value extends string ? NonEmptyStringInput<Value> : Value
 
+// API members stay accessible even when a table includes a column of the same name.
+// Ordinary tables only expose their SQL name directly when no column shadows it.
+const tableProperties = ["columns", "schemas", "pipe"] as const
+type TableProperty = typeof tableProperties[number]
+type DirectColumns<Columns> = Extract<keyof Columns, TableProperty> extends never
+  ? Columns : Omit<Columns, TableProperty>
+
 export type TableDefinition<
   Name extends string,
   Fields extends TableFieldMap,
@@ -536,7 +543,7 @@ export type TableDefinition<
   CheckDialects extends string = string,
   BaseName extends string = Name
 > = TableOptionPipe<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects> & Pipeable & {
-  readonly name: Name
+  readonly name: "name" extends keyof Fields ? unknown : Name
   readonly columns: BoundColumns<Name, Fields, SchemaName, BaseName>
   readonly schemas: TableSchemas<Name, Fields, PrimaryKeyColumns> & AnyTableSchemas
   readonly [TypeId]: TableState<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects, BaseName>
@@ -548,7 +555,7 @@ export type TableDefinition<
   >
   readonly [OptionsSymbol]: readonly TableOptionSpec[]
   readonly [DeclaredOptionsSymbol]: readonly TableOptionSpec[]
-} & BoundColumns<Name, Fields, SchemaName, BaseName> & Plan.RowSet<
+} & DirectColumns<BoundColumns<Name, Fields, SchemaName, BaseName>> & Plan.RowSet<
     BoundColumns<Name, Fields, SchemaName, BaseName>,
     never,
     Record<Name, Plan.Source<Name, "required", TrueFormula>>,
@@ -557,7 +564,7 @@ export type TableDefinition<
 
 // Subclasses own name, length and prototype. Table metadata also has a
 // fixed set of static properties. All SQL fields stay available on .columns.
-const classProperties = ["name", "length", "prototype", "columns", "schemas", "tableName", "pipe"] as const
+const classProperties = ["name", "length", "prototype", "tableName", ...tableProperties] as const
 
 /**
  * Static class-based table definition.
@@ -978,6 +985,7 @@ const makeTable = <
   table[OptionsSymbol] = artifacts.normalizedOptions
   table[DeclaredOptionsSymbol] = declaredOptions
   for (const [key, value] of Object.entries(artifacts.columns)) {
+    if (tableProperties.some(property => property === key)) continue
     Object.defineProperty(table, key, {
       enumerable: true,
       value
@@ -1324,6 +1332,7 @@ export const alias = <
   aliased[OptionsSymbol] = table[OptionsSymbol]
   aliased[DeclaredOptionsSymbol] = table[DeclaredOptionsSymbol]
   for (const [key, value] of Object.entries(columns)) {
+    if (tableProperties.some(property => property === key)) continue
     Object.defineProperty(aliased, key, {
       enumerable: true,
       value

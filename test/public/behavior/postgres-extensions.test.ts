@@ -211,7 +211,13 @@ test("invalid type names, operator tokens, argument types and arity are rejected
   for (const operator of ["--", "a + b", "/*", "+-", "%;select", "x.y", ""]) {
     expect(() => Pg.Operator.binary({ operator, left: Type.text(), right: Type.text(), result: Type.boolean() })).toThrow("operator")
   }
-  for (const name of ["bad name", "text);", "x...", "uuid[]", ""]) {
+  const quoted = '"my.schema"."Token""ID"'
+  expect(Pg.Type.define({ name: quoted, schema: Schema.String }).kind).toBe(quoted)
+  const nameWithQuotes = (length: number) => '"' + '""'.repeat(length) + '".token'
+  expect(Pg.Type.define({ name: nameWithQuotes(63), schema: Schema.String }).kind).toBe(nameWithQuotes(63))
+  expect(() => Pg.Type.define({ name: nameWithQuotes(64), schema: Schema.String })).toThrow("identifier")
+  expect(() => Pg.Type.define({ name: '"a\0b".token', schema: Schema.String })).toThrow("identifier")
+  for (const name of ["bad name", "text);", "x...", "uuid[]", "", '"".t', '"a.b".c.d', '"a".t;', '"unclosed.t', '"a"b".t']) {
     expect(() => Pg.Type.define({ name, schema: Schema.String })).toThrow("type name")
   }
   expect(() => Trigram.make("")).toThrow("identifier")

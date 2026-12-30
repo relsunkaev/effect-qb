@@ -4,6 +4,25 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.30.0 - 2026-12-30
+
+### Upgrading effect-db
+
+- **Node.js 22.12 or later is required for effect-db.** Keep platform-specific optional dependencies enabled. The CLI uses the native Oxc parser for schema discovery and source edits and no longer loads the TypeScript compiler.
+- Both packages remain on Effect 4. Install matching versions of `effect-db` and `effect-qb`.
+
+### PostgreSQL extensions and schema discovery
+
+- Import [citext, pgvector, full-text search, PostGIS, ltree and hstore](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/postgres-extensions.md) independently. Each module provides typed columns, expressions and result decoding.
+- `effectdb pull` generates only the extension imports each file needs. It checks type ownership, preserves aliases, and handles quoted installation schemas, defaults, arrays, domains and vector indexes. Existing migrations still own extension installation.
+- Pull preserves optional schema calls and foreign key assignments, avoids collisions with existing declarations and reports parse errors before planning changes.
+
+### Optional query tools
+
+- [Reuse relationships](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/relations.md) in joins and filters and [check query plans](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/query-lint.md) with built-in or custom lint rules.
+- [Stream typed rows into PostgreSQL](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/postgres-copy.md) with a driver that supports `COPY FROM STDIN`.
+- [Check a database driver](https://github.com/relsunkaev/effect-qb/blob/v0.30.0/docs/driver-conformance.md) against a disposable database with `effect-qb/testing`.
+
 ## 0.29.1 - 2026-12-30
 
 ### PostgreSQL stream inserts

@@ -1,5 +1,6 @@
 import * as StdRoot from "effect-qb"
 import * as Pg from "effect-qb/postgres"
+import * as Vector from "effect-qb/postgres/vector"
 import { expect, test } from "bun:test"
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -1652,6 +1653,145 @@ test("postgres cli canonicalizes pulled enums, schemas, and sequences in new fil
     await dropSchema(schemaName)
   }
 })
+
+const assertExtensionPull = async (schema: string) => {
+  const ext = `"${schema.replaceAll('"', '""')}"`
+  // PostGIS's installer disallows embedded double quotes, so rename after installation.
+  const initial = schema.includes('"') ? `tools_${randomId()}` : ext
+  const fixtures = [
+    ["vector", `embedding ${ext}.vector(3) not null, vectors ${ext}.vector(4)[] not null, flexible ${ext}.vector default '[1,2,3]', grid ${ext}.vector(2)[][]`,
+      ["column(3)", "column(4)", "column()", "Pg.Column.array({ nullableElements: true })", "vector_cosine_ops"]],
+    ["full-text", `title text, terms tsvector generated always as (to_tsvector('english', title)) stored, query tsquery`,
+      ["vectorColumn()", "queryColumn()", "Column.generated("]],
+    ["postgis", `place ${ext}.geography(Point,4326), outline ${ext}.geometry(Polygon,3857)[]`,
+      ["geography.column()", "geometry.column()", "Point,4326", "Polygon,3857"]],
+    ["ltree", `path ${ext}.ltree, pattern ${ext}.lquery`, ["column()", "patternType().column()"]],
+    ["hstore", `labels ${ext}.hstore[], tags ${ext}.hstore`, ["column()", "Pg.Column.array({ nullableElements: true })"]],
+    ["citext", `email ${ext}.citext not null`, ["column()"]]
+  ] as const
+  const names = fixtures.map(([module]) => `app_${module.replace("-", "_")}_${randomId()}`)
+  const mixed = `mixed_${randomId()}`
+  const plain = `plain_${randomId()}`
+  const schemas = [...names, mixed, plain]
+  const { workspace } = await makeEmptyWorkspace({ filter: { schemas } })
+  const config = configFile(workspace)
+  const read = (name: string) => readFile(join(workspace, "src", `${name}.schema.ts`), "utf8")
+  let created: string | undefined
+  try {
+    await execPostgres(`create schema ${initial}`)
+    created = initial
+    await execPostgres(`
+      create extension postgis with schema ${initial};
+      ${initial === ext ? "" : `alter schema ${initial} rename to ${ext};`}
+    `)
+    created = ext
+    await execPostgres(`
+      ${["vector", "ltree", "hstore", "citext"].map(name => `create extension ${name} with schema ${ext};`).join("\n")}
+      ${schemas.map(name => `create schema ${name};`).join("\n")}
+      ${fixtures.map(([, columns], i) => `create table ${names[i]}.items (${columns});`).join("\n")}
+      create index items_cosine on ${names[0]}.items using hnsw (embedding ${ext}.vector_cosine_ops);
+      create index items_search on ${names[1]}.items using gin (terms);
+      insert into ${names[0]}.items values ('[1,2,3]', array[null, '[4,3,2,1]']::${ext}.vector(4)[], null,
+        array[[null, '[1,2]'], ['[3,4]', null]]::${ext}.vector(2)[][]);
+      create domain ${mixed}.feature as ${ext}.vector(5);
+      create table ${mixed}.places (id int not null, coords ${mixed}.feature, other ${ext}.vector(3), labels ${ext}.hstore);
+      create type ${plain}.vector as enum ('unit', 'other');
+      create table ${plain}.items (direction ${plain}.vector, label text);
+    `)
+    await writeFile(join(workspace, "src", "existing.ts"), `
+import { Column, Table } from "effect-qb"
+import * as Vec from "effect-qb/postgres/vector"
+export const Hstore = "keep me"
+export const places = Table.make("places", { id: Column.int() }, "${mixed}")
+`)
+    const pull = await runCli("pull", "--config", config)
+    expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
+    const modules = (source: string) => Array.from(source.matchAll(/from "effect-qb\/postgres\/([^"]+)"/g), m => m[1])
+    for (const [i, [module, , fragments]] of fixtures.entries()) {
+      const source = await read(names[i]!)
+      expect(modules(source), source).toEqual([module])
+      expect(source).not.toContain("Column.custom(")
+      if (module !== "full-text") expect(source).toContain(`.make(${JSON.stringify(schema)})`)
+      for (const fragment of fragments) expect(source, source).toContain(fragment)
+    }
+    expect(modules(await read(plain))).toEqual([])
+    const existing = await readFile(join(workspace, "src", "existing.ts"), "utf8")
+    expect(modules(existing).sort()).toEqual(["hstore", "vector"])
+    expect(existing).toContain(`Vec.make(${JSON.stringify(schema)}).column(5)`)
+    expect(existing).toContain(`Vec.make(${JSON.stringify(schema)}).column(3)`)
+    expect(existing).toContain('export const Hstore = "keep me"')
+    await writeFile(join(workspace, "consumer.ts"), `
+import { type Table } from "effect-qb"
+import { items } from "./src/${names[0]}.schema.js"
+import { places } from "./src/existing.js"
+type Row = Table.InsertOf<typeof items>
+const row: Row = { embedding: [1, 2, 3], vectors: [null], grid: [[null, [1, 2]]] }
+// @ts-expect-error The vector codec takes numbers, not its serialized PostgreSQL representation.
+const bad: Row["embedding"] = "[1,2,3]"
+// @ts-expect-error hstore accepts only string and null values.
+const labels: Table.InsertOf<typeof places>["labels"] = { rating: 5 }
+`)
+    await writeFile(join(workspace, "tsconfig.json"), JSON.stringify({
+      compilerOptions: { strict: true, exactOptionalPropertyTypes: true, skipLibCheck: true, noEmit: true, module: "NodeNext" },
+      include: ["src/**/*.ts", "consumer.ts"]
+    }))
+    await Bun.$`bunx tsgo -p ${workspace}`
+    await assertIdempotentPullPush(config)
+    const { items } = await import(join(workspace, "src", `${names[0]}.schema.ts`))
+    const distance = Vector.make(schema).l2Distance(items.embedding, [1, 2, 3])
+    const all = StdRoot.Query.select({ ...items.columns, distance }).pipe(StdRoot.Query.from(items))
+    expect(await runPostgres(Pg.Executor.make().execute(all))).toEqual([
+      { distance: 0, embedding: [1, 2, 3], vectors: [null, [4, 3, 2, 1]], flexible: null, grid: [[null, [1, 2]], [[3, 4], null]] }
+    ])
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    if (created) await execPostgres(`drop schema if exists ${[...schemas, created].join(", ")} cascade`)
+  }
+}
+
+test("pull imports only each schema's PostgreSQL types and push sees no changes", () =>
+  assertExtensionPull(`tools_${randomId()}`), 60000)
+
+test("pull round-trips quoted extension schemas and push sees no changes", () =>
+  assertExtensionPull(`My.Tools "Équipe" (${randomId()})`), 60000)
+
+test("pull round-trips quoted extension schemas named after a keyword", () =>
+  assertExtensionPull("select"), 60000)
+
+test("pull releases the last unused extension import and preserves user references", async () => {
+  const { workspace, schemaName } = await makeSourceWorkspace(`
+import { Column, Table } from "effect-qb"
+import * as Path from "effect-qb/postgres/ltree"
+export const path = Path.column()
+export const books = Table.make("books", { id: Column.int() }, "__SCHEMA__")
+`)
+  const config = configFile(workspace)
+  let installed = false
+  try {
+    await execPostgres("create extension vector with schema public")
+    installed = true
+    await execPostgres(`
+      create schema ${schemaName};
+      create table ${schemaName}.books (id int not null, embedding vector(7), history vector(7)[]);
+    `)
+    const pull = await runCli("pull", "--config", config)
+    expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
+    expect(await readSchema(workspace)).toContain('Vector.make("public").column(7)')
+    await assertIdempotentPullPush(config)
+
+    await execPostgres(`alter table ${schemaName}.books drop column embedding, drop column history`)
+    const update = await runCli("pull", "--config", config)
+    expect(update.exitCode, update.stdout + update.stderr).toBe(0)
+    const result = await readSchema(workspace)
+    expect(result).not.toContain("effect-qb/postgres/vector")
+    expect(result).toContain('import * as Path from "effect-qb/postgres/ltree"')
+    await assertIdempotentPullPush(config)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    await dropSchema(schemaName)
+    if (installed) await execPostgres("drop extension vector")
+  }
+}, 60000)
 
 test("postgres cli pull preserves non-default index operator classes", async () => {
   const { workspace, schemaName } = await makeWorkspace()

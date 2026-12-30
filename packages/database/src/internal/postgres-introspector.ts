@@ -6,6 +6,7 @@ import * as SqlSchema from "effect/sql/SqlSchema"
 import * as Schema from "effect/Schema"
 
 import { SchemaExpression } from "effect-qb/postgres"
+import { renderIdentifier } from "effect-qb/postgres/metadata"
 import type { ColumnModel, DomainModel, EnumModel, TableModel, ReferentialAction, TableOptionSpec } from "effect-qb/postgres/metadata"
 import type { CatalogModel } from "./postgres-catalog-graph.js"
 import type { FilterConfig } from "./postgres-config.js"
@@ -85,6 +86,8 @@ type IndexKeyRow = {
 type OpclassRow = {
   readonly oid: number
   readonly opcdefault: boolean
+  readonly method: string
+  readonly visible: boolean
   readonly schema_name: string
   readonly opclass_name: string
 }
@@ -202,6 +205,8 @@ const IndexKeyRowSchema = Schema.Struct({
 const OpclassRowSchema = Schema.Struct({
   oid: Schema.Number,
   opcdefault: Schema.Boolean,
+  method: Schema.String,
+  visible: Schema.Boolean,
   schema_name: Schema.String,
   opclass_name: Schema.String
 })
@@ -292,7 +297,7 @@ const qualifiedName = (
 ): string =>
   schemaName === "pg_catalog"
     ? objectName
-    : `${schemaName}.${objectName}`
+    : `${renderIdentifier(schemaName)}.${renderIdentifier(objectName)}`
 
 const makeColumnModel = (row: ColumnRow): ColumnModel => ({
   name: row.column_name,
@@ -355,8 +360,10 @@ const readTypes = (
     select n.nspname as schema_name, t.typname as type_name, t.typtype::text as type_kind,
       e.enumlabel as enum_label,
       case when bn.nspname = 'pg_catalog' then format_type(t.typbasetype, t.typtypmod)
-           when b.typcategory = 'A' and element.oid is not null then format('%I.%I[]', bn.nspname, element.typname)
-           when b.oid is not null then format('%I.%I', bn.nspname, b.typname) end as base_type,
+           when b.oid is not null then
+             case when pg_catalog.pg_type_is_visible(coalesce(element.oid, b.oid))
+                  then format('%I.', bn.nspname) else '' end || format_type(t.typbasetype, t.typtypmod)
+           end || repeat('[]', greatest(t.typndims - 1, 0)) as base_type,
       not t.typnotnull as nullable,
       pg_get_expr(t.typdefaultbin, 0, true) as default_sql,
       con.conname as check_name, con.convalidated as validated, pg_get_expr(con.conbin, 0, true) as check_sql
@@ -365,7 +372,7 @@ const readTypes = (
     join selected_types s on s.oid = t.oid
     left join pg_enum e on e.enumtypid = t.oid
     left join pg_type b on b.oid = t.typbasetype
-    left join pg_type element on element.oid = b.typelem
+    left join pg_type element on element.oid = b.typelem and b.typcategory = 'A'
     left join pg_namespace bn on bn.oid = b.typnamespace
     left join pg_constraint con on con.contypid = t.oid and con.contype = 'c'
     where t.typtype in ('d', 'e') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
@@ -468,9 +475,10 @@ export const introspectPostgresSchema = (
           c.oid as table_oid,
           a.attnum as attnum,
           a.attname as column_name,
-          case when t.typcategory = 'A' and tn.nspname <> 'pg_catalog' and element.oid is not null
-               then format('%I.%I[]', tn.nspname, element.typname)
-               else format_type(a.atttypid, a.atttypmod) end as ddl_type,
+          -- format_type keeps the element's modifiers, e.g. vector(3)[].
+          case when t.typcategory = 'A' and tn.nspname <> 'pg_catalog' and pg_catalog.pg_type_is_visible(element.oid)
+               then format('%I.', tn.nspname) else '' end || format_type(a.atttypid, a.atttypmod)
+               || repeat('[]', greatest(a.attndims - 1, 0)) as ddl_type,
           t.typname as db_type_kind,
           tn.nspname as type_schema,
           t.typtype::text as type_kind,
@@ -615,14 +623,21 @@ export const introspectPostgresSchema = (
             select
               op.oid,
               op.opcdefault,
+              am.amname as method,
+              pg_catalog.pg_opclass_is_visible(op.oid) as visible,
               n.nspname as schema_name,
               op.opcname as opclass_name
             from pg_opclass op
+            join pg_am am on am.oid = op.opcmethod
             join pg_namespace n on n.oid = op.opcnamespace
             where op.oid = any($1::oid[])
+            order by am.amname, n.nspname, op.opcname
           `, [oidArray(request.opclassOids)])
           })({ opclassOids: [...new Set(opclassOids)] })
       const opclassByOid = new Map(opclassRows.map((row) => [row.oid, row] as const))
+      const visibleOperatorClasses = opclassRows
+        .filter(row => row.visible && !row.opcdefault && row.schema_name !== "pg_catalog")
+        .map(row => ({ method: row.method, schemaName: row.schema_name, name: row.opclass_name }))
       const collations = yield* SqlSchema.findAll({
         Request: EmptyRequest,
         Result: CollationRowSchema,
@@ -821,6 +836,7 @@ export const introspectPostgresSchema = (
         dialect: "postgres",
         ...objects,
         ...(overloads.length ? { textFunctionOverloads: overloads.map(row => row.name) } : {}),
+        ...(visibleOperatorClasses.length ? { visibleOperatorClasses } : {}),
         enums,
         tables: tableModels.map(withExtensions)
       } satisfies CatalogModel

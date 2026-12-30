@@ -6,6 +6,10 @@ topics; they are not required reading before your first query.
 
 ## Using effect-qb
 
+- [Relationships](relations.md) reuses join conditions in filters and selections.
+- [Query linting](query-lint.md) flags unordered pages and unbounded writes.
+- [Driver conformance](driver-conformance.md) checks a configured executor on a
+  disposable database.
 - [Query compilation](query-compilation.md) covers reusable statements, plan
   analysis, typed rows and execution policies.
 - [Optional joined rows](../README.md#column-selection-and-optional-groups) combines
@@ -14,6 +18,14 @@ topics; they are not required reading before your first query.
   opt-in normalization of transaction failures.
 - [Bulk writes and aggregates](bulk-and-aggregates.md) streams PostgreSQL inserts,
   updates rows on conflict and builds a report with ordered collections.
+- [PostgreSQL COPY](postgres-copy.md) streams rows through a COPY-capable driver.
+- [Case-insensitive text](postgres-citext.md) preserves spelling while comparing
+  values and enforcing uniqueness with PostgreSQL citext.
+- [Vector search](postgres-vector.md) orders embeddings by distance with pgvector.
+- [Full-text search](postgres-full-text.md) indexes documents and ranks matches.
+- [PostGIS](postgres-postgis.md) finds nearby locations and works with spatial data.
+- [Hierarchical paths](postgres-ltree.md) finds ancestors and descendants with ltree.
+- [Key-value pairs](postgres-hstore.md) reads and updates hstore entries.
 - [PostgreSQL JSON Schema checks](postgres-json-schema.md) explains how to review
   generated constraints and handle lossy conversions.
 - [PostgreSQL extensions](postgres-extensions.md) shows how to use and define

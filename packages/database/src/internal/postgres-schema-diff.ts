@@ -138,10 +138,14 @@ const alterColumn = (
   let current = original
   const from = columnType(db)
   const to = columnType(source)
+  // format_type only emits a bare extension type when the name resolves to
+  // this type. Preserve explicit schema names and dimensions on either side.
+  const visibleBaseType = db.typeKind === "b" && db.typeSchema && db.typeSchema !== "pg_catalog" &&
+    !source.typeKind && !source.typeSchema && db.dbTypeKind === source.dbTypeKind && db.ddlType === source.ddlType
   const limit = (type: string) => /^varchar\((\d+)\)$/.exec(type)?.[1]
   const widening = limit(from) !== undefined && (to === "varchar" || Number(limit(to)) > Number(limit(from))) &&
     [db, source].every(c => (!c.typeKind || c.typeKind === "b") && (!c.typeSchema || c.typeSchema === "pg_catalog"))
-  if ((from !== to && !widening) ||
+  if ((from !== to && !widening && !visibleBaseType) ||
     db.generated !== source.generated || generationChanged ||
     db.identity?.generation !== source.identity?.generation ||
     (db.hasDefault !== source.hasDefault && db.defaultSql === source.defaultSql)) {
@@ -259,7 +263,8 @@ const tableChanges = (tables: readonly TableModel[], direction: "create" | "drop
 const diffExistingTable = (
   sourceTable: TableModel,
   dbTable: TableModel,
-  overloads: ReadonlySet<string>
+  overloads: ReadonlySet<string>,
+  visible: CatalogModel["visibleOperatorClasses"]
 ): readonly PendingChange[] => {
   const desired = tableExpressions(sourceTable, overloads)
   const observed = tableExpressions(dbTable, overloads)
@@ -337,15 +342,15 @@ const diffExistingTable = (
     }
   }
 
-  return [...changes, ...diffOptions(sourceTable, namedOptions(sourceTable, desired), namedOptions(dbTable, observed))]
+  return [...changes, ...diffOptions(sourceTable, namedOptions(sourceTable, desired, visible), namedOptions(dbTable, observed))]
 }
 
 // Index and constraint names occupy distinct namespaces. A check constraint
 // and an unrelated index can share a name even on the same table.
-const namedOptions = (table: TableModel, keys: TableExpressions) => new Map(table.options.map(option => {
+const namedOptions = (table: TableModel, keys: TableExpressions, visible?: CatalogModel["visibleOperatorClasses"]) => new Map(table.options.map(option => {
   const name = optionName(table, option)
   const id = option.kind === "index" ? `index:${name}` : `constraint:${name}`
-  return [id, { id, name, option, signature: optionSignature(option, keys) }] as const
+  return [id, { id, name, option, signature: optionSignature(option, keys, visible) }] as const
 }))
 
 const diffOptions = (
@@ -528,7 +533,8 @@ export const comparePostgresSchemas = (
     ...diffSequences(source, database), ...diffViews(source, database))
 
   const overloads = new Set([...(database.textFunctionOverloads ?? []), ...(source.textFunctionOverloads ?? [])])
-  const shape = (table: TableModel) => tableShapeSignature(table, overloads)
+  const visible = database.visibleOperatorClasses
+  const shape = (table: TableModel) => tableShapeSignature(table, overloads, visible)
   const dbTables = new Map(database.tables.map((table) => [modelIdentityKey(table.schemaName, table.name), table]))
   const sourceTables = new Map(source.tables.map((table) => [modelIdentityKey(table.schemaName, table.name), table]))
   const matchedDbTableKeys = new Set<string>()
@@ -540,7 +546,7 @@ export const comparePostgresSchemas = (
     if (dbTable !== undefined) {
       matchedDbTableKeys.add(identityKey)
       matchedSourceTableKeys.add(identityKey)
-      changes.push(...diffExistingTable(table, dbTable, overloads))
+      changes.push(...diffExistingTable(table, dbTable, overloads, visible))
     }
   }
 
@@ -563,7 +569,7 @@ export const comparePostgresSchemas = (
       safe: true,
       destructive: false
     })
-    changes.push(...diffExistingTable(sourceTable, dbTable, overloads))
+    changes.push(...diffExistingTable(sourceTable, dbTable, overloads, visible))
   }
 
   const added = source.tables.filter(table => !matchedSourceTableKeys.has(modelIdentityKey(table.schemaName, table.name)))

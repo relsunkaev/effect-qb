@@ -92,6 +92,17 @@ sequences explicitly in `filter.tables` to include them in pull. A pulled
 `Pg.View.fromSql` describes SQL and dependencies. Use a typed query to make
 it a selectable source. Pull preserves existing typed view declarations.
 
+For PostgreSQL text search, pgvector, PostGIS, ltree, hstore and citext,
+`pull` imports only the modules used in each generated file. For example,
+an embedding stored as `tools.vector(3)` becomes `Vector.make("tools").column(3)`
+with an import from `effect-qb/postgres/vector`. A quoted schema like
+`"My.Tools".vector(3)` becomes `Vector.make("My.Tools").column(3)`. The dot
+belongs to the schema name. Pull checks type ownership in the database,
+uses custom columns for unknown types and leaves installation to your migrations.
+
+Run `effectdb push --dry-run` after a pull. An unchanged schema should report
+`planned changes: none`.
+
 Pull can keep a table's existing export after a rename when exactly one
 source table and one database table share the same definition. If you also
 plan to change the columns, constraints or indexes, pull the rename first.

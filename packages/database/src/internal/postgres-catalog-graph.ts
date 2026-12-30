@@ -78,12 +78,16 @@ export interface Extension {
   readonly name: string
   readonly schemaName: string
   readonly version: string
+  /** Base types owned by this extension in its installation schema. */
+  readonly types?: readonly string[]
 }
 
 export type CatalogModel = SchemaModel & {
   readonly schemas?: readonly string[]
   /** Visible user functions that can change how PostgreSQL resolves a text argument. */
   readonly textFunctionOverloads?: readonly string[]
+  /** Non-default operator classes used by indexes and visible without qualification. */
+  readonly visibleOperatorClasses?: readonly { readonly method: string; readonly schemaName: string; readonly name: string }[]
   /** Absent on declarations and older snapshots where installed extensions are unknown. */
   readonly extensions?: readonly Extension[]
 }

@@ -24,6 +24,8 @@ test("canonicalizes postgres builtin type aliases", () => {
 })
 
 test("canonicalizes quoted qualified postgres type names", () => {
+  expect(canonicalizePostgresTypeName('"char".vector(3)')).toBe('"char".vector(3)')
+  expect(canonicalizePostgresTypeName('"select".vector(3)[]')).toBe('"select".vector(3)[]')
   expect(canonicalizePostgresTypeName("\"public\".\"status\"[]")).toBe("public.status[]")
   expect(canonicalizePostgresTypeName("\"AuditSchema\".\"StatusType\"[]")).toBe("\"AuditSchema\".\"StatusType\"[]")
   expect(canonicalizePostgresTypeName("\"audit\"\"schema\".\"status\"\"type\"[]")).toBe("\"audit\"\"schema\".\"status\"\"type\"[]")

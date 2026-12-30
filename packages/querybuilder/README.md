@@ -35,6 +35,10 @@ driver. Node.js SQLite uses `@effect/sql-sqlite-node` and requires Node 22.16+.
 
 - `effect-qb`
 - `effect-qb/query`
+- `effect-qb/aggregate`
+- [`effect-qb/relations`](https://github.com/relsunkaev/effect-qb/blob/main/docs/relations.md)
+- [`effect-qb/lint`](https://github.com/relsunkaev/effect-qb/blob/main/docs/query-lint.md)
+- [`effect-qb/testing`](https://github.com/relsunkaev/effect-qb/blob/main/docs/driver-conformance.md)
 - `effect-qb/selection`
 - `effect-qb/errors`
 - `effect-qb/postgres/json-schema`
@@ -43,6 +47,15 @@ driver. Node.js SQLite uses `@effect/sql-sqlite-node` and requires Node 22.16+.
 - `effect-qb/postgres`
 - `effect-qb/mysql`
 - `effect-qb/sqlite`
+- `effect-qb/postgres/aggregate`
+- `effect-qb/postgres/bulk`
+- [`effect-qb/postgres/copy`](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-copy.md)
+- [`effect-qb/postgres/citext`](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-citext.md)
+- [`effect-qb/postgres/vector`](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-vector.md)
+- [`effect-qb/postgres/full-text`](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-full-text.md)
+- [`effect-qb/postgres/postgis`](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-postgis.md)
+- [`effect-qb/postgres/ltree`](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-ltree.md)
+- [`effect-qb/postgres/hstore`](https://github.com/relsunkaev/effect-qb/blob/main/docs/postgres-hstore.md)
 - `effect-qb/postgres/metadata`
 - `effect-qb/postgres/trigram`
 

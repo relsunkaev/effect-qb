@@ -22,6 +22,7 @@ import { conflictConstraintName, expectConflictClause } from "../query/mutations
 import { expectDdlClauseKind, expectTruncateClause, normalizeStatementFlag, normalizeStatementIdentifier, renderTransactionIsolationLevel } from "../query/statements.js"
 import {
   isJsonDbType,
+  postgresMappedArrayElement,
   type PostgresArrayMapping,
   postgresArrayMapper,
   renderJsonSelectSql,
@@ -1304,9 +1305,13 @@ export const renderExpression = (
   const map = db && arrayElement(db)
     ? postgresArrayMapper(expressionDriverContext(expression, state, dialect), target === "json")
     : undefined
-  const sql = typeof map === "string"
+  const mapped = typeof map === "string"
     ? `(${renderExpressionSql(expression, state, dialect)})::${map}`
     : renderExpressionSql(expression, state, dialect, map)
+  // @effect/sql-pg decodes native arrays of rank one. JSON carries the
+  // projected elements of higher-rank arrays without flattening them.
+  const element = target === "client" && map && db && postgresMappedArrayElement(db)
+  const sql = element && isArray(element) ? `pg_catalog.to_jsonb(${mapped})` : mapped
   // PostgreSQL compares the parameter positions as part of the grouped
   // expression. Reusing the expression must reuse its slots in this scope.
   const groups = state.groupedSql
@@ -1444,11 +1449,18 @@ const renderExpressionSql = (
     return (collation as readonly string[]).map((segment) => dialect.quoteIdentifier(segment)).join(".")
   }
   switch (ast.kind) {
+    case "literal":
     case "parameter": {
+      const db = expression[Expression.TypeId].dbType
       if (dialect.name !== "postgres") return renderCommonExpression(expression, state, dialect)
-      const dbType = expression[Expression.TypeId].dbType
-      const type = postgresParameterType(dbType)
-      return `cast(${dialect.renderLiteral(ast.value, state)} as ${type})`
+      const element = postgresMappedArrayElement(db)
+      if (ast.kind === "literal" && !element) return renderCommonExpression(expression, state, dialect)
+      const sql = ast.kind === "literal"
+        ? renderCommonExpression(expression, state, dialect)
+        : dialect.renderLiteral(ast.value, state)
+      // Cast via text[] so PostgreSQL parses commas even when the target
+      // extension type uses another array delimiter (e.g. geography).
+      return `cast(${sql}${element ? "::pg_catalog.text[]" : ""} as ${postgresParameterType(db)})`
     }
     case "cast":
       return `cast(${renderExpression(expectValueExpression("cast", ast.value), state, dialect)} as ${renderCastType(dialect, ast.target)})`
@@ -1661,7 +1673,7 @@ const renderExpressionSql = (
           if (ast.defaultValue !== undefined) {
             const node = expressionNode(ast.defaultValue)
             const db = ast.defaultValue[Expression.TypeId].dbType
-            if (arrayElement(db) && node.kind === "literal" && !node.encodingFailure) {
+            if (node.kind === "literal" && !node.encodingFailure && arrayElement(db) && !postgresMappedArrayElement(db)) {
               const context = expressionDriverContext(ast.defaultValue, state, dialect)
               const bind = mapArrayItem ? bindArray : bindWindowArray
               const sql = bind(toDriverValue(node.value, context), db, state, dialect)
