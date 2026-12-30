@@ -21,6 +21,8 @@ Sq.Executor.make().execute(read)
 
 // @ts-expect-error the recursive arm must have the same keys as the seed
 Q.withRecursive(seed, "seq", self => Q.select({ wrong: self.n }).pipe(Q.from(self)))
+// @ts-expect-error a step with all seed keys plus an extra field is incompatible
+Q.withRecursive(seed, "seq", self => Q.select({ n: self.n, extra: self.n }).pipe(Q.from(self)))
 // @ts-expect-error the recursive arm cannot change a numeric column to text
 Q.withRecursive(seed, "seq", self => Q.select({ n: Q.literal("abc") }).pipe(Q.from(self)))
 // @ts-expect-error recursive references need a FROM source

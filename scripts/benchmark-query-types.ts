@@ -90,6 +90,37 @@ const number${i}: number = item${i}.field23`
   "const required: string = item0.field126"
 ]
 
+// Exercise both the direct column map and path-based alias validation.
+const wideProjection = () => [
+  ...imports,
+  'const products = Table.make("products", {',
+  ...Array.from({ length: 256 }, (_, i) =>
+    `  p${i}: ${i % 2 ? "Column.int()" : "Column.text().pipe(Column.nullable)"},`),
+  `})
+const flat = Query.select(products.columns).pipe(Query.from(products))
+const nested = Query.select({ product: products.columns }).pipe(Query.from(products))
+declare const a: Query.ResultRow<typeof flat>
+declare const b: Query.ResultRow<typeof nested>
+const id: number = a.p255
+const nestedId: number = b.product.p255
+// @ts-expect-error the nullable column stays nullable inside a nested projection
+const required: string = b.product.p254
+// @ts-expect-error an explicit alias collides with the last nested path
+Query.select({ product: products.columns, other: Query.as(products.p1, "product__p255") })`
+]
+
+const recursiveCte = [...imports, `
+import { Function as F } from "effect-qb"
+const sequence = Query.withRecursive(Query.select({ n: Query.literal(1) }), "seq", self =>
+  Query.select({ n: F.add(self.n, 1) }).pipe(Query.from(self), Query.where(Query.lt(self.n, 3)))
+)
+const read = Query.select({ n: sequence.n }).pipe(Query.from(sequence))
+declare const row: Query.ResultRow<typeof read>
+const value: number = row.n
+// @ts-expect-error recursion widens the literal to number and preserves its type
+const wrong: string = row.n
+`]
+
 // Each literal exercises exact row checking. Array.from in the measured
 // program would infer a single element type regardless of the batch size.
 const bulkInsert = () => [
@@ -151,21 +182,23 @@ const declarationProject = async () => {
 const budgets: Record<string, { types: number; instantiations: number }> = {
   postgres: { types: 2000, instantiations: 500 },
   mysql: { types: 2000, instantiations: 500 },
-  schema: { types: 6500, instantiations: 16000 },
+  schema: { types: 4400, instantiations: 10200 },
   // Keep both four-join workloads within their 0.27.0 type and instantiation counts.
-  sixQueries: { types: 17688, instantiations: 105355 },
-  twentyFourQueries: { types: 30552, instantiations: 282449 },
-  composition: { types: 43000, instantiations: 180000 },
-  nested: { types: 26000, instantiations: 105000 },
-  errors: { types: 82000, instantiations: 72000 },
-  largeSchema: { types: 16000, instantiations: 195000 },
+  sixQueries: { types: 15000, instantiations: 84000 },
+  twentyFourQueries: { types: 27500, instantiations: 250000 },
+  composition: { types: 32500, instantiations: 130000 },
+  nested: { types: 19000, instantiations: 80000 },
+  errors: { types: 9500, instantiations: 2100 },
+  wideProjection: { types: 15500, instantiations: 160000 },
+  recursiveCte: { types: 11000, instantiations: 37000 },
+  largeSchema: { types: 15000, instantiations: 140000 },
   deepJson: { types: 15000, instantiations: 58000 },
   bulkInsert: { types: 51000, instantiations: 20000 },
-  mutations: { types: 38000, instantiations: 135000 },
-  nestedCtes: { types: 26000, instantiations: 110000 },
+  mutations: { types: 17500, instantiations: 56000 },
+  nestedCtes: { types: 17500, instantiations: 91000 },
   // PublicName enumerates five instantiations per package entry.
   publicImports: { types: 1700, instantiations: 32 * 5 },
-  declarations: { types: 310000, instantiations: 905000 }
+  declarations: { types: 100000, instantiations: 430000 }
 }
 
 const checkBudget = (name: string, value: number, maximum: number) => {
@@ -210,6 +243,8 @@ try {
     entries.push(["nested", nested])
     entries.push(["errors", [await Bun.file("scripts/fixtures/error-narrowing-benchmark.ts").text()]])
     entries.push(["largeSchema", largeSchema()])
+    entries.push(["wideProjection", wideProjection()])
+    entries.push(["recursiveCte", recursiveCte])
     entries.push(["deepJson", [await Bun.file("scripts/fixtures/deep-json-benchmark.ts").text()]])
     entries.push(["bulkInsert", bulkInsert()])
     entries.push(["mutations", [await Bun.file("scripts/fixtures/mutation-benchmark.ts").text()]])

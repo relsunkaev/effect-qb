@@ -235,6 +235,9 @@ Q.select({
   email: Q.as(users.email, "duplicate_alias")
 })
 
+// @ts-expect-error an explicit alias cannot shadow the default label of another field
+Q.select({ id: users.id, email: Q.as(users.email, "id") })
+
 // @ts-expect-error selection projection aliases must be unique after path flattening
 Q.select({
   "profile__id": users.id,
