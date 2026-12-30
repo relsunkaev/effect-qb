@@ -318,6 +318,10 @@ interface RenderChecks {
   readonly stable?: (value: Expression.Any, node: ExpressionAst.Any) => boolean
 }
 
+const empty = /*#__PURE__*/ Object.freeze([] as const)
+export const allDialects = /*#__PURE__*/ Object.freeze([...supportedDialects])
+const list = <T>(items: Set<T>): readonly T[] => items.size ? Object.freeze([...items]) : empty
+
 // Renderers need scope and capability checks, but no policy or inspection report.
 export function inspect(plan: Plan.Any, visitor: undefined, mode: RenderChecks): Validation
 export function inspect(plan: Plan.Any, visitor?: QueryVisitor, mode?: "cache"): QueryAnalysis
@@ -453,8 +457,8 @@ export function inspect(plan: Plan.Any, visitor?: QueryVisitor, mode?: "cache" |
     }
   })
   if (opaque && !plan[Ast.TypeId].ddl) capabilities.add("opaque")
-  const required = [...requirements]
-  const dialects = render && !concrete.size && !required.length ? supportedDialects : supportedDialects.filter((engine) =>
+  const required = list(requirements)
+  const dialects = !concrete.size && !required.length ? allDialects : supportedDialects.filter((engine) =>
     (concrete.size === 0 || (concrete.size === 1 && concrete.has(engine))) &&
     required.every((feature) => supportsFeature(engine, feature, required)))
   if (render) return {
@@ -469,9 +473,9 @@ export function inspect(plan: Plan.Any, visitor?: QueryVisitor, mode?: "cache" |
   dependencies.forEach(Object.freeze)
   const report = Object.freeze({
     statement: plan[Ast.TypeId].kind, deterministicOrdering: deterministicOrdering(plan[Ast.TypeId]),
-    tables: Object.freeze(tables), reads: Object.freeze([...reads]), writes: Object.freeze([...writes]),
-    requirements: Object.freeze(required), dialects: Object.freeze(dialects),
-    capabilities: Object.freeze([...capabilities]), extensions: Object.freeze([...extensions]),
+    tables: Object.freeze(tables), reads: list(reads), writes: list(writes),
+    requirements: required, dialects: Object.freeze(dialects),
+    capabilities: list(capabilities), extensions: list(extensions),
     dependencies: Object.freeze(dependencies), ctes: Object.freeze(ctes), parameters, opaque,
     unboundedMutations: Object.freeze(unboundedMutations),
     ...(missingInsert && { incompleteInsert: missingInsert })

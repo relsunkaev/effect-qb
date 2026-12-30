@@ -4,7 +4,7 @@ import { isPrimitiveValue, primitiveTag } from "../runtime/value.js"
 import * as Table from "../table.js"
 import * as RowSet from "../row-set.js"
 import { flattenSelection } from "../projections.js"
-import { deterministicOrdering, tableName, type QueryAnalysis, type SourceDependency, type TableAccess } from "./analysis.js"
+import { allDialects, deterministicOrdering, tableName, type QueryAnalysis, type SourceDependency, type TableAccess } from "./analysis.js"
 import type { Plan } from "./plan.js"
 import { supportedDialects } from "./requirements.js"
 import * as Ast from "./ast.js"
@@ -64,7 +64,7 @@ export const simpleSelection = (plan: Plan.Any, dialect: string, facts?: SelectF
       const schemaName = state.schemaName ?? "public"
       facts.tables.push(Object.freeze({
         scope: 0, name: state.baseName, schemaName, alias: clause.tableName, access: "read",
-        physicalName: state.baseName, physicalSchemaName: schemaName
+        physicalSchemaName: schemaName, physicalName: state.baseName
       }))
     }
     sources?.add(clause.tableName)
@@ -105,12 +105,12 @@ export const simpleSelection = (plan: Plan.Any, dialect: string, facts?: SelectF
 }
 
 const empty: readonly never[] = /*#__PURE__*/ Object.freeze([])
-const dialectsAll = /*#__PURE__*/ Object.freeze([...supportedDialects])
 const readOnly = /*#__PURE__*/ Object.freeze(["read"] as const)
 
 // Collect the complete read report during validation. Expressions with their
 // own capabilities or type extensions require the general query visitor.
 export const inspectSelect = (plan: Plan.Any, dialect: string) => {
+  if (plan[Ast.TypeId].kind !== "select") return
   const facts: SelectFacts = { tables: [], dependencies: [], parameters: 0 }
   const fields = simpleSelection(plan, dialect, facts)
   if (!fields) return
@@ -119,8 +119,8 @@ export const inspectSelect = (plan: Plan.Any, dialect: string) => {
   const analysis: QueryAnalysis = Object.freeze({
     statement: "select", deterministicOrdering: deterministicOrdering(plan[Ast.TypeId]),
     tables: Object.freeze(facts.tables), reads: Object.freeze([...reads]), writes: empty,
-    requirements: empty, capabilities: readOnly, extensions: empty,
-    dialects: facts.concrete ? Object.freeze(supportedDialects.filter(name => name === dialect)) : dialectsAll,
+    requirements: empty, dialects: facts.concrete ? Object.freeze(supportedDialects.filter(name => name === dialect)) : allDialects,
+    capabilities: readOnly, extensions: empty,
     dependencies: Object.freeze(facts.dependencies), ctes: empty, parameters: facts.parameters, opaque: false,
     unboundedMutations: empty
   })
