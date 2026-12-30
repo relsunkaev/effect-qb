@@ -2,7 +2,8 @@ import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 import { glob } from "tinyglobby"
-import ts from "typescript"
+import type { CallExpression, Expression, Program } from "oxc-parser"
+import { isMember, parseSchemaSource, walkSource } from "./schema-source.js"
 
 import {
   fromDiscoveredValues,
@@ -20,9 +21,7 @@ import { objectKey as sourceIdentityKey } from "./postgres-catalog-refs.js"
 import { runNodePlatform } from "./node-platform.js"
 
 type DiscoveryImportInfo = {
-  readonly postgresModules: Set<string>
   readonly postgresNamespaceAliases: Set<string>
-  readonly standardModules: Set<string>
   readonly standardNamespaceAliases: Set<string>
   readonly tableAliases: Set<string>
   readonly constructors: Map<string, "domain" | "sequence" | "View">
@@ -77,430 +76,185 @@ const isPostgresModule = (value: string): boolean =>
 const isStandardModule = (value: string): boolean =>
   value === "effect-qb" || value === "#standard"
 
-const unwrapPipeRoot = (expression: ts.Expression): ts.Expression => {
+const unwrapPipeRoot = (expression: Expression): Expression => {
   let current = expression
-  while (ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression) && current.expression.name.text === "pipe") {
-    current = current.expression.expression
+  while (current.type === "CallExpression" && isMember(current.callee) && current.callee.property.name === "pipe") {
+    current = current.callee.object
   }
   return current
 }
 
-const isSchemaCall = (
-  expression: ts.Expression,
-  importInfo: DiscoveryImportInfo
-): boolean => {
+const isNamespaceMember = (owner: Expression, member: string, namespaces: ReadonlySet<string>): boolean =>
+  isMember(owner) && owner.property.name === member && owner.object.type === "Identifier" && namespaces.has(owner.object.name)
+
+const isSchemaCall = (expression: Expression, imports: DiscoveryImportInfo): boolean => {
   const root = unwrapPipeRoot(expression)
-  if (!ts.isCallExpression(root)) {
-    return false
-  }
-  if (ts.isIdentifier(root.expression)) {
-    return importInfo.schemaAliases.has(root.expression.text)
-  }
-  if (!ts.isPropertyAccessExpression(root.expression)) {
-    return false
-  }
-  const target = root.expression
-  if (target.name.text === "schema") {
-    return ts.isIdentifier(target.expression)
-      && importInfo.postgresNamespaceAliases.has(target.expression.text)
-  }
-  if (target.name.text === "make") {
-    if (ts.isIdentifier(target.expression)) {
-      return importInfo.schemaNamespaceAliases.has(target.expression.text)
-    }
-    return ts.isPropertyAccessExpression(target.expression)
-      && ts.isIdentifier(target.expression.expression)
-      && importInfo.postgresNamespaceAliases.has(target.expression.expression.text)
-      && target.expression.name.text === "Schema"
-  }
-  return false
+  if (root.type !== "CallExpression") return false
+  const target = root.callee
+  if (target.type === "Identifier") return imports.schemaAliases.has(target.name)
+  if (!isMember(target)) return false
+  if (target.property.name === "schema") return isNamespaceMember(target, "schema", imports.postgresNamespaceAliases)
+  return target.property.name === "make" && (
+    target.object.type === "Identifier" ? imports.schemaNamespaceAliases.has(target.object.name)
+      : isNamespaceMember(target.object, "Schema", imports.postgresNamespaceAliases)
+  )
 }
 
-const isTableMakeRoot = (
-  expression: ts.Expression,
-  importInfo: DiscoveryImportInfo
-): boolean => {
-  const root = unwrapPipeRoot(expression)
-  if (!ts.isCallExpression(root) || !ts.isPropertyAccessExpression(root.expression)) {
-    return false
-  }
-  const target = root.expression
-  if (target.name.text === "table") return isSchemaCall(target.expression, importInfo)
-  if (target.name.text !== "make") {
-    return false
-  }
-  if (ts.isIdentifier(target.expression)) {
-    return importInfo.tableAliases.has(target.expression.text)
-  }
-  return ts.isPropertyAccessExpression(target.expression)
-    && ts.isIdentifier(target.expression.expression)
-    && importInfo.standardNamespaceAliases.has(target.expression.expression.text)
-    && target.expression.name.text === "Table"
+const isTable = (owner: Expression, imports: DiscoveryImportInfo): boolean =>
+  owner.type === "Identifier" ? imports.tableAliases.has(owner.name)
+    : isNamespaceMember(owner, "Table", imports.standardNamespaceAliases)
+
+const isTableClass = (expression: Expression, imports: DiscoveryImportInfo): boolean => {
+  if (expression.type !== "CallExpression" || expression.callee.type !== "CallExpression") return false
+  const target = expression.callee.callee
+  return isMember(target) && target.property.name === "Class" && isTable(target.object, imports)
 }
 
-const isSchemaTableRoot = (
-  expression: ts.Expression,
+const declarationKind = (
+  expression: CallExpression,
+  imports: DiscoveryImportInfo,
   schemaBuilders: ReadonlySet<string>
-): string | undefined => {
+): InferredDeclarationKind | undefined => {
   const root = unwrapPipeRoot(expression)
-  if (!ts.isCallExpression(root) || !ts.isPropertyAccessExpression(root.expression)) {
-    return undefined
-  }
-  const target = root.expression
-  if (target.name.text !== "table" || !ts.isIdentifier(target.expression)) {
-    return undefined
-  }
-  return schemaBuilders.has(target.expression.text)
-    ? target.expression.text
-    : undefined
-}
-
-const isEnumFactoryRoot = (
-  expression: ts.Expression,
-  importInfo: DiscoveryImportInfo
-): boolean => {
-  if (!ts.isCallExpression(expression) || !ts.isPropertyAccessExpression(expression.expression)) {
-    return false
-  }
-  const target = expression.expression
-  if (target.name.text !== "enum") {
-    return false
-  }
-  if (isSchemaCall(target.expression, importInfo)) {
-    return true
-  }
-  return ts.isIdentifier(target.expression)
-    && importInfo.postgresNamespaceAliases.has(target.expression.text)
-}
-
-const isSchemaEnumRoot = (
-  expression: ts.Expression,
-  schemaBuilders: ReadonlySet<string>
-): string | undefined => {
-  if (!ts.isCallExpression(expression) || !ts.isPropertyAccessExpression(expression.expression)) {
-    return undefined
-  }
-  const target = expression.expression
-  if (target.name.text !== "enum" || !ts.isIdentifier(target.expression)) {
-    return undefined
-  }
-  return schemaBuilders.has(target.expression.text)
-    ? target.expression.text
-    : undefined
-}
-
-const isTableClass = (
-  declaration: ts.ClassDeclaration,
-  importInfo: DiscoveryImportInfo
-): boolean => {
-  const heritage = declaration.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
-  const type = heritage?.types[0]
-  if (type === undefined) {
-    return false
-  }
-  let expression: ts.Expression = type.expression
-  if (ts.isCallExpression(expression)) {
-    expression = expression.expression
-  }
-  if (!ts.isCallExpression(expression) || !ts.isPropertyAccessExpression(expression.expression)) {
-    return false
-  }
-  const target = expression.expression
-  if (target.name.text !== "Class") {
-    return false
-  }
-  if (ts.isIdentifier(target.expression)) {
-    return importInfo.tableAliases.has(target.expression.text)
-  }
-  return ts.isPropertyAccessExpression(target.expression)
-    && ts.isIdentifier(target.expression.expression)
-    && importInfo.standardNamespaceAliases.has(target.expression.expression.text)
-    && target.expression.name.text === "Table"
-}
-
-const isTableClassReference = (
-  expression: ts.Expression,
-  importInfo: DiscoveryImportInfo
-): boolean => {
-  let current: ts.Expression = expression
-  if (ts.isCallExpression(current)) {
-    current = current.expression
-  }
-  if (!ts.isCallExpression(current) || !ts.isPropertyAccessExpression(current.expression)) {
-    return false
-  }
-  const target = current.expression
-  if (target.name.text !== "Class") {
-    return false
-  }
-  if (ts.isIdentifier(target.expression)) {
-    return importInfo.tableAliases.has(target.expression.text)
-  }
-  return ts.isPropertyAccessExpression(target.expression)
-    && ts.isIdentifier(target.expression.expression)
-    && importInfo.standardNamespaceAliases.has(target.expression.expression.text)
-    && target.expression.name.text === "Table"
-}
-
-const catalogDeclaration = (
-  expression: ts.Expression,
-  importInfo: DiscoveryImportInfo,
-  schemaBuilders: ReadonlySet<string>
-): DeclarationKind<CatalogConstructor> | undefined => {
-  const root = unwrapPipeRoot(expression)
-  if (!ts.isCallExpression(root)) return undefined
-  const target = root.expression
-  if (ts.isIdentifier(target)) {
-    const kind = importInfo.constructors.get(target.text)
+  if (root.type !== "CallExpression") return undefined
+  const target = root.callee
+  if (target.type === "Identifier") {
+    const kind = imports.constructors.get(target.name)
     return kind === "domain" || kind === "sequence" ? { kind: `${kind}Factory` } : undefined
   }
-  if (!ts.isPropertyAccessExpression(target)) return undefined
-  const owner = target.expression
-  const member = target.name.text
+  if (!isMember(target)) return undefined
+  const { object: owner, property: { name: member } } = target
+  if (member === "make" && isTable(owner, imports)) return { kind: "tableFactory" }
   if (member === "make" || member === "fromSql") {
-    if (ts.isIdentifier(owner) && importInfo.constructors.get(owner.text) === "View") {
-      return { kind: "viewFactory" }
-    }
-    if (ts.isPropertyAccessExpression(owner) && owner.name.text === "View" &&
-      ts.isIdentifier(owner.expression) && importInfo.postgresNamespaceAliases.has(owner.expression.text)) {
+    if (owner.type === "Identifier" ? imports.constructors.get(owner.name) === "View"
+      : isNamespaceMember(owner, "View", imports.postgresNamespaceAliases)) {
       return { kind: "viewFactory" }
     }
   }
-  if (member !== "domain" && member !== "sequence" && member !== "view") return undefined
-  if (ts.isIdentifier(owner) && schemaBuilders.has(owner.text)) {
-    return { kind: `${member}Schema`, schemaBuilderIdentifier: owner.text }
+  if (member !== "table" && member !== "enum" && member !== "domain" && member !== "sequence" && member !== "view") {
+    return undefined
   }
-  return isSchemaCall(owner, importInfo) ||
-    (ts.isIdentifier(owner) && importInfo.postgresNamespaceAliases.has(owner.text))
-    ? { kind: `${member}Factory` } : undefined
+  if (owner.type === "Identifier" && schemaBuilders.has(owner.name)) {
+    return { kind: `${member}Schema`, schemaBuilderIdentifier: owner.name }
+  }
+  if (isSchemaCall(owner, imports) ||
+      (member !== "table" && owner.type === "Identifier" && imports.postgresNamespaceAliases.has(owner.name))) {
+    return { kind: `${member}Factory` }
+  }
 }
 
 const inferWrappedDeclarationKind = (
-  expression: ts.Expression,
-  importInfo: DiscoveryImportInfo,
+  expression: Expression,
+  imports: DiscoveryImportInfo,
   schemaBuilders: ReadonlySet<string>
 ): InferredDeclarationKind | undefined => {
   const matches: InferredDeclarationKind[] = []
-  const visit = (node: ts.Node): void => {
-    if (!ts.isExpression(node)) {
-      ts.forEachChild(node, visit)
-      return
+  walkSource(expression, (node) => {
+    if (node.type !== "CallExpression") return
+    const match = declarationKind(node, imports, schemaBuilders)
+    if (match) {
+      matches.push(match)
+      return false
     }
-    const catalog = catalogDeclaration(node, importInfo, schemaBuilders)
-    if (catalog !== undefined) {
-      matches.push(catalog)
-      return
-    }
-    if (isTableMakeRoot(node, importInfo)) {
-      matches.push({ kind: "tableFactory" })
-      return
-    }
-    const tableSchemaBuilderIdentifier = isSchemaTableRoot(node, schemaBuilders)
-    if (tableSchemaBuilderIdentifier !== undefined) {
-      matches.push({
-        kind: "tableSchema",
-        schemaBuilderIdentifier: tableSchemaBuilderIdentifier
-      })
-      return
-    }
-    if (isEnumFactoryRoot(node, importInfo)) {
-      matches.push({ kind: "enumFactory" })
-      return
-    }
-    const enumSchemaBuilderIdentifier = isSchemaEnumRoot(node, schemaBuilders)
-    if (enumSchemaBuilderIdentifier !== undefined) {
-      matches.push({
-        kind: "enumSchema",
-        schemaBuilderIdentifier: enumSchemaBuilderIdentifier
-      })
-      return
-    }
-    ts.forEachChild(node, visit)
-  }
-  visit(expression)
-  return matches.length === 1
-    ? matches[0]
-    : undefined
-}
-
-const expressionContainsDiscoveryConstruct = (
-  expression: ts.Expression,
-  importInfo: DiscoveryImportInfo,
-  schemaBuilders: ReadonlySet<string>
-): boolean => {
-  let found = false
-  const visit = (node: ts.Node): void => {
-    if (found) {
-      return
-    }
-    if (ts.isExpression(node) && (
-      catalogDeclaration(node, importInfo, schemaBuilders) !== undefined ||
-      isSchemaCall(node, importInfo) ||
-      isTableMakeRoot(node, importInfo) ||
-      isEnumFactoryRoot(node, importInfo) ||
-      isTableClassReference(node, importInfo) ||
-      isSchemaTableRoot(node, schemaBuilders) !== undefined ||
-      isSchemaEnumRoot(node, schemaBuilders) !== undefined
-    )) {
-      found = true
-      return
-    }
-    ts.forEachChild(node, visit)
-  }
-  visit(expression)
-  return found
-}
-
-const statementContainsDiscoveryConstruct = (
-  statement: ts.Statement,
-  importInfo: DiscoveryImportInfo,
-  schemaBuilders: ReadonlySet<string>
-): boolean => {
-  if (ts.isVariableStatement(statement)) {
-    return statement.declarationList.declarations.some((declaration) =>
-      declaration.initializer !== undefined
-      && expressionContainsDiscoveryConstruct(declaration.initializer, importInfo, schemaBuilders)
-    )
-  }
-  if (ts.isClassDeclaration(statement)) {
-    return statement.heritageClauses?.some((clause) =>
-      clause.types.some((type) => expressionContainsDiscoveryConstruct(type.expression, importInfo, schemaBuilders))
-    ) ?? false
-  }
-  return false
+  })
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 const validateNestedDiscoveryStatements = (
-  sourceFile: ts.SourceFile,
+  program: Program,
   filePath: string,
-  importInfo: DiscoveryImportInfo,
+  imports: DiscoveryImportInfo,
   schemaBuilders: ReadonlySet<string>
 ): void => {
-  const visit = (node: ts.Node): void => {
-    if (
-      (ts.isVariableStatement(node) || ts.isClassDeclaration(node))
-      && statementContainsDiscoveryConstruct(node, importInfo, schemaBuilders)
-    ) {
-      throw new Error(`Nested schema declarations are not supported in '${filePath}'`)
-    }
-    ts.forEachChild(node, visit)
+  const check = (expression: Expression) => {
+    walkSource(expression, (node) => {
+      if (node.type === "CallExpression" && (
+        declarationKind(node, imports, schemaBuilders) || isSchemaCall(node, imports) || isTableClass(node, imports)
+      )) {
+        throw new Error(`Nested schema declarations are not supported in '${filePath}'`)
+      }
+    })
   }
-  for (const statement of sourceFile.statements) {
-    ts.forEachChild(statement, visit)
+  for (const statement of program.body) {
+    const root = unwrapExport(statement)
+    if (!root) continue
+    walkSource(root, (node) => {
+      if (node === root) return
+      if (node.type === "VariableDeclaration") {
+        for (const declaration of node.declarations) if (declaration.init) check(declaration.init)
+      } else if (node.type === "ClassDeclaration" && node.superClass) {
+        check(node.superClass)
+      }
+    })
   }
 }
 
-const collectImportInfo = (sourceFile: ts.SourceFile): DiscoveryImportInfo => {
-  const postgresModules = new Set<string>()
-  const postgresNamespaceAliases = new Set<string>()
-  const standardModules = new Set<string>()
-  const standardNamespaceAliases = new Set<string>()
-  const tableAliases = new Set<string>()
-  const constructors = new Map<string, "domain" | "sequence" | "View">()
-  const schemaAliases = new Set<string>()
-  const schemaNamespaceAliases = new Set<string>()
-  for (const statement of sourceFile.statements) {
-    if (!ts.isImportDeclaration(statement) || statement.importClause === undefined) {
-      continue
-    }
-    const moduleSpecifier = ts.isStringLiteral(statement.moduleSpecifier)
-      ? statement.moduleSpecifier.text
-      : undefined
-    if (moduleSpecifier === undefined || (!isPostgresModule(moduleSpecifier) && !isStandardModule(moduleSpecifier))) {
-      continue
-    }
-    const postgresModule = isPostgresModule(moduleSpecifier)
-    if (postgresModule) {
-      postgresModules.add(moduleSpecifier)
-    } else {
-      standardModules.add(moduleSpecifier)
-    }
-    const bindings = statement.importClause.namedBindings
-    if (bindings === undefined) {
-      continue
-    }
-    if (ts.isNamespaceImport(bindings)) {
-      if (postgresModule) {
-        postgresNamespaceAliases.add(bindings.name.text)
-      } else {
-        standardNamespaceAliases.add(bindings.name.text)
+const collectImportInfo = (program: Program): DiscoveryImportInfo | undefined => {
+  const imports: DiscoveryImportInfo = {
+    postgresNamespaceAliases: new Set(),
+    standardNamespaceAliases: new Set(),
+    tableAliases: new Set(),
+    constructors: new Map(),
+    schemaAliases: new Set(),
+    schemaNamespaceAliases: new Set()
+  }
+  let found = false
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration") continue
+    const module = statement.source.value
+    const postgres = isPostgresModule(module)
+    if (!postgres && !isStandardModule(module)) continue
+    found = true
+    for (const specifier of statement.specifiers) {
+      const local = specifier.local.name
+      if (specifier.type === "ImportNamespaceSpecifier") {
+        if (postgres) imports.postgresNamespaceAliases.add(local)
+        else imports.standardNamespaceAliases.add(local)
       }
-      continue
-    }
-    for (const element of bindings.elements) {
-      const imported = element.propertyName?.text ?? element.name.text
-      if (postgresModule && (imported === "domain" || imported === "sequence" || imported === "View")) {
-        constructors.set(element.name.text, imported)
-      } else if (!postgresModule && imported === "Table") {
-        tableAliases.add(element.name.text)
-      } else if (postgresModule && imported === "schema") {
-        schemaAliases.add(element.name.text)
-      } else if (postgresModule && imported === "Schema") {
-        schemaNamespaceAliases.add(element.name.text)
+      if (specifier.type !== "ImportSpecifier") continue
+      const imported = specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value
+      if (postgres && (imported === "domain" || imported === "sequence" || imported === "View")) {
+        imports.constructors.set(local, imported)
+      } else if (!postgres && imported === "Table") {
+        imports.tableAliases.add(local)
+      } else if (postgres && imported === "schema") {
+        imports.schemaAliases.add(local)
+      } else if (postgres && imported === "Schema") {
+        imports.schemaNamespaceAliases.add(local)
       }
     }
   }
-  return {
-    postgresModules,
-    postgresNamespaceAliases,
-    standardModules,
-    standardNamespaceAliases,
-    tableAliases,
-    constructors,
-    schemaAliases,
-    schemaNamespaceAliases
-  }
+  return found ? imports : undefined
 }
 
-const discoverInFile = (
-  filePath: string,
-  contents: string
-): readonly SourceDeclaration[] => {
-  const sourceFile = ts.createSourceFile(filePath, contents, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-  const importInfo = collectImportInfo(sourceFile)
-  if (!importInfo.postgresModules.size && !importInfo.standardModules.size) return []
+const unwrapExport = (statement: Program["body"][number]) =>
+  statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
+    ? statement.declaration : statement
+
+const discoverInFile = (filePath: string, contents: string): readonly SourceDeclaration[] => {
+  const program = parseSchemaSource(filePath, contents)
+  const imports = collectImportInfo(program)
+  if (!imports) return []
   const schemaBuilders = new Set<string>()
   const declarations: SourceDeclaration[] = []
-  for (const statement of sourceFile.statements) {
-    if (ts.isVariableStatement(statement)) {
-      if (statement.declarationList.declarations.length !== 1) {
+  for (const statement of program.body) {
+    const node = unwrapExport(statement)
+    // Keep the outer statement's span so pull also replaces the export prefix.
+    const { start, end } = statement
+    if (node?.type === "VariableDeclaration" && node.declarations.length === 1) {
+      const { id, init } = node.declarations[0]!
+      if (id.type !== "Identifier" || !init) continue
+      if (isSchemaCall(init, imports)) {
+        schemaBuilders.add(id.name)
         continue
       }
-      const declaration = statement.declarationList.declarations[0]!
-      if (!ts.isIdentifier(declaration.name) || declaration.initializer === undefined) {
-        continue
-      }
-      const identifier = declaration.name.text
-      if (isSchemaCall(declaration.initializer, importInfo)) {
-        schemaBuilders.add(identifier)
-        continue
-      }
-      const inferred = inferWrappedDeclarationKind(declaration.initializer, importInfo, schemaBuilders)
-      if (inferred !== undefined) {
-        declarations.push({
-          ...inferred,
-          filePath,
-          identifier,
-          start: statement.getStart(sourceFile),
-          end: statement.getEnd()
-        })
-      }
-      continue
-    }
-    if (ts.isClassDeclaration(statement)) {
-      if (statement.name && isTableClass(statement, importInfo)) {
-        declarations.push({
-          kind: "tableClass",
-          filePath,
-          identifier: statement.name.text,
-          start: statement.getStart(sourceFile),
-          end: statement.getEnd()
-        })
-        continue
-      }
+      const inferred = inferWrappedDeclarationKind(init, imports, schemaBuilders)
+      if (inferred) declarations.push({ ...inferred, filePath, identifier: id.name, start, end })
+    } else if (node?.type === "ClassDeclaration" && node.id && node.superClass && isTableClass(node.superClass, imports)) {
+      declarations.push({ kind: "tableClass", filePath, identifier: node.id.name, start, end })
     }
   }
-  validateNestedDiscoveryStatements(sourceFile, filePath, importInfo, schemaBuilders)
+  validateNestedDiscoveryStatements(program, filePath, imports, schemaBuilders)
   return declarations
 }
 
