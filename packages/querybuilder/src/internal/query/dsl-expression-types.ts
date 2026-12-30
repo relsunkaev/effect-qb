@@ -188,21 +188,6 @@ export type ComparableInput<
     : Guard
   : never
 
-export type ComparableArgs<
-  Left extends CoreQuery.ExpressionInput,
-  Right extends CoreQuery.ExpressionInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any,
-  Operator extends string
-> = readonly [
-  left: Left,
-  right: Right & ComparableInput<NoInfer<Left>, NoInfer<Right>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
-]
-
 export type TextGuard<
   Value extends CoreQuery.ExpressionInput,
   Dialect extends string,
@@ -802,21 +787,18 @@ export type BinaryPredicateExpression<
     Expression.KindOf<DialectAsExpression<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>,
     Expression.KindOf<DialectAsExpression<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>
   >
+> = BinaryResult<
+  ProfileBoolDb, Nullability, Aggregation, Kind,
+  DialectAsExpression<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
+  DialectAsExpression<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
+>
+
+type BinaryResult<
+  Db extends Expression.DbType.Any, Mode extends Expression.Nullability, Aggregation extends Expression.ScalarKind,
+  Kind extends ExpressionAst.BinaryKind, Left extends Expression.Any, Right extends Expression.Any
 > = AstBackedExpression<
-  boolean,
-  ProfileBoolDb,
-  Nullability,
-  DialectOfDialectInput<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb> | DialectOfDialectInput<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-  Aggregation,
-  CoreQuery.DependencyRecord<
-    RequiredFromDialectInput<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb> |
-    RequiredFromDialectInput<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
-  >,
-  ExpressionAst.BinaryNode<
-    Kind,
-    DialectAsExpression<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-    DialectAsExpression<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
-  >
+  boolean, Db, Mode, CoreQuery.DialectOf<Left | Right>, Aggregation, CoreQuery.DependenciesOf<Left | Right>,
+  ExpressionAst.BinaryNode<Kind, Left, Right>
 >
 
 export type SubqueryPredicateExpression<

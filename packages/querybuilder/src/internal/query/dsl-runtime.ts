@@ -10,7 +10,7 @@ import * as Expression from "../scalar.js"
 import type {
   AstBackedExpression,
   BinaryPredicateExpression,
-  ComparableArgs,
+  ComparableInput,
   TextArgs,
   DialectAsExpression,
   DialectAsNumericExpression,
@@ -422,7 +422,8 @@ type TextComparison = "like" | "ilike" | "regexMatch" | "regexIMatch" | "regexNo
 // at each comparison repeats the whole coercion matrix for every operator.
 export interface Comparison<D extends Profile, K extends OrdinaryComparison, Mode extends "maybe" | "never" = "maybe"> {
   <L extends CoreQuery.ExpressionInput, R extends CoreQuery.ExpressionInput>(
-    ...args: ComparableArgs<L, R, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
+    left: L,
+    right: R & ComparableInput<NoInfer<L>, NoInfer<R>, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
   ): BinaryPredicateExpression<D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], L, R, K, Mode>
 }
 
