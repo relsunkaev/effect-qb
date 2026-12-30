@@ -512,6 +512,11 @@ type ExtractDialectRaw<Selection> = Selection extends Expression.Any
 /** Walks a selection tree and extracts the effective dialects referenced by its leaves. */
 export type ExtractDialect<Selection> = NormalizeDialect<Extract<ExtractDialectRaw<Selection>, string>>
 
+// The projection determines the dialect. Inferring it backwards from a
+// callback's return type would expand every possible dialect combination.
+export type SelectDialect<Selection, Default extends string> =
+  NoInfer<ExtractDialect<Selection> extends never ? Default : ExtractDialect<Selection>>
+
 /**
  * Minimal table-like shape required by `from(...)` and joins.
  *
@@ -540,10 +545,14 @@ type SourceWithColumns<Columns, Metadata> =
 export type SetOrigins<P extends Plan.Any> = P extends unknown
   ? FactsOfPlan<P> extends { readonly setOrigins: infer Origins extends Plan.Any } ? Origins : P
   : never
-type SourceProjection<P extends Plan.Any, Alias extends string, Output = ProjectionRow<P>> =
-  FactsOfPlan<P> extends { readonly setOrigins: infer Arm extends Plan.Any }
-    ? Arm extends unknown ? DerivedSelectionOf<SelectionOfPlan<Arm>, Alias, [], ProjectionRow<Arm>, never, Arm> : never
-    : DerivedSelectionOf<SelectionOfPlan<P>, Alias, [], Output, never, P>
+
+// Bind the whole plan before looking up the columns of individual set arms.
+type SourceProjection<Input extends Plan.Any, Alias extends string, Output = ProjectionRow<Input>> =
+  [Input] extends [infer P extends Plan.Any]
+    ? FactsOfPlan<P> extends { readonly setOrigins: infer Arm extends Plan.Any }
+      ? Arm extends unknown ? DerivedSelectionOf<SelectionOfPlan<Arm>, Alias, [], ProjectionRow<Arm>, never, Arm> : never
+      : DerivedSelectionOf<SelectionOfPlan<P>, Alias, [], Output, never, P>
+    : never
 
 /**
  * Wrapper returned by `as(subquery, alias)` for derived-table composition.
