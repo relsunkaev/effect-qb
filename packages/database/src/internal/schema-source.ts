@@ -1,7 +1,10 @@
-import { parseSync, visitorKeys, type Expression, type Node, type ParseResult, type StaticMemberExpression } from "oxc-parser"
+import {
+  parseSync, rawTransferSupported, visitorKeys,
+  type Expression, type Node, type ParseResult, type StaticMemberExpression
+} from "oxc-parser"
 
 export const parseSchemaSource = (filePath: string, contents: string): ParseResult => {
-  const result = parseSync(filePath, contents, { sourceType: "module" })
+  const result = parseSync(filePath, contents, { sourceType: "module", rawTransfer: rawTransferSupported() })
   // A partial tree could make existing database objects appear to have been removed.
   const error = result.errors.find((error) => error.severity === "Error")
   if (error) throw new Error(`Cannot parse '${filePath}': ${error.message}`)

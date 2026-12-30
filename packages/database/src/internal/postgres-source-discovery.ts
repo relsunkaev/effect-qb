@@ -231,7 +231,7 @@ const unwrapExport = (statement: Program["body"][number]) =>
 
 const discoverInFile = (filePath: string, contents: string): readonly SourceDeclaration[] => {
   const file = parseSchemaSource(filePath, contents)
-  // Oxc decodes the tree on demand. Skip it for unrelated modules.
+  // Skip the tree walk for unrelated modules.
   const imports = collectImportInfo(file.module.staticImports)
   if (!imports) return []
   const program = file.program
