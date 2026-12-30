@@ -4,8 +4,37 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
-- Both packages ship JavaScript source maps that point to the included TypeScript files. `effect-db` preserves individual ES modules for library imports. Only the `effectdb` CLI is bundled and minified.
-- Fixed duplicate imports in `effectdb pull` when a file already uses names such as `Pg`, `Column` or `ForeignKey`. Repeated pulls reuse the generated aliases and preserve existing references.
+## 0.30.1 - 2026-12-30
+
+### Fixes
+
+- fix(querybuilder): keep exported column types portable and compact
+- fix(effect-db): avoid import name collisions across PostgreSQL pulls
+- fix(packaging): resolve the local compiler during standalone pack
+
+### Docs
+
+- docs: describe the shared TSRS build and test workflow
+- docs(packaging): explain source maps and CLI bundling
+
+### Tests
+
+- test(packaging): check an inferred column across declaration emit
+- test(packaging): verify installed source maps and module boundaries
+
+### Build
+
+- build: compile packages and check declarations with tsrs
+- build(querybuilder): emit source maps for published modules
+- build(database): preserve modules and minify only the CLI
+
+### CI
+
+- ci: use tsrs for type checks and benchmarks except trace generation
+
+### Chores
+
+- chore(beads): record TSRS build and CI verification
 
 ## 0.30.0 - 2026-12-30
 
