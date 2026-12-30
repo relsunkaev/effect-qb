@@ -257,3 +257,17 @@ test("compilation validates flattened aliases and preserves distinct paths with 
   const bound = Pg.Compiler.compile(plan).bind()
   expect(bound.projection.decode(bound, { "a.b": 3, a__b: "three" })).toEqual({ "a.b": 3, a: { b: "three" } })
 })
+
+test("writes without returning keep empty row schemas and reject unexpected layouts", () => {
+  const insert = Query.insert(users, { id: 1, name: "test", active: true, code: "abc" })
+  const update = Query.update(users, { active: false }).pipe(Query.where(Query.eq(users.id, 1)))
+  for (const query of [Pg.Compiler.compile(insert).bind(), Pg.Compiler.compile(update).bind()]) {
+    expect(query.projection.columns).toEqual([])
+    expect(query.projection.schema).toBe(Query.resultSchema(query.plan))
+    expect(query.projection.decodeRows(query, [{ ignored: 1 }])).toEqual([{}])
+    const extra = { ...query, projections: [{ alias: "id", path: ["id"] }] }
+    expect(() => query.projection.decodeRows(extra, [])).toThrow("count")
+  }
+  const returning = Pg.Compiler.compile(update.pipe(Query.returning({ id: users.id }))).bind()
+  expect(returning.projection.decode(returning, { id: 1 })).toEqual({ id: 1 })
+})
