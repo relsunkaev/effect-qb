@@ -135,7 +135,7 @@
   },
   "scripts": {
     "build": "bun scripts/build.ts",
-    "prepack": "bun run build && tsrs -p tsconfig.declarations.json"
+    "prepack": "bun run build && bunx --no-install tsrs -p tsconfig.declarations.json"
   },
   "devDependencies": {
     "@types/bun": "latest"
