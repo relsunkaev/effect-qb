@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## 0.29.1 - 2026-12-30
+
+### Fixes
+
+- fix(postgres): reject unknown insertStream columns before execution
+
+### Tests
+
+- test: follow the latest stable Effect patch in each of 4.0, 4.1 and 4.2
+
 ## 0.29.0 - 2026-12-29
 
 ### PostgreSQL bulk writes
