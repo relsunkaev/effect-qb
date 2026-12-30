@@ -61,6 +61,7 @@
   "dependencies": {
     "effect-qb": "workspace:*",
     "libpg-query": "18.1.5",
+    "oxc-parser": "0.165.1",
     "pgsql-ast-parser": "^12.0.2",
     "tinyglobby": "0.2.17",
     "typescript": "^6.0.3"
