@@ -391,7 +391,8 @@ const profile: StandardQueryProfile = {
   const inputs = bindDialectInputs(profile)
   const literal: <const Value extends CoreQuery.LiteralValue>(value: Value) =>
     DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> = inputs.literal
-  const { column, toDialectExpression, toDialectStringExpression, toDialectNumericExpression } = inputs
+  const column = inputs.column
+  const { toDialectExpression, toDialectStringExpression, toDialectNumericExpression } = inputs
 
   const makeVariadicBooleanExpression = <
     Kind extends "and" | "or",

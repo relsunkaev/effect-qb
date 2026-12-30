@@ -110,6 +110,21 @@ export const makeDialectLiteral = <
     value
   })
 
+export type DialectColumnExpression<
+  Dialect extends string,
+  Name extends string,
+  Db extends Expression.DbType.Any
+> = Expression.Scalar<
+  Expression.RuntimeOfDbType<Db> | null,
+  Db,
+  Expression.Nullability,
+  Dialect,
+  "scalar",
+  never
+> & {
+  readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<"", Name>
+}
+
 export const makeDialectColumn = <
   Dialect extends string,
   Name extends string,
@@ -119,16 +134,7 @@ export const makeDialectColumn = <
   name: Name,
   dbType: Db,
   nullable = false
-): Expression.Scalar<
-  Expression.RuntimeOfDbType<Db> | null,
-  Db,
-  Expression.Nullability,
-  Dialect,
-  "scalar",
-  never
-> & {
-  readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<"", Name>
-} =>
+): DialectColumnExpression<Dialect, Name, Db> =>
   makeExpression({
     runtime: undefined as unknown as Expression.RuntimeOfDbType<Db> | (typeof nullable extends true ? null : never),
     dbType,
@@ -140,13 +146,4 @@ export const makeDialectColumn = <
     kind: "column",
     tableName: "",
     columnName: name
-  }) as Expression.Scalar<
-    Expression.RuntimeOfDbType<Db> | null,
-    Db,
-    Expression.Nullability,
-    Dialect,
-    "scalar",
-    never
-  > & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<"", Name>
-  }
+  }) as DialectColumnExpression<Dialect, Name, Db>
