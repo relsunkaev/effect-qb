@@ -1,7 +1,8 @@
 import { Check, Column, Index, PrimaryKey, Query, Table, Type } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 
-const lower = Pg.Function.lower(Query.column("label", Type.text()))
+export const label = Query.column("label", Type.text())
+const lower = Pg.Function.lower(label)
 
 export const labels = Pg.Schema.make("catalog").table("labels", {
   label: Column.varchar(40),
