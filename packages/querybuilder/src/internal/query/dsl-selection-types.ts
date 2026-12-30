@@ -260,19 +260,20 @@ export type FromApi<EngineDialect extends string, MutationTable extends Table.An
 export type JoinInputPlan<
   Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
   Predicate extends CoreQuery.PredicateInput = never
-> =
-  Input & ([Input] extends [infer PlanValue extends CoreQuery.Plan.Any]
-    ? (CoreQuery.StatementOfPlan<PlanValue> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
-        ? unknown : never) &
-      (keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown) &
-      (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never ? unknown : never) &
-      SourceRequirementConstraint<PlanValue, Source> &
-      SourceDialectConstraint<Source, Dialect> &
-      CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>> &
-      ([JoinIssue<
-        Predicate, CoreQuery.AvailableOfPlan<PlanValue>[keyof CoreQuery.AvailableOfPlan<PlanValue>]["_boundTable"]
-      >] extends [never] ? unknown : never)
-    : never)
+> = Input &
+  (CoreQuery.StatementOfPlan<Input> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
+    ? unknown : never) &
+  (keyof CoreQuery.AvailableOfPlan<Input> extends never ? never : unknown) &
+  (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<Input>> extends never ? unknown : never) &
+  SourceRequirementConstraint<Input, Source> &
+  SourceDialectConstraint<Source, Dialect> &
+  CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<Input> | CoreQuery.SourceNameOf<Source>> &
+  ([JoinIssue<Predicate, JoinBindings<CoreQuery.AvailableOfPlan<Input>, Predicate>>] extends [never] ? unknown : never)
+
+// A predicate can refer to the new source and correlated outer columns. Only
+// validate dependencies bound here. Missing names remain outstanding.
+type JoinBindings<Available extends Record<string, import("../row-set.js").AnySource>, Predicate> =
+  Predicate extends Expression.Any ? Available[keyof Available & CoreQuery.DependenciesOf<Predicate>]["_boundTable"] : never
 
 type JoinRequirements<PlanValue extends CoreQuery.Plan.Any, Source> =
   | CoreQuery.PlanRequirements<PlanValue>
