@@ -38,25 +38,31 @@ const formatProjectionPath = (path: readonly string[]): string => path.join(".")
  * Flattens a nested selection object into leaf expressions with decode paths
  * and resolved SQL aliases.
  */
-export const flattenSelection = (
+const collectSelection = (
+  fields: FlattenedProjection[],
   selection: Record<string, unknown>,
-  path: readonly string[] = []
-): ReadonlyArray<FlattenedProjection> => {
-  const fields: Array<FlattenedProjection> = []
+  path: readonly string[]
+): void => {
   for (const key of Object.keys(selection)) {
     const value = selection[key]
     const nextPath = path.length === 0 ? [key] : [...path, key]
     if (isExpression(value)) {
-      fields.push({
-        path: nextPath,
-        expression: value,
-        ...(key === "$present" && PresenceId in value ? { presence: true } : {}),
-        alias: projectionAliasOf(value) ?? (path.length === 0 ? key : nextPath.join("__"))
-      })
+      const alias = projectionAliasOf(value) ?? (path.length === 0 ? key : nextPath.join("__"))
+      fields.push(key === "$present" && PresenceId in value
+        ? { path: nextPath, expression: value, alias, presence: true }
+        : { path: nextPath, expression: value, alias })
       continue
     }
-    fields.push(...flattenSelection(value as Record<string, unknown>, nextPath))
+    collectSelection(fields, value as Record<string, unknown>, nextPath)
   }
+}
+
+export const flattenSelection = (
+  selection: Record<string, unknown>,
+  path: readonly string[] = []
+): readonly FlattenedProjection[] => {
+  const fields: FlattenedProjection[] = []
+  collectSelection(fields, selection, path)
   return fields
 }
 
