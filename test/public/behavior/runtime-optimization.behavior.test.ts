@@ -174,3 +174,53 @@ test("each run of a prepared Effect binds the current input before calling the d
   expect(Effect.runSync(result)).toEqual({ rows: [{ id: 3 }] })
   expect(calls).toEqual([1, 3, 3])
 })
+
+test("fresh joined selections retain bind order, aliases, quoting and boolean transport", () => {
+  const manager = Table.alias(users, "manager")
+  for (const { make } of [Renderer, Pg.Renderer, My.Renderer, Sq.Renderer]) {
+    const renderer = make()
+    // An explicit mapping object uses the full renderer without overriding any codec.
+    const reference = make({ valueMappings: {} })
+    for (const id of [3, 0, -1]) {
+      const plan = Query.select({
+        ['user"`id']: users.id,
+        supervisor: { id: manager.id, name: manager.name }
+      }).pipe(
+        Query.from(users),
+        Query.leftJoin(manager, Query.and(Query.eq(manager.id, users.id), Query.gt(manager.id, id))),
+        Query.where(Query.or(Query.in(users.id, id, id + 1), Query.eq(users.active, id > 0))),
+        Query.where(Query.and(Query.like(users.name, "a%"), Query.between(users.id, id - 1, id + 2))),
+        Query.orderBy(manager.name, "desc"), Query.limit(5), Query.offset(1)
+      )
+      const expected = reference.render(plan)
+      for (let i = 0; i < 3; i++) {
+        const actual = renderer.render(plan)
+        expect(actual.sql).toBe(expected.sql)
+        expect(actual.params).toEqual(expected.params)
+        expect(actual.projections).toEqual(expected.projections)
+      }
+    }
+  }
+})
+
+test("fresh selections preserve getter order and inherited and reserved field names", () => {
+  const reads: string[] = []
+  class Fields {
+    get label() {
+      reads.push("label")
+      return users.name
+    }
+  }
+  const fields = Object.assign(new Fields(), {
+    nested: { get key() { reads.push("key"); return users.id } },
+    constructor: users.active
+  })
+  Object.defineProperty(fields, "__proto__", { value: users.id })
+  const plan = Query.select(fields).pipe(Query.from(users))
+  expect(reads).toEqual(["label", "key"])
+  const result = Pg.Renderer.make().render(plan)
+  expect(result.projections.map(field => field.path)).toEqual([
+    ["nested", "key"], ["constructor"], ["__proto__"], ["label"]
+  ])
+  expect(reads).toEqual(["label", "key"])
+})

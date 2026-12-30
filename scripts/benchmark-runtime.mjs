@@ -31,6 +31,20 @@ const join = author => Query.select({
   Query.from(users), Query.leftJoin(posts, Query.eq(users.id, posts.author)),
   Query.where(Query.gt(users.id, author)), Query.orderBy(users.id), Query.limit(20)
 )
+// Change columns, predicates, and ordering while constructing a new plan each time.
+const mixed = i => {
+  switch (i % 4) {
+    case 0: return read(i)
+    case 1: return Query.select({ user: { id: users.id }, label: users.name }).pipe(
+      Query.from(users), Query.where(Query.and(Query.between(users.id, i, i + 5), users.active)),
+      Query.orderBy(users.name, "desc"), Query.limit(10), Query.offset(i)
+    )
+    case 2: return join(i)
+    default: return Query.select({ title: posts.title }).pipe(
+      Query.from(posts), Query.where(Query.in(posts.author, i, i + 1)), Query.orderBy(posts.id)
+    )
+  }
+}
 const statement = Statement.make({ id: users.id }, ({ id }) => read(id))
 const rows = Array.from({ length: 64 }, (_, id) => ({ id, name: "user-" + id, active: id % 2 === 0 }))
 const nested = rows.map(({ id, name }) => ({ id, name, post__id: id * 2, post__title: "post-" + id }))
@@ -84,12 +98,26 @@ for (const { Compiler, Renderer, Executor } of [Pg, My, Sq]) {
     return 1
   })
   if (built) assert.deepEqual(render(built).params, [9999])
+  let builtJoin
+  bench("build-join", 6000, i => {
+    builtJoin = join(i)
+    return 1
+  })
+  if (builtJoin) assert.deepEqual(render(builtJoin).params, [5999, 20])
   bench("render", 12000, i => render(read(i)).sql.length)
   // Exclude construction while guaranteeing a first render for every plan.
   const count = 4000
   let plans
   bench("render-only", count, i => render(plans[i]).sql.length, () => {
     plans = Array.from({ length: count }, (_, i) => read(i))
+  })
+  bench("render-only-join", count, i => render(plans[i]).sql.length, () => {
+    plans = Array.from({ length: count }, (_, i) => join(i))
+  })
+  bench("render-mixed", 8000, i => {
+    const query = render(mixed(i))
+    assert.equal(query.params[0], i)
+    return query.sql.length
   })
   bench("repeat-render", 100000, () => render(plan).sql.length)
   bench("render-join", 6000, i => render(join(i)).sql.length)
