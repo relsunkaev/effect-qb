@@ -1,3 +1,4 @@
+import { literalNumber, type LiteralNumber } from "./coercion/number.js"
 import * as ExpressionAst from "./expression-ast.js"
 import {
   makeExpression,
@@ -69,20 +70,35 @@ export type BinaryNullability<
   Dialect extends string
 > = MergeNullabilityTuple<BinaryValues<Left, Right, LiteralDb, Dialect>>
 
-type ZeroPossibility<Value extends Input> = Value extends number
-  ? number extends Value ? "possible" : Value extends 0 ? "always" : "never"
-  : "possible"
+// SQLite converts operands to integers before taking a remainder. Division
+// keeps the fractional part, so only the former treats 0.5 as a zero divisor.
+type ZeroLiteral<N extends number, Truncate extends boolean> =
+  N extends 0 ? true : Truncate extends true
+    ? `${N}` extends `${"" | "-"}0.${string}` | `${string}e-${string}` ? true : false
+    : false
+
+type ZeroPossibility<Value, Truncate extends boolean> =
+  [LiteralNumber<Value>] extends [never] ? "possible"
+    : number extends LiteralNumber<Value> ? "possible"
+    : ZeroLiteral<LiteralNumber<Value>, Truncate> extends true ? "always"
+    : true extends ZeroLiteral<LiteralNumber<Value>, Truncate> ? "possible" : "never"
+
+/** Opt in to rejecting known-zero divisors at construction. SQL expressions
+ * with unknown values keep each engine's native division semantics. */
+export type DivisorPolicy<Value, Truncate extends boolean = false> =
+  number extends LiteralNumber<Value> ? { readonly checked: true }
+    : true extends ZeroLiteral<LiteralNumber<Value>, Truncate> ? never : { readonly checked: true }
 
 export type ZeroDivisorNullability<
   Left extends Input,
   Right extends Input,
   LiteralDb extends Expression.DbType.Any,
-  Dialect extends string
+  Dialect extends string,
+  Truncate extends boolean = false
 > = BinaryNullability<Left, Right, LiteralDb, Dialect> extends infer Nullable extends Expression.Nullability
-  ? Nullable extends "always"
-    ? "always"
-    : ZeroPossibility<Right> extends "always" ? "always"
-      : ZeroPossibility<Right> extends "possible" ? "maybe" : Nullable
+  ? Nullable extends "always" ? "always"
+    : ZeroPossibility<Right, Truncate> extends "always" ? "always"
+      : ZeroPossibility<Right, Truncate> extends "possible" ? "maybe" : Nullable
   : never
 
 export type BinaryResult<
@@ -200,9 +216,16 @@ export const binary = <
     readonly dialect: Dialect
     readonly literalDb: LiteralDb
     readonly resultDb: ResultDb
+    readonly checked?: boolean
     readonly nullability: Nullable
   }
 ): BinaryResult<Left, Right, LiteralDb, ResultDb, Nullable, Dialect, Operation> => {
+  if (options.checked) {
+    const n = literalNumber(right)
+    if (n !== undefined && (operation === "modulo" && options.dialect === "sqlite" ? Math.trunc(n) : n) === 0) {
+      throw new RangeError("Expected a non-zero divisor")
+    }
+  }
   const leftExpression = asExpression(left, options.literalDb, options.dialect)
   const rightExpression = asExpression(right, options.literalDb, options.dialect)
   const values = [leftExpression, rightExpression] as const
@@ -326,14 +349,14 @@ export const binaryInputNullability = (
 
 export const nullableForZeroDivisor = (
   left: Input,
-  right: Input
+  right: Input,
+  truncate = false
 ): Expression.Nullability => {
   const merged = binaryInputNullability(left, right)
   if (merged === "always") {
     return "always"
   }
-  if (typeof right === "number") {
-    return right === 0 ? "always" : merged
-  }
+  const n = literalNumber(right)
+  if (n !== undefined) return (truncate ? Math.trunc(n) : n) === 0 ? "always" : merged
   return "maybe"
 }

@@ -18,20 +18,26 @@ export interface MysqlErrorLike {
   readonly hostname?: string
 }
 
-// Missing symbols contribute never to the tag union. Index the three groups
-// directly so narrowing one symbol never maps the full catalog.
-type TagIndex<T> = T & Record<string, never>
+// Missing symbols contribute never. Index each group directly so narrowing
+// one known error does not require expanding all catalog descriptors.
+type Missing = Record<string, never>
+type InnodbTags = {
+  [S in keyof typeof groups.innodb]: S extends `ER_IB_MSG_${infer Id}` ? `@mysql/server/ib-msg-${Id}` : never
+}
 type KnownErrorTag<S extends MysqlErrorSymbol = MysqlErrorSymbol> =
-  | `@mysql/client/${TagIndex<typeof groups.client>[S][1]}`
-  | `@mysql/global/${TagIndex<typeof groups.global>[S][1]}`
-  | `@mysql/server/${TagIndex<typeof groups.server>[S][1]}`
+  | `@mysql/client/${(typeof groups.client & Missing)[S][1]}`
+  | `@mysql/global/${(typeof groups.global & Missing)[S][1]}`
+  | `@mysql/server/${(typeof groups.server & typeof groups.log & Missing)[S][1]}`
+  | (InnodbTags & Missing)[S]
 
 // Covariance lets the guard compare symbols instead of expanding every
 // possible tag and error number when checking the narrower result.
 export interface MysqlKnownErrorBase<out Symbol extends MysqlErrorSymbol = MysqlErrorSymbol> extends Error, MysqlErrorFields {
   readonly _tag: KnownErrorTag<Symbol>
   readonly category: "server" | "client" | "global"
-  readonly number: (typeof groups.server & typeof groups.client & typeof groups.global)[Symbol][0]
+  readonly number:
+    | `${(typeof groups.server & typeof groups.client & typeof groups.global & Missing)[Symbol][0]}`
+    | `MY-0${(typeof groups.log & Missing)[Symbol][0] | (typeof groups.innodb & Missing)[Symbol]}`
   readonly symbol: Symbol
   readonly documentedSqlState?: string | undefined
   readonly messageTemplate: string

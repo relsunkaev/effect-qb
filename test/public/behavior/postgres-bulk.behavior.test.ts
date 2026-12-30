@@ -151,6 +151,79 @@ test("insertStream rejects unknown columns at runtime when the source type has e
   expect(log).toEqual(["begin", "write", "rollback"])
 })
 
+test("validated producers snapshot getters and reject hidden unknown, generated and missing fields", async () => {
+  const log: string[] = []
+  const validate = Bulk.validateRows(entries)
+  const write = Bulk.insertSink(entries, { validated: true, batchSize: 1 })
+  const row = item(1)
+  let reads = 0
+  const source = Stream.make({ ...row, get id() { reads++; return row.id } })
+  const seen: unknown[] = []
+  await Effect.runPromise(source.pipe(
+    validate,
+    Stream.tap(value => Effect.sync(() => {
+      expect(Object.isFrozen(value)).toBe(true)
+      row.id = 2
+    })),
+    Stream.run(write),
+    client(log, (_, params) => {
+      seen.push(params)
+      return Effect.succeed([])
+    })
+  ))
+  expect(reads).toBe(1)
+  expect(seen).toEqual([[1, JSON.stringify({ n: "1" })]])
+  const generated = Table.make("generated", {
+    id: Column.int(), auto: Column.int().pipe(Pg.Column.identityAlways)
+  })
+  for (const value of [{ id: 1, typo: true }, { id: 2, auto: 9 }, {}]) {
+    const failed = await Effect.runPromise(Stream.make({ id: 0 }, unsafeNever(value)).pipe(
+      Stream.rechunk(1), Bulk.validateRows(generated), Stream.runDrain, Effect.flip
+    ))
+    expect(failed).toMatchObject({ _tag: "BulkRowError", rowIndex: 1 })
+  }
+  const unchecked = await Effect.runPromise(Stream.make(unsafeNever(item(1))).pipe(
+    Stream.run(write), client(log), Effect.flip
+  ))
+  expect(unchecked).toMatchObject({ _tag: "BulkBatchError", cause: { reason: "invalid-row" } })
+  expect(log).toEqual(["begin", "write", "commit", "begin", "rollback"])
+})
+
+test("a failed batch reports only earlier, independently committed batches", async () => {
+  const rows = Stream.make(item(1), item(2.5))
+  for (const transaction of ["all", "batch"] as const) {
+    const write = rows.pipe(Bulk.insertStream(entries, { transaction, batchSize: 1 }))
+    const log: string[] = []
+    const error = await Effect.runPromise(write.pipe(client(log), Effect.flip))
+    expect(error).toMatchObject({
+      _tag: "BulkBatchError", batchIndex: 1, transaction, previouslyCommittedBatches: transaction === "batch" ? 1 : 0
+    })
+    expect(log.filter(step => step === "commit")).toHaveLength(transaction === "batch" ? 1 : 0)
+    const tx: string[] = []
+    const nested = await Effect.runPromise(write.pipe(Pg.Executor.withNormalizedTransaction, client(tx), Effect.flip))
+    expect(nested).toMatchObject({ _tag: "BulkBatchError", batchIndex: 1, transaction, previouslyCommittedBatches: 0 })
+    expect(tx).not.toContain("commit")
+  }
+})
+
+test("an opt-in row budget still checks the final parameter count after rendering", async () => {
+  const flags = Table.make("flags", {
+    id: Column.int(), note: Column.text().pipe(Column.nullable), enabled: Column.boolean()
+  })
+  const budget = { maxParameters: 1, checkRowWidth: true } as const
+  const rows = [{ id: 1, note: null, enabled: true }]
+  const log: string[] = []
+  await Effect.runPromise(Bulk.insert(flags, rows, budget).pipe(client(log, (_, params) => {
+    expect(params).toEqual([1])
+    return Effect.succeed([])
+  })))
+  const failed = await Effect.runPromise(Bulk.insert(flags, rows, {
+    ...budget, returning: { n: Query.literal(7) }
+  }).pipe(client(log), Effect.flip))
+  expect(failed).toMatchObject({ reason: "parameter-limit-exceeded", maxParameters: 1, rowIndex: 0 })
+  expect(log).toEqual(["begin", "write", "commit", "begin", "rollback"])
+})
+
 test("an upstream SQL failure retains its identity and never flushes a partial batch", async () => {
   const log: string[] = []
   const cause = new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause: { code: "23505" } }) })

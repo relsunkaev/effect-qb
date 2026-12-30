@@ -37,28 +37,26 @@ describe("table behavior", () => {
     expect(memberships[Table.OptionsSymbol]).toContainEqual({ kind: "index", columns: ["userId"] })
   })
 
-  test("conflicting inline and table-level primary keys trust table-level declarations", () => {
+  test("rejects conflicting inline and table-level primary keys", () => {
     const memberships = StdRoot.Table.make("memberships", {
       orgId: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),
       userId: StdRoot.Column.uuid(),
       role: StdRoot.Column.text()
-    }).pipe(
-      Table.primaryKey((table) => [table.orgId, table.userId])
-    )
-
-    expect(unsafeAny(memberships)[StdRoot.Table.TypeId].primaryKey).toEqual(["orgId", "userId"])
+    })
+    expect(() => memberships.pipe(
+      unsafeAny(Table.primaryKey((table) => [table.orgId, table.userId]))
+    )).toThrow("multiple primary keys")
   })
 
-  test("multiple table-level primary key declarations trust the first declaration", () => {
+  test("rejects multiple table-level primary key declarations", () => {
     const memberships = StdRoot.Table.make("memberships", {
       orgId: StdRoot.Column.uuid(),
       userId: StdRoot.Column.uuid()
-    }).pipe(
+    })
+    expect(() => memberships.pipe(
       Table.primaryKey((table) => table.orgId),
-      Table.primaryKey((table) => table.userId)
-    )
-
-    expect(unsafeAny(memberships)[StdRoot.Table.TypeId].primaryKey).toEqual(["orgId"])
+      unsafeAny(Table.primaryKey((table) => table.userId))
+    )).toThrow("multiple primary keys")
   })
 
   test("supports composite primary keys and preserves declared column order", () => {

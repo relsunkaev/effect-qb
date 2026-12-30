@@ -1,7 +1,9 @@
+import type { WithColumnCodec } from "../internal/query/preserved-write.js"
 import type { WithStoredJson } from "../internal/json/storage.js"
 import * as Schema from "effect/Schema"
 
 import * as BaseColumn from "../internal/column.js"
+import * as Parameters from "../internal/ddl-parameters.js"
 import { makeColumnDefinition, type AnyColumnDefinition, type ColumnDefinition, type JsonColumnDefinition } from "../internal/column-state.js"
 import type * as Expression from "../internal/scalar.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
@@ -30,24 +32,12 @@ const primitive = <Type, Db extends Expression.DbType.Any>(
     references: undefined
   })
 
-const renderNumericDdlType = (
-  kind: string,
-  options?: BaseColumn.NumericOptions
-): string | undefined => {
-  if (options === undefined || options.precision === undefined) {
-    return undefined
-  }
-  return options.scale === undefined
-    ? `${kind}(${options.precision})`
-    : `${kind}(${options.precision},${options.scale})`
-}
-
 export const custom = <SchemaType extends Schema.Top, Db extends Expression.DbType.Any>(
   schema: SchemaType,
   dbType: Db
 ) =>
   makeColumnDefinition(schema as unknown as Schema.Schema<NonNullable<Schema.Schema.Type<SchemaType>>>, {
-    dbType: enrichDbType(mysqlDatatypes, dbType) as WithStoredJson<Db, Schema.Codec.Encoded<SchemaType>, Schema.Schema.Type<SchemaType>>,
+    dbType: enrichDbType(mysqlDatatypes, dbType) as WithColumnCodec<Db, SchemaType>,
     nullable: false,
     hasDefault: false,
     generated: false,
@@ -61,16 +51,18 @@ export const custom = <SchemaType extends Schema.Top, Db extends Expression.DbTy
 export const uuid = () => primitive(Schema.String.check(Schema.isUUID()), mysqlDatatypes.uuid())
 export const text = () => primitive(Schema.String, mysqlDatatypes.text())
 export const int = () => primitive(Schema.Int, mysqlDatatypes.int())
-export const number = (options?: BaseColumn.NumericOptions) =>
+export const number = <const P extends number = number, const S extends number = number>(
+  options?: Parameters.DecimalParameters<P, S>
+) =>
   makeColumnDefinition(DecimalStringSchema, {
-    dbType: mysqlDatatypes.decimal(),
+    dbType: Parameters.decimal<ReturnType<typeof mysqlDatatypes.decimal>, P, S>(mysqlDatatypes.decimal(), options),
     nullable: false,
     hasDefault: false,
     generated: false,
     primaryKey: false,
     unique: false,
     references: undefined,
-    ddlType: renderNumericDdlType("decimal", options),
+    ddlType: Parameters.numericDdlType("decimal", options),
     identity: undefined
   })
 export const boolean = () => primitive(Schema.Boolean, mysqlDatatypes.boolean())

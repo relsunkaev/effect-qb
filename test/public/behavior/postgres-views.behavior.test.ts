@@ -86,6 +86,9 @@ describe("PostgreSQL views", () => {
     expect(() => Pg.Renderer.make().render(Query.delete(forged))).toThrow("read-only view")
     expect(() => Pg.Renderer.make().render(Query.update(forged, { name: "renamed" }))).toThrow("read-only view")
     expect(() => Pg.Renderer.make().render(Query.createTable(forged))).toThrow("read-only view")
+    expect(() => Pg.Renderer.make().render(Query.dropTable(forged))).toThrow("read-only view")
+    expect(() => Pg.Renderer.make().render(Query.createIndex(forged, "name"))).toThrow("read-only view")
+    expect(() => Pg.Renderer.make().render(Query.dropIndex(forged, "name"))).toThrow("read-only view")
   })
 
   test("plans in dependency order and never drops absent views", () => {

@@ -127,141 +127,12 @@ export const portableDatatypeKinds = {
 export type PortableDatatypeFamily = keyof typeof portableDatatypeFamilies
 export type PortableDatatypeKind = keyof typeof portableDatatypeKinds
 
-export const portableDatatypeKeys = Object.keys(portableDatatypeKinds) as ReadonlyArray<PortableDatatypeKind>
+export const portableDatatypeKeys = /* @__PURE__ */ Object.keys(portableDatatypeKinds) as ReadonlyArray<PortableDatatypeKind>
 
-export const portableDatatypeDdlTypeByDialect = {
-  standard: {
-    uuid: "uuid",
-    text: "text",
-    varchar: "varchar",
-    char: "char",
-    int: "int",
-    integer: "integer",
-    bigint: "bigint",
-    numeric: "numeric",
-    decimal: "decimal",
-    real: "real",
-    boolean: "boolean",
-    date: "date",
-    time: "time",
-    datetime: "datetime",
-    timestamp: "timestamp",
-    json: "json",
-    blob: "blob"
-  },
-  postgres: {
-    uuid: "uuid",
-    text: "text",
-    varchar: "varchar",
-    char: "char",
-    int: "int",
-    integer: "integer",
-    bigint: "bigint",
-    numeric: "numeric",
-    decimal: "decimal",
-    real: "real",
-    boolean: "boolean",
-    date: "date",
-    time: "time",
-    datetime: "timestamp",
-    timestamp: "timestamp",
-    json: "json",
-    blob: "bytea"
-  },
-  mysql: {
-    uuid: "char(36)",
-    text: "text",
-    varchar: "varchar(255)",
-    char: "char",
-    int: "int",
-    integer: "integer",
-    bigint: "bigint",
-    numeric: "numeric",
-    decimal: "decimal",
-    real: "real",
-    boolean: "boolean",
-    date: "date",
-    time: "time",
-    datetime: "datetime",
-    timestamp: "timestamp",
-    json: "json",
-    blob: "blob"
-  },
-  sqlite: {
-    uuid: "text",
-    text: "text",
-    varchar: "varchar",
-    char: "char",
-    int: "int",
-    integer: "integer",
-    bigint: "bigint",
-    numeric: "numeric",
-    decimal: "decimal",
-    real: "real",
-    boolean: "boolean",
-    date: "date",
-    time: "time",
-    datetime: "datetime",
-    timestamp: "datetime",
-    json: "json",
-    blob: "blob"
-  }
-} as const satisfies Record<MatrixDialect, Record<PortableDatatypeKind, string>>
-
-export const portableDatatypeCastTypeByDialect = {
-  standard: portableDatatypeDdlTypeByDialect.standard,
-  postgres: portableDatatypeDdlTypeByDialect.postgres,
-  mysql: {
-    ...portableDatatypeDdlTypeByDialect.mysql,
-    uuid: "char(36)",
-    text: "char",
-    varchar: "char",
-    char: "char",
-    int: "signed",
-    integer: "signed",
-    bigint: "signed",
-    numeric: "decimal",
-    decimal: "decimal",
-    boolean: "unsigned",
-    datetime: "datetime",
-    timestamp: "datetime",
-    blob: "binary"
-  },
-  sqlite: {
-    ...portableDatatypeDdlTypeByDialect.sqlite,
-    uuid: "text",
-    int: "integer",
-    timestamp: "datetime"
-  }
-} as const satisfies Record<MatrixDialect, Record<PortableDatatypeKind, string>>
-
-const hasOwn = <Key extends PropertyKey>(
-  value: object,
-  key: Key
-): key is Key & keyof typeof value =>
-  Object.prototype.hasOwnProperty.call(value, key)
-
-export const renderPortableDatatypeDdlType = (
-  dialect: string,
-  kind: string
-): string | undefined => {
-  if (!hasOwn(portableDatatypeDdlTypeByDialect, dialect)) {
-    return undefined
-  }
-  const byKind = portableDatatypeDdlTypeByDialect[dialect]
-  return hasOwn(byKind, kind) ? byKind[kind] : undefined
-}
-
-export const renderPortableDatatypeCastType = (
-  dialect: string,
-  kind: string
-): string | undefined => {
-  if (!hasOwn(portableDatatypeCastTypeByDialect, dialect)) {
-    return undefined
-  }
-  const byKind = portableDatatypeCastTypeByDialect[dialect]
-  return hasOwn(byKind, kind) ? byKind[kind] : undefined
-}
+export {
+  portableDatatypeDdlTypeByDialect, portableDatatypeCastTypeByDialect,
+  renderPortableDatatypeDdlType, renderPortableDatatypeCastType
+} from "./render-types.js"
 
 export const postgresDatatypeFamilies = {
   text: {
@@ -902,9 +773,12 @@ export const pickDatatypeConstructors = <
 ): Pick<Module, Keys[number]> =>
   Object.fromEntries(keys.map((key) => [key, module[key]])) as Pick<Module, Keys[number]>
 
+const pgIdentifiers = ["regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"] as const
+const pgIdentifierCastTargets = ["int4", "int8", "oid"] as const
+
 /** PostgreSQL 16 native casts beyond identity and string I/O.
  * Verified by coercion-kind-matrix.integration.ts; extensions are not modeled. */
-export const postgresAdditionalCastTargets = {
+export const postgresAdditionalCastTargets = /* @__PURE__ */ (() => ({
   bit: ["int4", "int8", "varbit"],
   bool: ["int4"],
   box: ["circle", "lseg", "point", "polygon"],
@@ -918,11 +792,11 @@ export const postgresAdditionalCastTargets = {
   float4: ["float8", "int2", "int4", "int8", "numeric"],
   float8: ["float4", "int2", "int4", "int8", "numeric"],
   inet: ["cidr"],
-  int2: ["float4", "float8", "int4", "int8", "numeric", "oid", "regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
-  int4: ["bit", "bool", "float4", "float8", "int2", "int8", "money", "numeric", "oid", "regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
+  int2: ["float4", "float8", "int4", "int8", "numeric", "oid", ...pgIdentifiers],
+  int4: ["bit", "bool", "float4", "float8", "int2", "int8", "money", "numeric", "oid", ...pgIdentifiers],
   int4multirange: [],
   int4range: ["int4multirange"],
-  int8: ["bit", "float4", "float8", "int2", "int4", "money", "numeric", "oid", "regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
+  int8: ["bit", "float4", "float8", "int2", "int4", "money", "numeric", "oid", ...pgIdentifiers],
   int8multirange: [],
   int8range: ["int8multirange"],
   interval: ["time"],
@@ -936,19 +810,19 @@ export const postgresAdditionalCastTargets = {
   numeric: ["float4", "float8", "int2", "int4", "int8", "money"],
   nummultirange: [],
   numrange: ["nummultirange"],
-  oid: ["int4", "int8", "regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
+  oid: ["int4", "int8", ...pgIdentifiers],
   path: ["polygon"],
   pg_lsn: [],
   point: ["box"],
   polygon: ["box", "circle", "path", "point"],
-  regclass: ["int4", "int8", "oid"],
-  regconfig: ["int4", "int8", "oid"],
-  regdictionary: ["int4", "int8", "oid"],
-  regoper: ["int4", "int8", "oid", "regoperator"],
-  regoperator: ["int4", "int8", "oid", "regoper"],
-  regproc: ["int4", "int8", "oid", "regprocedure"],
-  regprocedure: ["int4", "int8", "oid", "regproc"],
-  regtype: ["int4", "int8", "oid"],
+  regclass: pgIdentifierCastTargets,
+  regconfig: pgIdentifierCastTargets,
+  regdictionary: pgIdentifierCastTargets,
+  regoper: [...pgIdentifierCastTargets, "regoperator"],
+  regoperator: [...pgIdentifierCastTargets, "regoper"],
+  regproc: [...pgIdentifierCastTargets, "regprocedure"],
+  regprocedure: [...pgIdentifierCastTargets, "regproc"],
+  regtype: pgIdentifierCastTargets,
   tid: [],
   time: ["interval", "timetz"],
   timestamp: ["date", "time", "timestamptz"],
@@ -966,12 +840,12 @@ export const postgresAdditionalCastTargets = {
   xid: [],
   xid8: ["xid"],
   xml: [],
-} as const
+} as const))()
 
 export const postgresStringCastKinds = ["char", "name", "text", "varchar"] as const
 
 /** Native equality pairs; existing comparison policy may be more restrictive. */
-export const postgresAdditionalComparisonTargets = {
+export const postgresAdditionalComparisonTargets = /* @__PURE__ */ (() => ({
   bit: ["varbit"],
   char: ["name", "text", "varchar"],
   cidr: ["inet"],
@@ -979,13 +853,13 @@ export const postgresAdditionalComparisonTargets = {
   float4: ["float8", "int2", "int4", "int8", "numeric"],
   float8: ["float4", "int2", "int4", "int8", "numeric"],
   inet: ["cidr"],
-  int2: ["float4", "float8", "int4", "int8", "numeric", "oid", "regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
-  int4: ["float4", "float8", "int2", "int8", "numeric", "oid", "regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
-  int8: ["float4", "float8", "int2", "int4", "numeric", "oid", "regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
+  int2: ["float4", "float8", "int4", "int8", "numeric", "oid", ...pgIdentifiers],
+  int4: ["float4", "float8", "int2", "int8", "numeric", "oid", ...pgIdentifiers],
+  int8: ["float4", "float8", "int2", "int4", "numeric", "oid", ...pgIdentifiers],
   interval: ["time"],
   name: ["char", "text", "varchar"],
   numeric: ["float4", "float8", "int2", "int4", "int8"],
-  oid: ["int2", "int4", "int8", "regclass", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
+  oid: ["int2", "int4", "int8", ...pgIdentifiers],
   regclass: ["int2", "int4", "int8", "oid", "regconfig", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
   regconfig: ["int2", "int4", "int8", "oid", "regclass", "regdictionary", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
   regdictionary: ["int2", "int4", "int8", "oid", "regclass", "regconfig", "regoper", "regoperator", "regproc", "regprocedure", "regtype"],
@@ -1002,7 +876,7 @@ export const postgresAdditionalComparisonTargets = {
   varbit: ["bit"],
   varchar: ["char", "name", "text"],
   xid: ["int2", "int4"],
-} as const
+} as const))()
 
 export const postgresNonComparableKinds = ["json", "point", "polygon", "txid_snapshot", "xml"] as const
 

@@ -34,7 +34,7 @@ const difference = Query.except(union, last)
 
 // Both source values map to "r". UNION must see two distinct inputs, and
 // EXCEPT must remove just "rose" before applying the mapping once.
-const expected = [{ colorName: "r" }]
+const expected = [{ colorName: "r" }] as const
 test("PostgreSQL compares native values in nested set operations", async () => {
   const db = Postgres.Executor.make()
   expect(await runPostgres(db.execute(union))).toEqual([...expected, ...expected])
@@ -123,7 +123,7 @@ test("VALUES and UNNEST use only mappings shared by all non-null items", async (
     mixed: Postgres.Function.arrayAgg(arrays.mixed).pipe(Aggregate.orderBy(arrays.id)),
     shared: Postgres.Function.arrayAgg(arrays.shared).pipe(Aggregate.orderBy(arrays.id))
   }).pipe(Query.from(arrays))
-  const expected = [{ mixed: ["Mgreen", "blue"], shared: ["green", "blue"] }]
+  const expected = [{ mixed: ["Mgreen", "blue"], shared: ["green", "blue"] }] as const
   const db = Postgres.Executor.make()
   expect(await runPostgres(db.execute(fromValues))).toEqual(expected)
   expect(await runPostgres(db.execute(fromArrays))).toEqual(expected)
@@ -415,8 +415,8 @@ test("a nullable column inherited by a lateral join cannot prove its entire row 
     markers: Postgres.Function.arrayAgg(prev.marker), objects: Postgres.Function.jsonbAgg(prev.obj)
   }).pipe(Query.from(ids), left, join, missing)
   const db = Postgres.Executor.make()
-  const row = { marker: 1, obj: { id: null } }
-  const group = { markers: [1], objects: [row.obj] }
+  const row = { marker: 1, obj: { id: null } } as const
+  const group = { markers: [1], objects: [row.obj] } as const
   expect(await runPostgres(db.execute(single))).toEqual([row])
   expect(await runPostgres(db.execute(grouped))).toEqual([group])
   expect(Schema.is(Query.resultSchema(single))(row)).toBe(true)

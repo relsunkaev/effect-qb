@@ -29,6 +29,10 @@ export interface Source<
   readonly _presentFormula?: PresentFormula
   readonly _presenceWitnesses?: readonly PresenceWitness[]
   readonly _boundTable?: Binding
+  // Index emitted names directly. Re-filtering every prior binding on each
+  // join makes a long chain of aliases increasingly expensive to check.
+  readonly _physicalName?: Binding extends { readonly physical: infer Id extends string }
+    ? string extends Id ? never : Id : never
 }
 
 export type AnySource = Source<string, SourceMode, PredicateFormula, string>

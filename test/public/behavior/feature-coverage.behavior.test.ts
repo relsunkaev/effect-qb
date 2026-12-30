@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { Query } from "effect-qb"
 import { ddlScenarios } from "../conformance/ddl.js"
+import { jsonScenarios } from "../conformance/json.js"
+import { windowScenarios } from "../conformance/window.js"
 import { scenarios } from "../conformance/scenarios.js"
 import { writeScenarios } from "../conformance/writes.js"
 
@@ -15,7 +17,7 @@ test("each SQL feature has an independent scenario that exercises it", () => {
       covered.add(feature)
     }
   }
-  for (const [feature, { plan }] of Object.entries({ ...ddlScenarios, ...writeScenarios })) {
+  for (const [feature, { plan }] of Object.entries({ ...ddlScenarios, ...jsonScenarios, ...windowScenarios, ...writeScenarios })) {
     expect(Query.analyze(plan).requirements).toContain(feature)
     covered.add(feature)
   }

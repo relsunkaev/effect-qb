@@ -335,7 +335,7 @@ describe("ddl rendering behavior", () => {
     expect(renderedPostgres.sql).toContain(`check (("email" <> ''))`)
     expect(renderedPostgres.params).toEqual([])
 
-    expect(renderedMysql.sql).toContain("default 'guest@example.com'")
+    expect(renderedMysql.sql).toContain("default ('guest@example.com')")
     expect(renderedMysql.sql).toContain("check ((`email` <> ''))")
     expect(renderedMysql.params).toEqual([])
   })

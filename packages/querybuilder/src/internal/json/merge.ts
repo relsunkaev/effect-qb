@@ -1,3 +1,4 @@
+import { jsonSchema } from "../runtime/schema.js"
 import * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
 import * as Query from "../query/plan.js"
@@ -183,5 +184,5 @@ export const makeJsonMerge = <D extends Dialect, Db extends Expression.DbType.Js
     nullability: nullability as MergeNullability<D, Left, Right>,
     kind: Query.mergeAggregationManyRuntime(operands) as Query.MergeAggregation<OperandKind<Left>, OperandKind<Right>>,
     dependencies: Query.mergeManyDependencies(operands)
-  }, ast))
+  }, Object.assign(ast, { jsonSchema })))
 }

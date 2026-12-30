@@ -67,7 +67,7 @@ type SqModuloResult<
   Right,
   SqDouble,
   SqModuloResultDb<Left, Right>,
-  Numeric.ZeroDivisorNullability<Left, Right, SqDouble, "sqlite">,
+  Numeric.ZeroDivisorNullability<Left, Right, SqDouble, "sqlite", true>,
   "sqlite"
 >
 
@@ -110,13 +110,15 @@ export const modulo = <
   Right extends Numeric.Input
 >(
   left: Left & SqNumericConstraint<NoInfer<Left>, "modulo">,
-  right: Right & SqNumericConstraint<NoInfer<Right>, "modulo">
+  right: Right & SqNumericConstraint<NoInfer<Right>, "modulo">,
+  options?: Numeric.DivisorPolicy<NoInfer<Right>, true>
 ): SqModuloResult<Left, Right> =>
   (Numeric.binary as any)("modulo", left, right, {
     dialect: "sqlite",
+    checked: options?.checked,
     literalDb: sqliteDatatypes.double(),
     resultDb: moduloResultDb(left, right) as SqModuloResultDb<Left, Right>,
-    nullability: Numeric.nullableForZeroDivisor(left, right) as Numeric.ZeroDivisorNullability<Left, Right, SqDouble, "sqlite">
+    nullability: Numeric.nullableForZeroDivisor(left, right, true) as Numeric.ZeroDivisorNullability<Left, Right, SqDouble, "sqlite", true>
   }) as SqModuloResult<Left, Right>
 
 export function round<Value extends Numeric.Input>(
@@ -146,10 +148,12 @@ type SqDivideResult<Left extends Numeric.Input, Right extends Numeric.Input> =
 /** Native division. A zero denominator returns NULL in SELECT. */
 export const divide = <Left extends Numeric.Input, Right extends Numeric.Input>(
   left: Left & SqNumericConstraint<NoInfer<Left>, "divide">,
-  right: Right & SqNumericConstraint<NoInfer<Right>, "divide">
+  right: Right & SqNumericConstraint<NoInfer<Right>, "divide">,
+  options?: Numeric.DivisorPolicy<NoInfer<Right>>
 ): SqDivideResult<Left, Right> =>
   (Numeric.binary as any)("divide", left, right, {
     dialect: "sqlite",
+    checked: options?.checked,
     literalDb: sqliteDatatypes.double(),
     resultDb: sqliteDatatypes.double(),
     nullability: Numeric.nullableForZeroDivisor(left, right)

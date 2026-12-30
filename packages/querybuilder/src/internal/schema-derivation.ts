@@ -1,8 +1,9 @@
-import type * as Brand from "effect/Brand"
 import * as Schema from "effect/Schema"
 
 import {
   type AnyColumnDefinition,
+  type BrandedValue,
+  type IdentityOf,
   type HasDefault,
   type InsertType,
   type IsGenerated,
@@ -35,48 +36,14 @@ type UpdateKeys<Fields extends TableFieldMap, PrimaryKey extends keyof Fields> =
 
 type Simplify<T> = { [K in keyof T]: T[K] } & {}
 
-type BrandedValue<
-  Value,
-  BrandName extends string
-> = [Extract<Value, null | undefined>] extends [never]
-  ? Value & Brand.Brand<BrandName>
-  : Exclude<Value, null | undefined> & Brand.Brand<BrandName> | Extract<Value, null | undefined>
-
-type BrandNameOf<
-  TableName extends string,
-  ColumnName extends string
-> = `${TableName}.${ColumnName}`
-
-type BrandedSelectType<
-  Column extends AnyColumnDefinition,
-  TableName extends string,
-  ColumnName extends string
-> = Column["metadata"]["brand"] extends true
-  ? BrandedValue<SelectType<Column>, BrandNameOf<TableName, ColumnName>>
-  : SelectType<Column>
-
-type BrandedInsertType<
-  Column extends AnyColumnDefinition,
-  TableName extends string,
-  ColumnName extends string
-> = Column["metadata"]["brand"] extends true
-  ? BrandedValue<InsertType<Column>, BrandNameOf<TableName, ColumnName>>
-  : InsertType<Column>
-
-type BrandedUpdateType<
-  Column extends AnyColumnDefinition,
-  TableName extends string,
-  ColumnName extends string
-> = Column["metadata"]["brand"] extends true
-  ? BrandedValue<UpdateType<Column>, BrandNameOf<TableName, ColumnName>>
-  : UpdateType<Column>
-
 /** Row shape returned by selecting from a table. */
 export type SelectRow<
   TableName extends string,
-  Fields extends TableFieldMap
+  Fields extends TableFieldMap,
+  SchemaName extends string | undefined = "public",
+  BaseName extends string = TableName
 > = Simplify<{
-  [K in keyof Fields]: BrandedSelectType<Fields[K], TableName, Extract<K, string>>
+  [K in keyof Fields]: BrandedValue<SelectType<Fields[K]>, IdentityOf<Fields[K], TableName, K & string, SchemaName, BaseName>>
 }>
 
 // An omitted field like toString exposes the inherited Object function.
@@ -90,22 +57,28 @@ type WriteRow<R, Optional> = [Optional & keyof Object] extends [never] ? R : R |
 /** Insert payload derived from a table field map. */
 export type InsertRow<
   TableName extends string,
-  Fields extends TableFieldMap
-> = WriteRow<Simplify<
-  { [K in RequiredInsertKeys<Fields>]: BrandedInsertType<Fields[K], TableName, Extract<K, string>> } &
-    { [K in WriteKeys<Fields, "optional">]?: BrandedInsertType<Fields[K], TableName, Extract<K, string>> }
->, WriteKeys<Fields, "optional">>
+  Fields extends TableFieldMap,
+  SchemaName extends string | undefined = "public",
+  BaseName extends string = TableName,
+  Omitted extends undefined = never
+> = [WriteKeys<Fields, "optional" | "generated">] extends [never]
+  // A table with all fields required needs just one mapping.
+  ? { -readonly [K in keyof Fields]-?: BrandedValue<InsertType<Fields[K]>, IdentityOf<Fields[K], TableName, K & string, SchemaName, BaseName>> }
+  : WriteRow<Simplify<
+    { [K in RequiredInsertKeys<Fields>]: BrandedValue<InsertType<Fields[K]>, IdentityOf<Fields[K], TableName, K & string, SchemaName, BaseName>> } &
+    { [K in WriteKeys<Fields, "optional">]?: Omitted | BrandedValue<InsertType<Fields[K]>, IdentityOf<Fields[K], TableName, K & string, SchemaName, BaseName>> }
+  >, WriteKeys<Fields, "optional">>
 
 /** Update payload derived from a table field map and primary key. */
 export type UpdateRow<
   TableName extends string,
   Fields extends TableFieldMap,
-  PrimaryKey extends keyof Fields
-> = WriteRow<Simplify<
-  Partial<{
-    [K in UpdateKeys<Fields, PrimaryKey>]: BrandedUpdateType<Fields[K], TableName, Extract<K, string>>
-  }>
->, UpdateKeys<Fields, PrimaryKey>>
+  PrimaryKey extends keyof Fields,
+  SchemaName extends string | undefined = "public",
+  BaseName extends string = TableName
+> = WriteRow<{
+  [K in UpdateKeys<Fields, PrimaryKey>]?: BrandedValue<UpdateType<Fields[K]>, IdentityOf<Fields[K], TableName, K & string, SchemaName, BaseName>>
+}, UpdateKeys<Fields, PrimaryKey>>
 
 const selectSchema = (
   column: AnyColumnDefinition

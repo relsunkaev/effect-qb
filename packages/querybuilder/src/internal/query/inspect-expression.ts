@@ -1,6 +1,8 @@
+import { postgresGroupable, postgresSortable } from "../datatypes/capabilities.js"
 import { hasSubtype, isArray, isComposite, isDomain } from "../datatypes/guards.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
+import { windowFrameFeature } from "../window-frame.js"
 import { flattenSelection } from "../projections.js"
 import * as Table from "../table.js"
 import * as Ast from "./ast.js"
@@ -30,8 +32,19 @@ const restrictsRowLock = (ast: QueryScope["ast"]): boolean => {
   return (ast.from !== undefined && restricted(ast.from)) || ast.joins.some(restricted)
 }
 
+const unsortable = (value: Expression.Any) => !postgresSortable(value[Expression.TypeId].dbType)
+const unorderedTerm = (term: ExpressionAst.WindowOrderByNode) => unsortable(term.value)
+const ungroupable = (value: Expression.Any) => !postgresGroupable(value[Expression.TypeId].dbType)
+
 const collectRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature>): void => {
   if (ast.distinctOn?.length) features.add("distinctOn")
+  if (ast.orderBy.some(unorderedTerm)) features.add("nonPostgresOrdering")
+  if (ast.groupBy.some(ungroupable) || ast.distinctOn?.some(ungroupable) ||
+    (ast.distinct && !ast.distinctOn?.length && flattenSelection(ast.select).some(field => ungroupable(field.expression))) ||
+    (ast.setOperations?.some(op => op.kind !== "union" || !op.all) &&
+      ast.setOperations.at(-1)!.types.some(db => !postgresGroupable(db)))) {
+    features.add("nonPostgresGrouping")
+  }
   if (ast.lock) features.add(ast.kind === "select" ? "rowLocking" : "mysqlMutationModifier")
   if (ast.kind === "select" && ast.lock && restrictsRowLock(ast)) features.add("extendedRowLocking")
   if (ast.setBase && (ast.setBase as Plan.Any)[Ast.TypeId].lock) features.add("extendedRowLocking")
@@ -44,6 +57,7 @@ const collectRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature>):
   if (ast.kind === "merge") features.add("merge")
   if (ast.conflict) {
     features.add("insertConflict")
+    if (!ast.conflict.target) features.add("mysqlMutationModifier")
     if (ast.conflict.target?.kind === "constraint") features.add("conflictConstraint")
     if (ast.conflict.where || (ast.conflict.target?.kind === "columns" && ast.conflict.target.where)) features.add("conflictWhere")
   }
@@ -77,18 +91,78 @@ export const typeExtensions = (db: Expression.DbType.Any): readonly string[] => 
 }
 
 /** One collector for full plans, independent projections and schema expressions. */
-export const makeRequirements = () => {
+const makeExpressionRequirements = () => {
   const requirements = new Set<SqlFeature>()
   const extensions = new Set<string>()
   const typeExtensions = collectTypeExtensions(extensions)
+  const checkPosition = (index: number | undefined) => {
+    if (index === undefined) return
+    if (index < -4294967296 || index > 4294967295) requirements.add("jsonLargeIndex")
+    else if (index < -2147483648 || index > 2147483647) requirements.add("jsonWideIndex")
+  }
+  const pathRequirements = (segments: ExpressionAst.JsonSegmentTuple) => {
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i]
+      // A malformed foreign node still receives the renderer's path diagnostic.
+      if (segment == null) continue
+      if (segment.kind === "wildcard") requirements.add("jsonWildcard")
+      if (segment.kind === "index") checkPosition(segment.index)
+      if (segment.kind === "slice") {
+        requirements.add("jsonSlice")
+        checkPosition(segment.start)
+        checkPosition(segment.end)
+        if ((segment.start < 0) === (segment.end < 0) && segment.start > segment.end) {
+          requirements.add("jsonDescendingSlice")
+        }
+      }
+      if (segment.kind === "descend") {
+        requirements.add("jsonDescend")
+        if (i === segments.length - 1 || segments[i + 1]?.kind === "descend") requirements.add("jsonUnboundedDescend")
+      }
+    }
+  }
   const expression = (value: Expression.Any, node: ExpressionAst.Any) => {
     const metadata = value[Expression.TypeId]
     typeExtensions(metadata.dbType)
     if ("modifiers" in node) {
       if (node.modifiers?.filter) requirements.add("aggregateFilter")
-      if (node.modifiers?.orderBy) requirements.add("aggregateOrder")
+      if (node.modifiers?.orderBy) {
+        requirements.add("aggregateOrder")
+        if (node.modifiers.orderBy.some(unorderedTerm)) requirements.add("nonPostgresOrdering")
+      }
+      if (node.modifiers?.distinct &&
+        (node.kind === "function" ? node.args.some(unsortable) : "value" in node && unsortable(node.value))) {
+        requirements.add("nonPostgresOrdering")
+      }
     }
+    if ("segments" in node && node.segments) pathRequirements(node.segments)
     switch (node.kind) {
+      case "window": {
+        if (node.partitionBy.some(unsortable) || node.orderBy.some(unorderedTerm)) {
+          requirements.add("nonPostgresOrdering")
+        }
+        const feature = node.frame && windowFrameFeature(node.frame, node.orderBy)
+        if (feature) requirements.add(feature)
+        break
+      }
+      case "jsonInsert":
+        if (node.segments?.at(-1)?.kind === "index") {
+          requirements.add(node.insertAfter ? "jsonInsertAfter" : "jsonInsertArrayIndex")
+        }
+        break
+      case "jsonStripNulls":
+      case "jsonPathMatch":
+        requirements.add(node.kind)
+        break
+      case "jsonPathExists":
+        if (typeof node.query === "object" && "segments" in node.query) pathRequirements(node.query.segments)
+        break
+      case "contains":
+      case "containedBy": {
+        const kind = node.left[Expression.TypeId].dbType.kind
+        if (kind === "json" || kind === "jsonb") requirements.add("jsonContainment")
+        break
+      }
       case "regexMatch":
       case "regexIMatch":
       case "regexNotMatch":
@@ -100,13 +174,24 @@ export const makeRequirements = () => {
         requirements.add("quantifiedComparison")
         break
       case "function":
-        if (node.withinGroup) requirements.add("orderedSet")
+        if (node.withinGroup) {
+          requirements.add("orderedSet")
+          if (unsortable(node.args.at(-1)!)) requirements.add("nonPostgresOrdering")
+        }
         if (node.name === "uuid_generate_v4" && metadata.dialect === "postgres") extensions.add("uuid-ossp")
         break
       case "customSql":
         if (node.extension !== undefined) extensions.add(node.extension)
     }
   }
+  return { requirements, extensions, expression, typeExtensions }
+}
+
+// A projected expression can contain a scalar subquery. Carry statement
+// traversal on those nodes so a simple projection uses only expression rules.
+export const requirementsVisitor = ({
+  requirements, typeExtensions, expression
+}: ReturnType<typeof makeExpressionRequirements>) => {
   const visitor = {
     statement({ ast }) {
       collectRequirements(ast, requirements)
@@ -120,9 +205,13 @@ export const makeRequirements = () => {
         if (structured.kind === "tableFunction" && structured.functionName === "generate_series") requirements.add("generateSeries")
         return
       }
-      const metadata = (clause.source as Table.AnyTable)[Table.TypeId]
-      if (!metadata) return
-      if (role === "target" && ast.insertSource) {
+      const source = clause.source as Table.AnyTable
+      const metadata = source[Table.TypeId]
+      if (!metadata || role !== "target") return
+      if (Table.writableChecks(source).invalidAssignment(ast, clause, metadata.fields)) {
+        requirements.add("nonPostgresAssignment")
+      }
+      if (ast.insertSource) {
         // UNNEST casts its arrays to the target types without creating cast expression nodes.
         for (const column of ast.insertSource.columns) {
           const field = metadata.fields[column]
@@ -134,7 +223,12 @@ export const makeRequirements = () => {
       expression(value, node)
     }
   } satisfies QueryVisitor
-  return { requirements, extensions, visitor, expression, typeExtensions }
+  return visitor
+}
+
+export const makeRequirements = () => {
+  const state = makeExpressionRequirements()
+  return { ...state, visitor: requirementsVisitor(state) }
 }
 
 export const inspectExpression = (value: Expression.Any): {
@@ -144,7 +238,8 @@ export const inspectExpression = (value: Expression.Any): {
   if (!expressionNode(value)) {
     return Object.freeze({ requirements: Object.freeze([]), extensions: Object.freeze(typeExtensions(value[Expression.TypeId].dbType)) })
   }
-  const { requirements, extensions, visitor, expression } = makeRequirements()
-  expressionWalker(expression, (query) => query.visitQuery(query.plan, visitor))(value)
+  const state = makeExpressionRequirements()
+  const { requirements, extensions, expression } = state
+  expressionWalker(expression, query => query.visitQuery(query.plan, query.requirementsVisitor(state)))(value)
   return Object.freeze({ requirements: Object.freeze([...requirements]), extensions: Object.freeze([...extensions]) })
 }

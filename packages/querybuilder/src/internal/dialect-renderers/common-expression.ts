@@ -1,4 +1,7 @@
+import { fitsInteger, literalNumber } from "../coercion/number.js"
+import { renderProjectedExpression } from "./common-query.js"
 import * as Casing from "../casing.js"
+import type { AnyColumnDefinition } from "../column-state.js"
 import * as Query from "../query/plan.js"
 import { renderNestedQuery } from "./query-scope.js"
 import * as Expression from "../scalar.js"
@@ -73,6 +76,32 @@ export const renderFilter = (
   modifiers: ExpressionAst.AggregateModifiers | undefined, state: RenderState, dialect: SqlDialect
 ) => modifiers?.filter ? ` filter (where ${dialect.renderExpression(modifiers.filter, state, dialect)})` : ""
 
+const renderBranch = (
+  value: Expression.Any, result: Expression.Any, state: RenderState, dialect: SqlDialect
+) => {
+  const n = literalNumber(value)
+  return n !== undefined && fitsInteger(n, result[Expression.TypeId].dbType.kind)
+    ? dialect.renderExpression(value, state, dialect)
+    : renderProjectedExpression(value, state, dialect)
+}
+
+// A column can come from a separately built definition of the same table.
+// Compare the storage descriptor, nullability and decoded schema before
+// allowing its decoder to interpret a value from that binding.
+const compatibleColumn = (fields: object, name: string, expression: Expression.Any): boolean => {
+  const field = (fields as Record<string, AnyColumnDefinition>)[name]!
+  if (!field.metadata) return true // view projections retain their exact AST nodes
+  const { dbType, nullable } = field.metadata
+  // A projection can impose a stricter result codec than its source column.
+  // JSON proxies interpret missing string properties as paths.
+  const original = Object.hasOwn(expression, "__effect_qb_column_input__")
+    ? (expression as { readonly __effect_qb_column_input__?: Expression.Any }).__effect_qb_column_input__ : undefined
+  const input = (original ?? expression)[Expression.TypeId]
+  return (input.dbType === dbType || input.dbType.kind === dbType.kind && input.dbType.dialect === dbType.dialect) &&
+    input.nullability === (nullable ? "maybe" : "never") &&
+    (!input.runtimeSchema || input.runtimeSchema.ast === field.schema.ast || String(input.runtimeSchema.ast) === String(field.schema.ast))
+}
+
 /** Shared AST traversal; nested expressions retain the selected dialect owner. */
 export const renderCommonExpression = (
   expression: Expression.Any,
@@ -99,8 +128,9 @@ export const renderCommonExpression = (
       const source = state.sourceNames?.get(ast.tableName)
       const table = source?.physical
       if (source && (source.shadowed || ast.baseTableName !== table?.baseName ||
-        (table ? ast.schemaName !== table.schemaName || !Object.hasOwn(table.fields, ast.columnName) ||
-          (!state.rowLocalColumns && !Casing.sameColumnNames(ast, table, state.casing))
+        (table ? (!state.rowLocalColumns && ast.schemaName !== table.schemaName) || !Object.hasOwn(table.fields, ast.columnName) ||
+          (!state.rowLocalColumns && (!Casing.sameColumnNames(ast, table, state.casing) ||
+            !compatibleColumn(table.fields, ast.columnName, expression) || source.projected && !source.projected.has(ast)))
           : !source.projected?.has(ast)))) {
         throw new TypeError(`Column '${ast.tableName}.${ast.columnName}' does not belong to the bound table`)
       }
@@ -163,7 +193,7 @@ export const renderCommonExpression = (
     case "or":
       return `(${ast.values.map((value: Expression.Any) => dialect.renderExpression(value, state, dialect)).join(" or ")})`
     case "coalesce":
-      return `coalesce(${ast.values.map((value: Expression.Any) => dialect.renderExpression(value, state, dialect)).join(", ")})`
+      return `coalesce(${ast.values.map((value: Expression.Any) => renderBranch(value, expression, state, dialect)).join(", ")})`
     case "in":
       return `(${dialect.renderExpression(ast.values[0]!, state, dialect)} in (${ast.values.slice(1).map((value: Expression.Any) => dialect.renderExpression(value, state, dialect)).join(", ")}))`
     case "notIn":
@@ -174,8 +204,8 @@ export const renderCommonExpression = (
       return dialect.renderConcat(ast.values.map((value: Expression.Any) => dialect.renderExpression(value, state, dialect)))
     case "case":
       return `case ${ast.branches.map((branch) =>
-        `when ${dialect.renderExpression(branch.when, state, dialect)} then ${dialect.renderExpression(branch.then, state, dialect)}`
-      ).join(" ")} else ${dialect.renderExpression(ast.else, state, dialect)} end`
+        `when ${dialect.renderExpression(branch.when, state, dialect)} then ${renderBranch(branch.then, expression, state, dialect)}`
+      ).join(" ")} else ${renderBranch(ast.else, expression, state, dialect)} end`
     case "exists":
       return `exists (${renderSubqueryExpressionPlan(ast.plan, state, dialect)})`
     case "scalarSubquery":

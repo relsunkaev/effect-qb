@@ -12,7 +12,8 @@ import {
   type TupleDialect
 } from "./query/plan.js"
 import { literal } from "../standard/internal/dsl.js"
-import { validateWindowFrame } from "./window-frame.js"
+import { validateWindowFrame, type WindowFrameConstraint } from "./window-frame.js"
+import type { IntegerInRange } from "./literal-number.js"
 
 export interface WindowOrderTerm<
   Value extends Expression.AggregateInput = Expression.AggregateInput
@@ -77,7 +78,8 @@ export type WindowResult<
   Nullable extends Expression.Nullability,
   Extra extends readonly Expression.Any[] = readonly [],
   Dialect extends string = WindowInputDialect<Value, Spec, Extra>,
-  Default = never
+  Default = never,
+  Mode extends string = string
 > = Expression.Scalar<
   Expression.RuntimeOf<Value>,
   Expression.DbTypeOf<Value>,
@@ -91,11 +93,11 @@ export type WindowResult<
     Value,
     PartitionExpressions<Spec>,
     readonly ExpressionAst.WindowOrderByNode<OrderExpression<Spec>>[]
-  > & { readonly _default?: Default }
+  > & { readonly _default?: Default; readonly _offsetMode: Mode }
 }
 
-const normalizeSpec = <Spec extends WindowSpec>(spec: Spec) => {
-  validateWindowFrame(spec.frame)
+const normalizeSpec = <Spec extends WindowSpec>(spec: Spec, dialect: string) => {
+  validateWindowFrame(spec.frame, spec.orderBy, dialect)
   return {
     partitionBy: spec.partitionBy ?? [],
     orderBy: spec.orderBy.map((term) => ({
@@ -133,7 +135,7 @@ const windowExpression = <
     readonly fallbackDialect?: string
   } = {}
 ): WindowResult<Kind, Value, Spec, Nullable> => {
-  const normalized = normalizeSpec(spec)
+  const normalized = normalizeSpec(spec, options.fallbackDialect ?? "standard")
   const { fallbackDialect, ...astOptions } = options
   const expressions = windowInputs([
     value,
@@ -182,34 +184,55 @@ const windowDefault = (value: Expression.Any, fallback: unknown) => {
     : value)
 }
 
-const offsetWindow = <Kind extends "lag" | "lead">(kind: Kind): OffsetFunction<Kind> => <
+// A fallback is used only when the row is absent. It does not replace
+// SQL NULL in a row which exists. Zero always refers to the current row.
+type OffsetMode = "current" | "default" | "absent" | "optional"
+type ResolvedMode<Mode extends OffsetMode, Default> = Mode extends "default"
+  ? null extends Default ? "optional" : undefined extends Default ? "optional" : "default"
+  : Mode extends "current" ? "current" : "optional"
+
+type OffsetNullability<Value extends Expression.Any, Mode extends OffsetMode> =
+  Mode extends "current" ? Expression.NullabilityOf<Value>
+  : Mode extends "default" ? Expression.NullabilityOf<Value> extends "never" ? "never" : "maybe"
+  : "maybe"
+
+type OffsetOverload<Kind extends "lag" | "lead", Mode extends OffsetMode> = <
   Value extends Expression.AggregateInput,
-  Spec extends WindowOrderSpec
+  Spec extends WindowOrderSpec,
+  const Default extends Expression.RuntimeOf<Value> = Expression.RuntimeOf<Value>,
+  const Offset extends number = number
 >(
   value: Value,
-  options: OffsetOptions<Value, Spec>
-): WindowResult<Kind, Value, Spec, "maybe"> => {
+  options: OffsetOptions<Value, Spec, Mode extends "absent" ? never : Default> & {
+    readonly offset?: Offset & (IntegerInRange<NoInfer<Offset>, 0, 9007199254740991> extends true ? unknown : never)
+  } & (Mode extends "current" ? { readonly offset: 0 } : Mode extends "default" ? { readonly default: Default } : unknown)
+) => WindowResult<
+  Kind, Value, Spec, OffsetNullability<Value, ResolvedMode<Mode, Default>>, readonly [], WindowInputDialect<Value, Spec>,
+  Mode extends "current" | "absent" ? never : Default,
+  ResolvedMode<Mode, Default>
+>
+
+type OffsetFunction<Kind extends "lag" | "lead"> =
+  OffsetOverload<Kind, "current"> & OffsetOverload<Kind, "default"> &
+  OffsetOverload<Kind, "absent"> & OffsetOverload<Kind, "optional">
+
+const offsetWindow = <Kind extends "lag" | "lead">(kind: Kind): OffsetFunction<Kind> => <
+  Value extends Expression.AggregateInput, Spec extends WindowOrderSpec
+>(value: Value, options: OffsetOptions<Value, Spec>) => {
   rejectExplicitPortableFrame(kind, options.spec)
   if (options.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0)) {
     throw new Error(`${kind} offset must be a non-negative safe integer`)
   }
-  return windowExpression(kind, value, options.spec, "maybe", {
+  const mode = value[Expression.TypeId].nullability
+  const nullability = options.offset === 0 ? mode
+    : options.default != null && mode === "never" ? "never" : "maybe"
+  return windowExpression(kind, value, options.spec, nullability, {
     ...(options.offset === undefined && options.default === undefined
       ? {}
       : { offset: literal(options.offset ?? 1) }),
     // The default occupies the same SQL value slot as the window input.
     ...(options.default === undefined ? {} : { defaultValue: windowDefault(value, options.default) })
-  })
-}
-
-type OffsetFunction<Kind extends "lag" | "lead"> = {
-  <Value extends Expression.AggregateInput, Spec extends WindowOrderSpec>(
-    value: Value, options: OffsetOptions<Value, Spec, never>
-  ): WindowResult<Kind, Value, Spec, "maybe">
-  <Value extends Expression.AggregateInput, Spec extends WindowOrderSpec,
-    const Default extends Expression.RuntimeOf<Value> = Expression.RuntimeOf<Value>>(
-    value: Value, options: OffsetOptions<Value, Spec, Default>
-  ): WindowResult<Kind, Value, Spec, "maybe", readonly [], WindowInputDialect<Value, Spec>, Default>
+  }) as never
 }
 
 /** Value from a preceding row in the ordered window. */
@@ -245,10 +268,11 @@ export const lastValue = <
 export const makeDialectFirstValue = <Dialect extends string>(dialect: Dialect) =>
   <
     Value extends Expression.AggregateInput,
-    Spec extends WindowSpec
+    const Spec extends WindowSpec
   >(
     value: Value,
-    spec: Spec & WindowDialectConstraint<Dialect, Value, Spec>
+    spec: Spec & WindowDialectConstraint<Dialect, Value, Spec> &
+      WindowFrameConstraint<Dialect, NoInfer<Spec>["orderBy"], NoInfer<Spec>["frame"]>
   ): WindowResult<
     "firstValue",
     Value,
@@ -261,10 +285,11 @@ export const makeDialectFirstValue = <Dialect extends string>(dialect: Dialect) 
 export const makeDialectLastValue = <Dialect extends string>(dialect: Dialect) =>
   <
     Value extends Expression.AggregateInput,
-    Spec extends WindowSpec
+    const Spec extends WindowSpec
   >(
     value: Value,
-    spec: Spec & WindowDialectConstraint<Dialect, Value, Spec>
+    spec: Spec & WindowDialectConstraint<Dialect, Value, Spec> &
+      WindowFrameConstraint<Dialect, NoInfer<Spec>["orderBy"], NoInfer<Spec>["frame"]>
   ): WindowResult<
     "lastValue",
     Value,

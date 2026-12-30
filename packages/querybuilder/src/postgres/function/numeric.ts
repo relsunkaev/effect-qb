@@ -1,3 +1,4 @@
+import type { IntegerInRange } from "../../internal/literal-number.js"
 import { isDomain } from "../../internal/datatypes/guards.js"
 import * as Numeric from "../../internal/dialect-numeric.js"
 import * as Expression from "../../internal/scalar.js"
@@ -70,19 +71,19 @@ type NumericInputError<
   readonly __effect_qb_hint__: "Use Cast.to(...) with a supported Type or Pg.Type witness"
 }
 
+type Int4<N extends number> = IntegerInRange<N, -2147483648, 2147483647>
+
 type IntegerLiteralError<Value extends number> = {
-  readonly __effect_qb_error__: "effect-qb: postgres modulo number literals must be integers"
+  readonly __effect_qb_error__: "effect-qb: postgres modulo number literals must fit a signed int4"
   readonly __effect_qb_value__: Value
-  readonly __effect_qb_hint__: "Use Cast.to(value, Type.numeric()) for exact fractional modulo"
+  readonly __effect_qb_hint__: "Use Cast.to(value, Type.numeric()) for exact numeric modulo"
 }
 
-type PgModuloConstraint<Value extends Numeric.Input> =
+type PgModuloConstraint<Value extends Numeric.Input, Literal extends number = Extract<Value, number>> =
   IsAny<Value> extends true ? unknown
     : Numeric.DialectConstraint<Value, PgInt4, "postgres"> & (
-      Value extends number
-        ? number extends Value
-          ? IntegerLiteralError<Value>
-          : `${Value}` extends `${bigint}` ? unknown : IntegerLiteralError<Value>
+      number extends Literal ? IntegerLiteralError<Literal>
+        : Int4<Literal> extends false ? IntegerLiteralError<Literal>
         : PgModuloCategory<Numeric.DbTypeOfInput<Value, PgInt4, "postgres">> extends never
           ? NumericInputError<
               "modulo",
@@ -207,11 +208,13 @@ export const modulo = <
   Left extends Numeric.Input,
   Right extends Numeric.Input
 >(
-  left: Left & PgModuloConstraint<NoInfer<Left>>,
-  right: Right & PgModuloConstraint<NoInfer<Right>>
+  left: Left & NoInfer<PgModuloConstraint<Left>>,
+  right: Right & NoInfer<PgModuloConstraint<Right>>,
+  options?: Numeric.DivisorPolicy<NoInfer<Right>>
 ): PgModuloResult<Left, Right> =>
   (Numeric.binary as any)("modulo", left, right, {
     dialect: "postgres",
+    checked: options?.checked,
     literalDb: postgresDatatypes.int4(),
     resultDb: moduloResultDb(left, right) as PgModuloResultDb<Left, Right>,
     nullability: Numeric.binaryInputNullability(left, right) as Numeric.BinaryNullability<Left, Right, PgInt4, "postgres">
@@ -221,6 +224,9 @@ const roundRuntime = (
   value: Numeric.Input,
   scale?: number
 ): Expression.Any => {
+  if (scale !== undefined && (scale < -2147483648 || scale > 2147483647)) {
+    throw new RangeError("postgres round scale must fit a signed int4")
+  }
   const category = roundCategory(value)
   if (scale !== undefined && category === "approximate") {
     throw new Error("postgres round with a scale requires a numeric or integer input")
@@ -241,9 +247,9 @@ export const round: {
   <Value extends Numeric.Input>(
     value: Value & PgRoundConstraint<NoInfer<Value>>
   ): PgRoundResult<Value, PgRoundResultDb<Value>, false>
-  <Value extends Numeric.Input>(
+  <Value extends Numeric.Input, const Scale extends number = number>(
     value: Value & PgScaledRoundConstraint<NoInfer<Value>>,
-    scale: number
+    scale: Scale & (Int4<NoInfer<Scale>> extends true ? unknown : never)
   ): PgRoundResult<Value, PgNumeric, true>
 } = roundRuntime as any
 
@@ -278,10 +284,12 @@ const divideResultDb = (left: Numeric.Input, right: Numeric.Input) => {
 /** Native division; integer operands truncate and zero denominators fail. */
 export const divide = <Left extends Numeric.Input, Right extends Numeric.Input>(
   left: Left & PgRoundConstraint<NoInfer<Left>, "divide">,
-  right: Right & PgRoundConstraint<NoInfer<Right>, "divide">
+  right: Right & PgRoundConstraint<NoInfer<Right>, "divide">,
+  options?: Numeric.DivisorPolicy<NoInfer<Right>>
 ): PgDivideResult<Left, Right> =>
   (Numeric.binary as any)("divide", left, right, {
     dialect: "postgres",
+    checked: options?.checked,
     literalDb: postgresDatatypes.float8(),
     resultDb: divideResultDb(left, right),
     nullability: Numeric.binaryInputNullability(left, right)

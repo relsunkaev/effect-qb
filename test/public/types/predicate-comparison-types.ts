@@ -9,7 +9,7 @@ const users = Table.make("authors", {
   name: Column.text(),
   score: Column.int().pipe(Column.nullable),
   minimum: Column.int().pipe(Column.nullable),
-  status: Column.custom(Schema.Literals(["active", "inactive"]), Type.text()).pipe(Column.nullable)
+  status: Column.custom(Schema.Literals(["active", "inactive"]), Type.text()).pipe(Column.nullable, Column.exactStringEquality)
 })
 const posts = Table.make("posts", { id: Column.int() })
 const base = Q.select({

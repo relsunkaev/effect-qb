@@ -1,8 +1,12 @@
+import * as Schema from "effect/Schema"
 import * as SchemaAST from "effect/SchemaAST"
 import type * as JsonPath from "./path.js"
 
 export const unionAst = (asts: readonly SchemaAST.AST[]): SchemaAST.AST | undefined =>
   asts.length < 2 ? asts[0] : new SchemaAST.Union(asts, { mode: "anyOf" })
+
+/** JSON object keys are strings, including those constrained by a template. */
+export const indexMatches = (parameter: SchemaAST.AST) => Schema.is(Schema.make<Schema.Top>(parameter))
 
 export const memberAst = (ast: SchemaAST.AST, key: string | number): SchemaAST.AST | undefined => {
   switch (ast._tag) {
@@ -11,7 +15,7 @@ export const memberAst = (ast: SchemaAST.AST, key: string | number): SchemaAST.A
     case "Objects":
       if (typeof key !== "string") return
       return ast.propertySignatures.find(entry => entry.name === key)?.type
-        ?? ast.indexSignatures.find(entry => entry.parameter._tag === "String")?.type
+        ?? ast.indexSignatures.find(entry => indexMatches(entry.parameter)(key))?.type
     case "Arrays":
       if (typeof key !== "number") return
       if (key < 0 && ast.rest.length === 0) return ast.elements.at(key)

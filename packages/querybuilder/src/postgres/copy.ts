@@ -10,7 +10,8 @@ import type { IsUnion, RequiredKeys } from "../internal/query/dsl-source-types.j
 import { readMutationRow } from "../internal/query/mutations.js"
 import { compileDriverEncoder } from "../internal/runtime/driver-value-mapping.js"
 import * as Table from "../internal/table.js"
-import type { BulkRows, TargetTable } from "./bulk-insert.js"
+import type { BulkRows, TargetTable, ValidatedRow } from "./bulk-insert.js"
+import { assertValidatedRow } from "./internal/bulk-row.js"
 import { validateIdentifier } from "./internal/schema-identifier.js"
 
 /**
@@ -115,7 +116,7 @@ const prepare = (table: TargetTable, columns: readonly string[]) => {
   return { sql, keys, selected, encoders }
 }
 
-const encodeChunks = (plan: ReturnType<typeof prepare>) => {
+const encodeChunks = (plan: ReturnType<typeof prepare>, validatedTarget?: TargetTable) => {
   const utf8 = new TextEncoder()
   let rowIndex = 0
   return (rows: readonly Record<string, unknown>[]) => {
@@ -126,6 +127,7 @@ const encodeChunks = (plan: ReturnType<typeof prepare>) => {
         for (const row of rows) {
           column = undefined
           if (row === null || typeof row !== "object" || Array.isArray(row)) throw new TypeError("Expected a COPY record")
+          if (validatedTarget) assertValidatedRow(row, validatedTarget)
           const values = readMutationRow(row, plan.keys)
           column = Object.keys(values).find(key => !plan.selected.has(key))
           if (column !== undefined) throw new TypeError("Unexpected COPY field")
@@ -150,12 +152,13 @@ const encodeChunks = (plan: ReturnType<typeof prepare>) => {
 /**
  * A PostgreSQL text COPY sink. The driver owns the connection, protocol and
  * transaction. Only one upstream chunk is encoded at a time. Use insertStream
- * to also check the input stream for extra fields at compile time.
+ * to also check the input stream for extra fields at compile time, or
+ * require the output of Bulk.validateRows(table) with validated: true.
  */
-export const into = <T extends TargetTable, const C extends Selection<T>, A, E, R>(
+export const into = <T extends TargetTable, const C extends Selection<T>, A, E, R, const V extends boolean = false>(
   table: T,
-  options: Options<T, C, A, E, R>
-): Sink.Sink<A, CopyRow<T, C[number]>, never, E | CopyError, R> =>
+  options: Options<T, C, A, E, R> & { readonly validated?: V }
+): Sink.Sink<A, true extends V ? ValidatedRow<T, CopyRow<T, C[number]>> : CopyRow<T, C[number]>, never, E | CopyError, R> =>
   Sink.suspend(() => {
     let plan: ReturnType<typeof prepare>
     try {
@@ -163,7 +166,7 @@ export const into = <T extends TargetTable, const C extends Selection<T>, A, E, 
     } catch (cause) {
       return Sink.fail<CopyError>({ _tag: "CopyError", reason: "invalid-configuration", cause })
     }
-    return Sink.mapInputArrayEffect(options.driver(plan.sql), encodeChunks(plan))
+    return Sink.mapInputArrayEffect(options.driver(plan.sql), encodeChunks(plan, options.validated ? table : undefined))
   })
 
 // Infer the stream's actual element type before applying the same distributed

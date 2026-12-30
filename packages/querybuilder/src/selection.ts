@@ -15,6 +15,8 @@ type GroupFields<F> = { readonly $present?: never } & (
 )
 
 /** SQL fields for an optional nested object. Only the requested fields reach the decoded row. */
+type BoundWitness<W extends Witness> = W & (W[typeof Ast.TypeId]["tableName"] extends "" ? never : unknown)
+
 export type OptionalSelection<W extends Witness, F extends Fields> = F & PresenceGroup<W>
 
 /**
@@ -22,10 +24,10 @@ export type OptionalSelection<W extends Witness, F extends Fields> = F & Presenc
  * column, and need not be selected. The SQL presence bit keeps a present object
  * distinguishable even when all its selected fields are null.
  */
-export function optional<W extends Witness>(witness: W):
+export function optional<W extends Witness>(witness: BoundWitness<W>):
   <const F extends Fields>(fields: F & GroupFields<NoInfer<F>>) => OptionalSelection<W, NoInfer<F>>
 export function optional<W extends Witness, const F extends Fields>(
-  witness: W, fields: F & GroupFields<NoInfer<F>>
+  witness: BoundWitness<W>, fields: F & GroupFields<NoInfer<F>>
 ): OptionalSelection<W, NoInfer<F>>
 export function optional<W extends Witness>(witness: W, fields?: Fields): unknown {
   const state = witness?.[Scalar.TypeId]

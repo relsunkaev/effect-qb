@@ -1,6 +1,6 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
-import type { NonEmptyStringInput } from "../internal/table-options.js"
-import { validateIdentifier } from "./internal/schema-identifier.js"
+import type { IntegerInRange, IntegerOrder } from "../internal/literal-number.js"
+import { type IdentifierInput, validateIdentifier } from "./internal/schema-identifier.js"
 
 export const SequenceTypeId: unique symbol = Symbol.for("effect-qb/SchemaManagement/Sequence")
 
@@ -35,19 +35,25 @@ export interface SequenceModel {
   readonly managed: boolean
 }
 
+declare const source: unique symbol
+export type SequenceSource<Definition> = Definition extends { readonly [source]?: infer Origin } ? Origin : never
+
 export interface SequenceDefinition<
   Name extends string = string,
-  SchemaName extends string | undefined = undefined
+  SchemaName extends string | undefined = undefined,
+  Origin = unknown,
+  Qualified extends string = string extends Name | SchemaName ? string : SchemaName extends string
+    ? SchemaName extends "public" ? Name : `${SchemaName}.${Name}`
+    : Name
 > extends Pipeable {
+  readonly [source]?: Origin
   readonly name: Name
   readonly schemaName: SchemaName
   readonly [SequenceTypeId]: Omit<SequenceModel, "name" | "schemaName"> & {
     readonly name: Name
     readonly schemaName: SchemaName
   }
-  readonly qualifiedName: () => SchemaName extends string
-    ? SchemaName extends "public" ? Name : `${SchemaName}.${Name}`
-    : Name
+  readonly qualifiedName: () => Qualified
 }
 
 export type AnySequenceDefinition = SequenceDefinition<string, string | undefined>
@@ -57,6 +63,39 @@ const limits = {
   integer: [-2147483648n, 2147483647n],
   bigint: [-9223372036854775808n, 9223372036854775807n]
 } as const
+
+type SequenceField<O extends SequenceOptions, K extends keyof SequenceOptions, Default extends Integer> =
+  K extends keyof O ? O[K] extends undefined ? Default : Extract<O[K], Integer> : Default
+
+type InRange<Value extends Integer, Low extends Integer, High extends Integer> =
+  IntegerInRange<Value, Low, High> extends true
+    ? IntegerInRange<Extract<Value, number>, -9007199254740991, 9007199254740991>
+    : false
+
+// Mirror normalizeSequenceOptions. Unknown directions admit either set of
+// defaults, and unknown bounds never replace the selected data type's limits.
+type ValidSequence<
+  O extends SequenceOptions,
+  Kind extends SequenceType = O extends { readonly dataType: infer K extends SequenceType } ? K : "bigint",
+  Low extends Integer = (typeof limits)[Kind][0],
+  High extends Integer = (typeof limits)[Kind][1],
+  Increment extends Integer = SequenceField<O, "increment", 1>,
+  Min extends Integer = SequenceField<O, "min", IntegerOrder<Increment, 0> extends 1 ? 1 : Low>,
+  Max extends Integer = SequenceField<O, "max", IntegerOrder<Increment, 0> extends -1 ? -1 : High>,
+  Start extends Integer = SequenceField<O, "start", number>
+> = false extends (
+    InRange<Increment, (typeof limits)["bigint"][0], (typeof limits)["bigint"][1]> |
+    InRange<SequenceField<O, "cache", 1>, 1, (typeof limits)["bigint"][1]> |
+    InRange<Min, Low, High> | InRange<Max, Low, High> |
+    InRange<Start, Low, High> | InRange<Start, Min, Max>
+  ) ? false
+  : Extract<Increment, 0 | 0n | "0" | "-0"> extends never
+    ? -1 extends IntegerOrder<Min, Max> ? true : false
+    : false
+
+export type SequenceInput<O extends SequenceOptions> =
+  SequenceOptions & { readonly [K in keyof O & keyof SequenceOptions]?: O[K] } &
+  (SequenceOptions extends NoInfer<O> ? unknown : ValidSequence<NoInfer<O>> extends true ? unknown : never)
 
 const integer = (value: string | number | bigint, key: string): bigint => {
   if (!(typeof value === "bigint" || Number.isSafeInteger(value) ||
@@ -105,15 +144,15 @@ const SequenceProto = {
   }
 }
 
-export function sequence<Name extends string>(
-  name: NonEmptyStringInput<Name>,
-  options?: SequenceOptions
-): SequenceDefinition<Name, undefined>
-export function sequence<Name extends string, SchemaName extends string>(
-  name: NonEmptyStringInput<Name>,
-  schemaName: NonEmptyStringInput<SchemaName>,
-  options?: SequenceOptions
-): SequenceDefinition<Name, SchemaName>
+export function sequence<Name extends string, const O extends SequenceOptions = SequenceOptions>(
+  name: IdentifierInput<Name>,
+  options?: SequenceInput<O>
+): SequenceDefinition<Name, undefined, [Name, O]>
+export function sequence<Name extends string, SchemaName extends string, const O extends SequenceOptions = SequenceOptions>(
+  name: IdentifierInput<Name>,
+  schemaName: IdentifierInput<SchemaName>,
+  options?: SequenceInput<O>
+): SequenceDefinition<Name, SchemaName, [Name, O]>
 export function sequence(
   name: string,
   schemaOrOptions?: string | SequenceOptions,

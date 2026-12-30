@@ -131,7 +131,7 @@ const decisions = Query.select({
   next: Query.lead(decision, { spec: ordering })
 }).pipe(Query.from(defaults), Query.where(known))
 type Decisions = Expect<Equal<Query.ResultRow<typeof decisions>, {
-  readonly previous: "yes" | "no" | null
+  readonly previous: "yes" | "no"
   readonly next: "yes" | null
 }>>
 const numbers = Pg.Function.arrayAgg(defaults.n)

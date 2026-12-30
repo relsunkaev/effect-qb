@@ -1,4 +1,7 @@
+import { isPreserved } from "./preserved-write.js"
+import * as RowSet from "../row-set.js"
 import * as Schema from "effect/Schema"
+import { branchDescriptor } from "../coercion/branch.js"
 import * as ExpressionAst from "../expression-ast.js"
 import { dedupeGroupedExpressions } from "../grouping-key.js"
 import { sourceType } from "../runtime/branch-type.js"
@@ -33,6 +36,12 @@ export const returning = <const Input extends object>(selection: ReturningSelect
   const snapshot = selectionMetadata(selection)
   assertReturningFields(snapshot.selection)
   return <P extends Query.Plan.Any>(plan: ReturningInputPlan<P>) => {
+    // JS callers can replace a bound projection. Unresolved dependencies
+    // and checked write assertions would survive an unsafe replacement.
+    if (Object.keys(getAst(plan).select).length && (isPreserved(plan) ||
+      selectionMetadata(getAst(plan).select).required.some(name => !(name in plan[RowSet.TypeId].available)))) {
+      throw new TypeError("Cannot replace a preserved or unresolved RETURNING projection")
+    }
     return updatePlan(plan, {
       ast: { select: snapshot.selection },
       additionalRequired: snapshot.required
@@ -47,13 +56,20 @@ const assertStandalone = (value: Expression.Any) => {
   }
 }
 
-const sourceColumnMetadata = (values: readonly Expression.Any[]): Expression.Any => {
-  const firstNonNull = values.find((value) => value[Expression.TypeId].nullability !== "always")
-  const representative = firstNonNull ?? values[0]!
+// Validate eagerly, even when an INSERT consumes the rows without reading
+// their selection. Defer decoder construction until the source is aliased.
+const sourceColumn = (values: readonly Expression.Any[], dialect: string) => {
+  values.forEach(assertStandalone)
+  return { values, promoted: branchDescriptor(values, dialect) }
+}
+
+const sourceColumnMetadata = ({ values, promoted }: ReturnType<typeof sourceColumn>): Expression.Any => {
+  const representative = values.find(value => value[Expression.TypeId].dbType === promoted) ?? values[0]!
+  const states = values.map(value => expressionNode(value).kind === "literal" ? value[Expression.TypeId]
+    : { ...value[Expression.TypeId], runtimeSchema: expressionRuntimeSchema(value) })
   return makeExpression({
     ...representative[Expression.TypeId],
-    ...sourceType(values.map(value => expressionNode(value).kind === "literal" ? value[Expression.TypeId]
-      : { ...value[Expression.TypeId], runtimeSchema: expressionRuntimeSchema(value) }))
+    ...sourceType(states, promoted)
   }, (representative as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId])
 }
 
@@ -78,7 +94,8 @@ export const makeValues = ({ dialect }: Profile, toExpression: ToExpression) => 
       !columnNames.every((name) => Object.hasOwn(row, name)))) {
       throw new Error("values rows must project the same columns")
     }
-    for (const row of normalizedRows) for (const name of columnNames) assertStandalone(row[name]!)
+    const columns = columnNames.map(name =>
+      [name, sourceColumn(normalizedRows.map(row => row[name]!), dialect)] as const)
     const source = Object.assign(Object.create(ValuesInputProto), {
       kind: "values",
       dialect,
@@ -89,9 +106,7 @@ export const makeValues = ({ dialect }: Profile, toExpression: ToExpression) => 
     let selection: Record<string, Expression.Any> | undefined
     return Object.defineProperty(source, "selection", {
       enumerable: true,
-      get: () => selection ??= Object.fromEntries(columnNames.map((name) => [
-        name, sourceColumnMetadata(normalizedRows.map((row) => row[name]!))
-      ]))
+      get: () => selection ??= Object.fromEntries(columns.map(([name, column]) => [name, sourceColumnMetadata(column)]))
     })
   }
 }
@@ -118,11 +133,9 @@ export const makeUnnest = ({ dialect }: Profile, toExpression: ToExpression) =>
     const normalizedColumns = Object.fromEntries(Object.entries(snapshot).map(([key, values]) =>
       [key, values.map(value => toExpression(value, "source"))]
     ))
-    for (const column of Object.values(normalizedColumns)) column.forEach(assertStandalone)
-    const columnNames = Object.keys(normalizedColumns)
-    const selection = Object.fromEntries(
-      columnNames.map((columnName) => [columnName, sourceColumnMetadata(normalizedColumns[columnName]!)])
-    ) as Record<string, Expression.Any>
+    const selection = Object.fromEntries(Object.entries(normalizedColumns).map(([name, values]) =>
+      [name, sourceColumnMetadata(sourceColumn(values, dialect))]
+    )) as Record<string, Expression.Any>
     const columnsSelection = makeColumnReferenceSelection(alias, selection)
     return {
       ...columnsSelection,
@@ -144,6 +157,10 @@ export const makeGenerateSeries = (
     const startExpression = toNumericExpression(start)
     const stopExpression = toNumericExpression(stop)
     const stepExpression = step === undefined ? undefined : toNumericExpression(step)
+    if (stepExpression) {
+      const node = expressionNode(stepExpression)
+      if (node.kind === "literal" && node.value === 0) throw new RangeError("generateSeries step cannot be zero")
+    }
     // The range can contain many values. Its result codec is independent of
     // the first argument's literal schema or custom column mapping.
     const columns = makeColumnReferenceSelection(alias, {

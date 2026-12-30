@@ -10,6 +10,7 @@ import {
   type DdlExpression,
   makeColumnDefinition
 } from "../internal/column-state.js"
+import { assertPostgresParameters, type PostgresParameters } from "../internal/ddl-parameters.js"
 import { quoteDoubleQuotedIdentifier } from "../internal/dialect.js"
 import { isDomain } from "../internal/datatypes/guards.js"
 import { expression } from "../internal/fragment.js"
@@ -18,10 +19,9 @@ import type { StoredJson } from "../internal/json/storage.js"
 import * as Expression from "../internal/scalar.js"
 import { isSchemaExpression, type SchemaExpression } from "../internal/schema-expression-value.js"
 import { containsCheckSubquery, type CheckSubqueryGuard } from "../internal/table.js"
-import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { type as postgresType } from "./type.js"
 import type { PgType } from "./internal/routine.js"
-import { validateIdentifier } from "./internal/schema-identifier.js"
+import { type IdentifierInput, type LogicalIdentifier, validateIdentifier } from "./internal/schema-identifier.js"
 
 export const DomainTypeId: unique symbol = Symbol.for("effect-qb/SchemaManagement/Domain")
 const Definition: unique symbol = Symbol.for("effect-qb/SchemaManagement/DomainDefinition")
@@ -45,6 +45,7 @@ type DomainType<Name extends string, C extends AnyColumnDefinition, S extends st
     readonly codec: C["schema"]
     readonly domainNotNull: DbOf<C> extends { readonly domainNotNull: true } ? true : NotNull
   } &
+  (C["metadata"] extends { readonly enum: infer E } ? { readonly baseEnum: E } : {}) &
   (DbOf<C> extends { readonly variant: infer Variant extends "json" | "jsonb" }
     ? { readonly variant: Variant } : {}) &
   (DbOf<C> extends StoredJson<infer Encoded> ? StoredJson<Encoded> : {})
@@ -61,7 +62,8 @@ export interface DomainDefinition<
   Name extends string = string,
   Base extends AnyColumnDefinition = AnyColumnDefinition,
   S extends string = string,
-  NotNull extends boolean = boolean
+  NotNull extends boolean = boolean,
+  CheckName extends string = string
 > extends Pipeable {
   readonly [DomainTypeId]: true
   readonly name: Name
@@ -70,7 +72,7 @@ export interface DomainDefinition<
   readonly schema: Base["schema"]
   readonly managed: boolean
   readonly notNull: NotNull
-  readonly checks: readonly { readonly name: string; readonly predicate: DdlExpression }[]
+  readonly checks: readonly { readonly name: CheckName; readonly predicate: DdlExpression }[]
   readonly qualifiedName: () => `${S}.${Name}`
   readonly type: () => DomainType<Name, Base, S, NotNull>
   readonly column: () => DomainColumn<Name, Base, S, NotNull>
@@ -89,21 +91,69 @@ type DomainValue<Base extends AnyColumnDefinition> = WithJsonPathAccess<Expressi
 type DomainCheck = Expression.BooleanExpression<"scalar"> &
   Expression.Scalar<unknown, Expression.DbType.Any, Expression.Nullability, "standard" | "postgres", "scalar", never>
 
-export type DomainFactory<S extends string> = <
+type BaseChecks<Base extends AnyColumnDefinition> =
+  Base["metadata"] extends { readonly checks: infer Checks extends readonly unknown[] } ? Checks : readonly []
+
+type BaseCheckName<Check, Domain extends string> =
+  Check extends { readonly name: infer Name extends string } ? Name
+    : Check extends { readonly source: string } ? `${Domain}_json_schema_check` : string
+
+// Only literal names participate. The constructor still checks arbitrary
+// names and the result of a custom casing callback.
+type Known<Name extends string> = {} extends Record<Name, never> ? never : Name
+type CheckArgs = readonly [check?: unknown, options?: DomainOptions | undefined]
+type NamedCheck<Args extends CheckArgs, Domain extends string> = Args[0] extends undefined ? never
+  : Args[1] extends undefined | { readonly name: undefined } ? `${Domain}_check`
+  : Args[1] extends { readonly name: infer Name extends string } ? Name
+  : "name" extends keyof NonNullable<Args[1]> ? string : `${Domain}_check`
+type ExtraNames<Options> = Options extends DomainOptions
+  ? `${Extract<keyof NonNullable<Options["checks"]>, string | number>}` : never
+type CheckNames<
+  Base extends AnyColumnDefinition, Domain extends string, Args extends CheckArgs
+> = NamedCheck<Args, Domain> | BaseCheckName<BaseChecks<Base>[number], Domain> | ExtraNames<Args[1]>
+
+type InvalidName<Name extends string, Seen extends string> =
+  [IdentifierInput<Name>] extends [never] ? Name : Extract<Known<Name>, Known<Seen>>
+
+type InvalidBaseCheck<
+  Checks extends readonly unknown[], Domain extends string, Seen extends string,
+  Index extends readonly unknown[] = [], Name extends string = BaseCheckName<Checks[Index["length"]], Domain>
+> = Index["length"] extends Checks["length"] ? never
+  : InvalidName<Name, Seen> | InvalidBaseCheck<Checks, Domain, Seen | Known<Name>, [...Index, unknown]>
+
+type ValidChecks<
+  Base extends AnyColumnDefinition, Domain extends string, Args extends CheckArgs,
+  Main extends string = NamedCheck<Args, Domain>,
+  Extra extends string = ExtraNames<Args[1]>
+> = [InvalidName<Main, Extra> | InvalidName<Extra, never> |
+  InvalidBaseCheck<BaseChecks<Base>, Domain, Known<Main> | Known<Extra>>] extends [never]
+  ? unknown : { readonly __effect_qb_error__: "domain check names must be valid and unique" }
+
+export type DomainFactory<S extends string, C extends Casing.Settings = undefined> = <
   const Name extends string,
   Base extends AnyColumnDefinition,
   Predicate extends DomainCheck = DomainCheck,
-  NotNull extends boolean = false
+  NotNull extends boolean = false,
+  const CheckName extends string = string,
+  const Args extends CheckArgs = CheckArgs
 >(
-  name: NonEmptyStringInput<Name>,
+  name: LogicalIdentifier<C, "types", Name>,
   base: Base & (DbOf<Base>["dialect"] extends "standard" | "postgres" ? unknown : never) &
     (ColumnStateOf<Base>["primaryKey" | "unique" | "generated"] extends false ? unknown : never) &
     (ColumnStateOf<Base>["references"] extends undefined ? unknown : never) &
     (Base["metadata"] extends { readonly identity: unknown } | { readonly index: unknown } ? never : unknown) &
-    (Base extends AnyBoundColumn ? never : unknown),
-  check?: (value: DomainValue<NoInfer<Base>>) => Predicate & CheckSubqueryGuard<Predicate>,
-  options?: DomainOptions & { readonly notNull?: ColumnStateOf<NoInfer<Base>>["nullable"] extends true ? false : NotNull }
-) => DomainDefinition<Name, Base, S, NotNull>
+    (Base extends AnyBoundColumn ? never : unknown) &
+    PostgresParameters<DbOf<Base>> &
+    ValidChecks<NoInfer<Base>, Casing.Name<C, "types", NoInfer<Name>>, NoInfer<Args>>,
+  ...args: Args & [
+    check?: ((value: DomainValue<NoInfer<Base>>) => Predicate & CheckSubqueryGuard<Predicate>) | undefined,
+    options?: (DomainOptions & {
+      readonly name?: IdentifierInput<CheckName>
+      readonly notNull?: ColumnStateOf<NoInfer<Base>>["nullable"] extends true ? false : NotNull
+    }) | undefined
+  ]
+) => DomainDefinition<Casing.Name<C, "types", Name>, Base, S, NotNull,
+  CheckNames<Base, Casing.Name<C, "types", Name>, Args>>
 
 const DomainProto = {
   pipe(this: Pipeable) {
@@ -118,6 +168,7 @@ const DomainProto = {
     return {
       ...postgresType.domain(kind, base as PgType),
       codec: this.schema,
+      ...(this.base.metadata.enum ? { baseEnum: this.base.metadata.enum } : {}),
       driverValueMapping: this.base.metadata.driverValueMapping ?? base.driverValueMapping,
       domainNotNull: this.notNull || ("domainNotNull" in base && base.domainNotNull === true),
       ...("variant" in base && (base.variant === "json" || base.variant === "jsonb") ? { variant: base.variant } : {}),
@@ -145,8 +196,9 @@ const validatePredicate = (predicate: DdlExpression, booleanRequired: boolean): 
   }
 }
 
-export const domainForSchema = <S extends string>(schemaName: S, casing?: Casing.Options): DomainFactory<S> =>
-  (logicalName, base, check, options = {}) => {
+export const domainForSchema = <S extends string, C extends Casing.Settings = undefined>(schemaName: S, casing?: C): DomainFactory<S, C> =>
+  (logicalName, base, ...args) => {
+    const [check, options = {}] = args
     const name = Casing.applyCategory(casing, "types", logicalName)
     const metadata = base.metadata
     validateIdentifier(name)
@@ -156,6 +208,7 @@ export const domainForSchema = <S extends string>(schemaName: S, casing?: Casing
       (metadata.dbType.dialect !== "standard" && metadata.dbType.dialect !== "postgres")) {
       throw new Error("A domain requires an unbound PostgreSQL-compatible base column without table constraints")
     }
+    assertPostgresParameters(metadata.dbType)
     if (options.notNull && metadata.nullable) throw new Error("A NOT NULL domain cannot have a nullable base")
     if (metadata.defaultValue) validatePredicate(metadata.defaultValue, false)
     const value = withJsonPathAccess(Object.assign(expression({

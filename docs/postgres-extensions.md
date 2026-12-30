@@ -158,6 +158,37 @@ type Top = Query.ResultRow<typeof top> // { readonly score: number | null }
   aggregate. Result types and nullability are declarations you make about
   the installed operation.
 
+## Declare a specific installation
+
+Use `Pg.Extension.install` to describe the version and schema you deploy.
+The call creates a local descriptor. It never connects to PostgreSQL or
+changes the database. For example, a project tested against `pg_trgm` 1.6
+can declare the overload and its index class together.
+
+```ts
+const trgm = Pg.Extension.install({ name: "pg_trgm", schema: "search", version: "1.6" })
+const score = Pg.Function.define({
+  ...trgm.declaration,
+  name: "similarity",
+  parameters: [Type.text(), Type.text()],
+  returns: Pg.Type.float4(),
+  supportedVersions: ["1.6"],
+  volatility: "immutable",
+  readOnly: true
+})
+const textOps = trgm.operatorClass({ name: "gin_trgm_ops", method: "gin", input: Type.text() })
+```
+
+`supportedVersions` compares labels exactly. Use the same declaration for
+`Pg.Operator.binary` and `Pg.Function.defineAggregate`. For extensions that provide
+types, call `.type({ name, schema })` on the installation to qualify a local
+name and retain the owner and version. An operator class can also accept a built-in type, as above.
+
+A scalar call cannot represent a set-returning overload. Declare volatility
+when you know it. Generated columns and index expressions require immutable
+functions. For example, `Trigram.matches` depends on a session threshold,
+while `Trigram.similarity` is immutable.
+
 ## Map a PostgreSQL type to an Effect value
 
 `Pg.Type.define` connects a type name with an Effect codec. Use the same
@@ -187,3 +218,23 @@ or SQL quoting such as `'"My.Tools"."Token"'`. For extension-provided
 types, set `extension` on the definition. The codec
 decodes the value returned by the driver and encodes application values on
 write. Use `driverValueMapping` for driver-specific transport conversions.
+
+Use `Pg.Type.checked` when you know the SQL family, supported casts and
+comparison group. A built-in witness such as `Type.text()` supplies all three.
+The encoded side of `schema` must fit the stored value. The optional `wire`
+codec maps between that stored value and the driver's representation.
+
+```ts
+const externalId = Pg.Type.checked({
+  name: "app.external_id",
+  schema: Schema.NumberFromString,
+  storage: Type.text(),
+  wire: Schema.String
+})
+```
+
+Here the application uses a number and PostgreSQL stores text. For your own
+SQL family, supply `family`, `runtime`, `compareGroup`, `castTargets` and
+`traits` as the storage descriptor. Every `implicitTargets` entry must also
+appear in `castTargets`. The database still determines which operations
+the installed type implements.

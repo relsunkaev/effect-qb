@@ -33,6 +33,7 @@ Pg.Function.lower(events.id)
 // @ts-expect-error nonportable case conversion is dialect-specific
 Function.lower(events.id)
 
+// @ts-expect-error the generic built-in uses the PostgreSQL overload too
 Pg.Function.call("lower", events.id)
 My.Function.call("lower", events.id)
 Sq.Function.call("lower", events.id)

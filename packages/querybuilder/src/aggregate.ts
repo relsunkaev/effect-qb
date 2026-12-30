@@ -1,5 +1,5 @@
-import { isArray, isComposite, isDomain } from "./internal/datatypes/guards.js"
-import { postgresNonComparableKinds } from "./internal/datatypes/matrix.js"
+import { isDomain } from "./internal/datatypes/guards.js"
+import { postgresSortable, type PostgresSortable } from "./internal/datatypes/capabilities.js"
 import * as Ast from "./internal/expression-ast.js"
 import type { OrderedInput } from "./internal/function-constraints.js"
 import { withJsonPathAccess, type WithJsonPathAccess } from "./internal/json/path-access.js"
@@ -62,20 +62,12 @@ type OrderedArgument<A extends Aggregate> = Extract<OrderableArgs<Node<A>>, Colu
 type ComparisonType<N extends Call> = N extends { readonly parameterTypes: readonly (infer Db)[] }
   ? Db : Scalar.DbTypeOf<Args<N>[number]>
 
-// PostgreSQL sorts DISTINCT aggregate inputs. Equality alone (e.g. xid)
-// is insufficient, including inside the array and record comparators.
-const unsortable = [...postgresNonComparableKinds, "box", "cid", "circle", "line", "lseg", "path", "xid"] as const
-type Sortable<Db> = 0 extends (1 & Db) ? true
-  : Db extends { readonly base: infer Base } ? Sortable<Base>
-  : Db extends { readonly element: infer Item } ? Sortable<Item>
-  : Db extends { readonly fields: infer Fields } ? Sortable<Fields[keyof Fields]>
-  : Db extends { readonly kind: typeof unsortable[number] } ? false : true
+// Portable JSON can be deduplicated by MySQL and SQLite. Defer that
+// restriction to the selected engine, unlike PostgreSQL-only descriptors.
+type Sortable<Db> = Db extends Scalar.DbType.Json<"standard", "json"> ? true : PostgresSortable<Db>
 
 const sortable = (db: Scalar.DbType.Any): boolean =>
-  isDomain(db) ? sortable(db.base)
-  : isArray(db) ? sortable(db.element)
-  : isComposite(db) ? Object.values(db.fields).every(sortable)
-  : !unsortable.some(kind => kind === db.kind)
+  db.dialect === "standard" && db.kind === "json" || postgresSortable(db)
 
 type DistinctInput<A extends Aggregate> =
   Current<Node<A>> extends { readonly distinct: true } ? never
@@ -154,17 +146,24 @@ export const filter = <P extends Predicate>(predicate: P): Filter<P> => {
   return ((call: Aggregate) => decorate(call, { filter: predicate }, predicate)) as Filter<P>
 }
 
-export interface Ordering<V extends Input> {
+export interface Ordering<V extends Input, Direction extends Query.OrderDirection = Query.OrderDirection> {
   <A extends Aggregate>(call: A & Ordered<NoInfer<A>, V>):
-    WithJsonPathAccess<ModifiedAggregate<A, { readonly orderBy: readonly [Ast.WindowOrderByNode<V>] }, V>>
+    WithJsonPathAccess<ModifiedAggregate<A, { readonly orderBy: readonly [{ readonly value: V; readonly direction: Direction }] }, V>>
 }
 
+type SortKey<V extends Input> = V & OrderedInput<NoInfer<V>, Query.DialectOf<V>, "orderBy">
+
 /** Append a sort key inside an aggregate on PostgreSQL or SQLite 3.44+. */
-export const orderBy = <V extends Input>(
-  value: V & OrderedInput<NoInfer<V>, Query.DialectOf<V>, "orderBy">, direction: "asc" | "desc" = "asc"
-): Ordering<V> => {
+export function orderBy<V extends Input>(value: SortKey<V>, direction?: undefined): Ordering<V, "asc">
+export function orderBy<V extends Input, D extends Query.OrderDirection | undefined = Query.OrderDirection | undefined>(
+  value: SortKey<V>, direction: D
+): Ordering<V, D extends Query.OrderDirection ? D : "asc">
+export function orderBy<V extends Input>(value: SortKey<V>, direction?: Query.OrderDirection): Ordering<V>
+export function orderBy<V extends Input>(value: SortKey<V>, direction: Query.OrderDirection = "asc"): Ordering<V> {
   const state = value?.[Scalar.TypeId]
-  if (state?.kind !== "scalar" || !base(state.dbType).traits?.ordered || (direction !== "asc" && direction !== "desc")) {
+  if (state?.kind !== "scalar" || !base(state.dbType).traits?.ordered ||
+      (state.dbType.dialect === "postgres" && !postgresSortable(state.dbType)) ||
+      (direction !== "asc" && direction !== "desc")) {
     throw new TypeError("Expected an ordered scalar and an asc or desc direction")
   }
   return ((call: Aggregate) => decorate(call, { orderBy: [{ value, direction }] }, value)) as Ordering<V>

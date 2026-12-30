@@ -9,7 +9,8 @@ import type * as Renderer from "./renderer.js"
 import type { FlatRow, RowDecodeError } from "./row-decoder.js"
 import { QueryRenderError, type CompileError } from "./compiler.js"
 import type { Executor } from "./execution/contract.js"
-import { driver, driverExecutor } from "./execution/driver.js"
+import type { Buffered, DriverTransport, Streaming } from "./execution/outcome.js"
+import { driver, driverExecutor, type StreamDriver } from "./execution/driver.js"
 import { makeExecutor } from "./execution/runtime.js"
 import { sqlClientDriver } from "./execution/sql-client.js"
 
@@ -17,7 +18,8 @@ export { driver }
 export { streamFromSqlClient } from "./execution/sql-client.js"
 export { hasWriteCapability } from "./query/analysis.js"
 export { explainQuery } from "./execution/explain.js"
-export type { Executor, PreparedStatement, Guarded } from "./execution/contract.js"
+export { preciseErrors, type Executor, type PreparedStatement, type Guarded, type Precise } from "./execution/contract.js"
+export type { Streaming, DriverTransport, Buffered, Builtin, ParameterError } from "./execution/outcome.js"
 export {
   readOnly, requireMutationFilter, withObserver, withPolicy, withTracing,
   type ExecutionEvent, type ExecutionObserver, type ExecutionPolicy, type ExecutionOperation, type QueryPolicyError
@@ -49,9 +51,11 @@ export interface ResultCardinalityError {
 }
 
 /** Reusable execution handle for one immutable query plan. */
-export interface PreparedQuery<Row, Error = never, Context = never> {
-  readonly execute: Effect.Effect<ReadonlyArray<Row>, Error, Context>
-  readonly executeResult: Effect.Effect<ExecutionResult<Row>, Error, Context>
+export interface PreparedQuery<
+  Row, Error = never, Context = never, Rows extends readonly Row[] = readonly Row[], Result = ExecutionResult<Row>
+> {
+  readonly execute: Effect.Effect<Rows, Error, Context>
+  readonly executeResult: Effect.Effect<Result, Error, Context>
   readonly stream: Stream.Stream<Row, Error, Context>
 }
 
@@ -86,6 +90,7 @@ export interface Driver<
 }
 
 interface ExecutorBase<Dialect extends string, Error, Context> {
+  readonly streaming?: Streaming
   readonly dialect: Dialect
   execute<P extends Query.Plan.Any>(
     plan: Query.DialectCompatiblePlan<P, Dialect>
@@ -100,10 +105,15 @@ interface ExecutorBase<Dialect extends string, Error, Context> {
 }
 
 /** Requires an execution effect to contain at most one row. */
-export const atMostOne = <Row, Error, Context>(
-  self: Effect.Effect<ReadonlyArray<Row>, Error, Context>
-): Effect.Effect<Option.Option<Row>, Error | ResultCardinalityError, Context> =>
-  Effect.flatMap(self, (rows) =>
+export function atMostOne<Rows extends readonly unknown[], Error, Context>(
+  self: Effect.Effect<Rows, Error, Context>
+): Effect.Effect<
+  Rows extends readonly [] ? Option.None<never> : Rows extends readonly [unknown] ? Option.Some<Rows[number]>
+    : Rows extends readonly [unknown, unknown, ...unknown[]] ? never : Option.Option<Rows[number]>,
+  Error | (Rows["length"] extends 0 | 1 ? never : ResultCardinalityError), Context
+>
+export function atMostOne<E, R>(self: Effect.Effect<readonly unknown[], E, R>) {
+  return Effect.flatMap(self, (rows) =>
     rows.length <= 1
       ? Effect.succeed(rows.length === 0 ? Option.none() : Option.some(rows[0]!))
       : Effect.fail({
@@ -111,12 +121,17 @@ export const atMostOne = <Row, Error, Context>(
           expected: "zeroOrOne",
           actual: rows.length
         } satisfies ResultCardinalityError))
+}
 
 /** Requires an execution effect to contain exactly one row. */
-export const exactlyOne = <Row, Error, Context>(
-  self: Effect.Effect<ReadonlyArray<Row>, Error, Context>
-): Effect.Effect<Row, Error | ResultCardinalityError, Context> =>
-  Effect.flatMap(self, (rows) =>
+export function exactlyOne<Rows extends readonly unknown[], Error, Context>(
+  self: Effect.Effect<Rows, Error, Context>
+): Effect.Effect<
+  Rows extends readonly [unknown, unknown, ...unknown[]] ? never : 1 extends Rows["length"] ? Rows[number] : never,
+  Error | (Rows["length"] extends 1 ? never : ResultCardinalityError), Context
+>
+export function exactlyOne<E, R>(self: Effect.Effect<readonly unknown[], E, R>) {
+  return Effect.flatMap(self, (rows) =>
     rows.length === 1
       ? Effect.succeed(rows[0]!)
       : Effect.fail({
@@ -124,32 +139,40 @@ export const exactlyOne = <Row, Error, Context>(
           expected: "exactlyOne",
           actual: rows.length
         } satisfies ResultCardinalityError))
+}
 
 /** Requires an execution effect to contain at least one row. */
-export const nonEmpty = <Row, Error, Context>(
-  self: Effect.Effect<ReadonlyArray<Row>, Error, Context>
-): Effect.Effect<readonly [Row, ...Row[]], Error | ResultCardinalityError, Context> =>
-  Effect.flatMap(self, (rows) =>
+export function nonEmpty<Rows extends readonly unknown[], Error, Context>(
+  self: Effect.Effect<Rows, Error, Context>
+): Effect.Effect<
+  Rows extends readonly [] ? never : Rows extends readonly [unknown, ...unknown[]] ? Rows : readonly [Rows[number], ...Rows[number][]],
+  Error | (Rows extends readonly [unknown, ...unknown[]] ? never : ResultCardinalityError), Context
+>
+export function nonEmpty<E, R>(self: Effect.Effect<readonly unknown[], E, R>) {
+  return Effect.flatMap(self, (rows) =>
     rows.length > 0
-      ? Effect.succeed(rows as readonly [Row, ...Row[]])
+      ? Effect.succeed(rows as readonly [unknown, ...unknown[]])
       : Effect.fail({
           _tag: "ResultCardinalityError",
           expected: "nonEmpty",
           actual: 0
         } satisfies ResultCardinalityError))
+}
 
 /** Adds the standard result/cardinality contract to an executor implementation. */
 export const withResultContracts = <
   Dialect extends string,
   Error,
-  Context
+  Context,
+  const B extends ExecutorBase<Dialect, Error, Context> = ExecutorBase<Dialect, Error, Context>
 >(
-  base: ExecutorBase<Dialect, Error, Context>
-): Executor<Dialect, Error, Context> => {
+  base: ExecutorBase<Dialect, Error, Context> & B
+): Executor<Dialect, Error, Context, Error, never, DriverTransport<B, Error>> => {
   // Plan callbacks have no way to receive bound SQL or a statement's input.
   const unsupported = () => new QueryRenderError(new TypeError("Custom executors accept query plans only"))
   return makeExecutor({
     dialect: base.dialect,
+    streaming: base.streaming,
     explain: base.explain !== undefined,
     execute({ request, plan, operation, options, notify }) {
       if (request !== plan) return Effect.fail(unsupported())
@@ -178,8 +201,9 @@ export const make = <
   execute: <PlanValue extends Query.Plan.Any>(
     plan: Query.DialectCompatiblePlan<PlanValue, Dialect>
   ) => Effect.Effect<Query.ResultRows<PlanValue>, Error, Context>
-): Executor<Dialect, Error, Context> => withResultContracts({
+): Executor<Dialect, Error, Context, Error, never, Buffered<Error>> => withResultContracts({
   dialect,
+  streaming: "buffered",
   execute,
   stream(plan) {
     return Stream.fromIterableEffect(execute(plan))
@@ -197,17 +221,21 @@ export const make = <
 export const fromDriver = <
   Dialect extends string,
   Error = never,
-  Context = never
+  Context = never,
+  const D extends StreamDriver<NoInfer<Dialect>, Error, Context> = StreamDriver<Dialect, Error, Context>
 >(
   renderer: Renderer.Renderer<Dialect>,
-  sqlDriver: Driver<NoInfer<Dialect>, Error, Context>
-): Executor<Dialect, Error | CompileError | RowDecodeError, Context, Error | CompileError | RowDecodeError, undefined> =>
+  sqlDriver: StreamDriver<NoInfer<Dialect>, Error, Context> & D
+): Executor<Dialect, Error | CompileError | RowDecodeError, Context, Error | CompileError | RowDecodeError, undefined,
+  DriverTransport<D, Error>> =>
   driverExecutor(renderer, sqlDriver)
 
 export const fromSqlClient = <Dialect extends string>(
   renderer: Renderer.Renderer<Dialect>
-): Executor<Dialect, SqlError.SqlError | CompileError | RowDecodeError, SqlClient.SqlClient, SqlError.SqlError | CompileError | RowDecodeError, undefined> =>
-  fromDriver(renderer, sqlClientDriver(renderer.dialect))
+): Executor<Dialect, SqlError.SqlError | CompileError | RowDecodeError, SqlClient.SqlClient,
+  SqlError.SqlError | CompileError | RowDecodeError, undefined,
+  DriverTransport<{ readonly streaming: Dialect extends "sqlite" ? "buffered" : "driver" }, SqlError.SqlError>> =>
+  driverExecutor(renderer, sqlClientDriver(renderer.dialect))
 
 /**
  * Runs an effect within the ambient `effect/sql` transaction service.

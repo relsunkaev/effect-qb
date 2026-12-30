@@ -34,7 +34,7 @@ type Output = Expect<Equal<Effect.Success<typeof run>, Returned>>
 type Skipping = Expect<Equal<Effect.Success<typeof ignore>, Returned>>
 type Nothing = Expect<Equal<Effect.Success<typeof write>, void>>
 type Live = Expect<Equal<Effect.Services<typeof stream>, SqlClient.SqlClient>>
-type Failures = Expect<Equal<Effect.Error<typeof stream>, Bulk.InsertSinkError>>
+type Failures = Expect<Equal<Effect.Error<typeof stream>, Bulk.InsertSinkError<"batch">>>
 type WriteFailures = Expect<Equal<Effect.Error<typeof write>, Pg.PostgresDriverError | Pg.BulkInsertError>>
 
 const invalid = [{ ...rows[0]!, extra: true }]

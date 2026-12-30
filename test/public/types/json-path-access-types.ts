@@ -175,8 +175,8 @@ type OptionalProfileRuntime = Scalar.RuntimeOf<typeof optionalProfile>
 
 type _OptionalProfileRuntime = Expect<IsExact<OptionalProfileRuntime, {
   readonly name: string
-  readonly legacyName?: string | undefined
-  readonly legacySlug?: string | undefined
+  readonly legacyName?: string
+  readonly legacySlug?: string
 } | null>>
 
 Q.update(optionalDocs, {
@@ -214,7 +214,7 @@ const variantDocs = Table.make("variant_docs", {
       kind: Schema.Literal("b"),
       bValue: Schema.Number
     })
-  ]))
+  ])).pipe(Column.exactStringEquality)
 })
 
 // @ts-expect-error variant-specific fields are rejected until narrowed or accessed via an explicit key escape hatch

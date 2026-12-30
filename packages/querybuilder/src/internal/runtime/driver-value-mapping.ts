@@ -67,7 +67,7 @@ export const encodeJson = (value: unknown): string => {
   return JSON.stringify(value)
 }
 
-const findMapping = <Key extends MappingKey>(
+export const findMapping = <Key extends MappingKey>(
   { driverValueMapping, dbType, valueMappings }: DriverValueContext,
   key: Key
 ): DriverValueMapping[Key] | undefined => {
@@ -179,6 +179,11 @@ const transport = (
   // SQLite stores booleans as integers; node:sqlite on Node 22 cannot bind them.
   if (context.dialect === "sqlite" && typeof current === "boolean") {
     return current ? 1 : 0
+  }
+  // Native SQLite drivers cannot bind a JS Date. Use the same temporal
+  // representation for raw literals as for encoded column values.
+  if (context.dialect === "sqlite" && current instanceof Date) {
+    return dbType === undefined ? current.toISOString() : normalizeDbValue(dbType, current)
   }
   return dbType === undefined || !encoded
     ? current

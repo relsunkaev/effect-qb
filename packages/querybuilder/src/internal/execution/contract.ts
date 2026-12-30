@@ -6,6 +6,7 @@ import type { BoundQuery, CompiledStatement } from "../compiler.js"
 import type * as Query from "../query/plan.js"
 import type { FlatRow } from "../row-decoder.js"
 import type { ExecutionResult, PreparedQuery } from "../executor.js"
+import type { Builtin, RefinedError, Result, Transport } from "./outcome.js"
 import type { QueryPolicyError, Settings } from "./options.js"
 
 export const Config: unique symbol = Symbol.for("effect-qb/Executor/Config")
@@ -17,6 +18,7 @@ interface Contract {
   readonly context: unknown
   readonly readOnly: boolean
   readonly explain: unknown
+  readonly transport: Transport
 }
 
 export interface Configurable extends Pipeable {
@@ -28,9 +30,26 @@ export interface Configurable extends Pipeable {
 
 type Plan = Query.Plan.Any
 
-type Accepts<C extends Contract, P extends Plan> = C["readOnly"] extends true
+type Accepts<C extends Contract, P extends Plan> = Access<C, P> & (
+  C extends { readonly mutationFilter: true }
+    ? [Query.UnfilteredMutation<P> | Extract<Query.PlanRequirements<P>, { readonly unfilteredMutation: true }>] extends [never]
+      ? unknown : never
+    : unknown
+)
+
+type Access<C extends Contract, P extends Plan> = C["readOnly"] extends true
   ? Exclude<Query.CapabilitiesOfPlan<P>, "read"> extends never ? unknown : never
-  : unknown
+  : C extends { readonly transaction: "active" }
+    ? Extract<Query.CapabilitiesOfPlan<P>, "transaction" | "opaque"> extends never
+      ? C["dialect"] extends "mysql"
+        // MySQL DDL and TRUNCATE may commit outside the callback's control.
+        ? Extract<Query.CapabilitiesOfPlan<P>, "ddl"> | Extract<Query.StatementOfPlan<P>, "truncate"> extends never
+          ? unknown : never
+        : unknown
+      : never
+    : C extends { readonly transaction: "outside" }
+      ? "locking" extends Query.CapabilitiesOfPlan<P> ? never : unknown
+      : unknown
 
 type Compatible<C extends Contract, P extends Plan> =
   Query.DialectCompatiblePlan<P, C["dialect"]> & Accepts<C, P>
@@ -41,7 +60,11 @@ type Readable<P extends Plan> =
 export type ErrorFor<P extends Plan, ReadError, Error> =
   [Readable<P>] extends [never] ? Error : ReadError
 
-type Failure<C extends Contract, P extends Plan> = ErrorFor<P, C["readError"], C["error"]>
+type Failure<C extends Contract, P extends Plan, Input = void, Error = ErrorFor<P, C["readError"], C["error"]>> =
+  C extends { readonly preciseErrors: true } ? RefinedError<P, Input, Error> |
+    (C["transport"] extends { readonly externalError: infer E } ? E : never) : Error
+
+type Output<C extends Contract, P extends Plan> = Result<C["dialect"], C["transport"], P>
 
 type Bound<C extends Contract, P extends Plan> = [C["explain"]] extends [never] ? never
   : BoundQuery<P, C["dialect"]> & Accepts<C, P>
@@ -50,25 +73,28 @@ type Streamable<P extends Plan, Prepared> =
   [Readable<P>] extends [never] ? Omit<Prepared, "stream"> : Prepared
 
 /** A reusable SQL shape, bound independently when each effect or stream runs. */
-export interface PreparedStatement<Input, Row, Error, Context> {
-  execute<S extends Input>(input: ExactInput<Input, S>): Effect.Effect<readonly Row[], Error, Context>
-  executeResult<S extends Input>(input: ExactInput<Input, S>): Effect.Effect<ExecutionResult<Row>, Error, Context>
-  stream<S extends Input>(input: ExactInput<Input, S>): Stream.Stream<Row, Error, Context>
+export interface PreparedStatement<
+  Input, Row, Error, Context, Rows extends readonly Row[] = readonly Row[], Output = ExecutionResult<Row>
+> {
+  execute<const S extends Input>(input: ExactInput<Input, S>): Effect.Effect<Rows, Error, Context>
+  executeResult<const S extends Input>(input: ExactInput<Input, S>): Effect.Effect<Output, Error, Context>
+  stream<const S extends Input>(input: ExactInput<Input, S>): Stream.Stream<Row, Error, Context>
 }
 
 type Prepared<C extends Contract, P extends Plan, Input = void> = Streamable<P,
   [Input] extends [void]
-    ? PreparedQuery<Query.ResultRow<P>, Failure<C, P>, C["context"]>
-    : PreparedStatement<Input, Query.ResultRow<P>, Failure<C, P>, C["context"]>
+    ? PreparedQuery<Query.ResultRow<P>, Failure<C, P>, C["context"], Query.ResultRows<P>, Output<C, P>>
+    : PreparedStatement<Input, Query.ResultRow<P>, Failure<C, P, Input>, C["context"], Query.ResultRows<P>, Output<C, P>>
 >
 
 interface Operations<C extends Contract> extends Configurable {
-  readonly [Config]: Configurable[typeof Config] & { readonly types?: C }
+  readonly [Config]: { readonly configure: Configurable[typeof Config]["configure"]; readonly types?: C }
   readonly dialect: C["dialect"]
+  readonly streaming: C["transport"]["streaming"]
   execute<P extends Plan>(query: Bound<C, P>): Effect.Effect<Query.ResultRows<P>, Failure<C, P>, C["context"]>
   execute<P extends Plan>(plan: Compatible<C, P>): Effect.Effect<Query.ResultRows<P>, Failure<C, P>, C["context"]>
-  executeResult<P extends Plan>(query: Bound<C, P>): Effect.Effect<ExecutionResult<Query.ResultRow<P>>, Failure<C, P>, C["context"]>
-  executeResult<P extends Plan>(plan: Compatible<C, P>): Effect.Effect<ExecutionResult<Query.ResultRow<P>>, Failure<C, P>, C["context"]>
+  executeResult<P extends Plan>(query: Bound<C, P>): Effect.Effect<Output<C, P>, Failure<C, P>, C["context"]>
+  executeResult<P extends Plan>(plan: Compatible<C, P>): Effect.Effect<Output<C, P>, Failure<C, P>, C["context"]>
   prepare<Input, P extends Plan>(
     statement: [C["explain"]] extends [never] ? never
       : (Statement<Input, P> | CompiledStatement<Input, P, C["dialect"]>) & { readonly plan: Compatible<C, P> }
@@ -98,7 +124,8 @@ export type Executor<
   Error = never,
   Context = never,
   ReadError = Error,
-  ExplainOptions = never
+  ExplainOptions = never,
+  T extends Transport = Transport
 > = Api<{
   readonly dialect: Dialect
   readonly error: Error
@@ -106,16 +133,45 @@ export type Executor<
   readonly context: Context
   readonly readOnly: false
   readonly explain: ExplainOptions
+  readonly transport: T
 }>
 
-type Restricted<C extends Contract, ReadOnly extends boolean> = Api<{
+type Restricted<C extends Contract, ReadOnly extends boolean, R = C["context"]> = {
   readonly dialect: C["dialect"]
   readonly error: C["error"] | QueryPolicyError
   readonly readError: C["readError"] | QueryPolicyError
-  readonly context: C["context"]
+  readonly context: R
   readonly readOnly: ReadOnly extends true ? true : C["readOnly"]
   readonly explain: C["explain"]
-}>
+  readonly transport: C["transport"]
+} & Pick<C, Extract<"mutationFilter" | "preciseErrors", keyof C>>
 
-export type Guarded<E extends Configurable, ReadOnly extends boolean = false> =
-  Restricted<NonNullable<E[typeof Config]["types"]>, ReadOnly>
+type ContractOf<E extends Configurable> = NonNullable<E[typeof Config]["types"]>
+
+export type Guarded<E extends Configurable, ReadOnly extends boolean = false, Filter extends boolean = false> =
+  Api<Restricted<ContractOf<E>, ReadOnly> & Pick<ContractOf<E>, Extract<"transaction", keyof ContractOf<E>>> &
+    (Filter extends true ? { readonly mutationFilter: true } : {})>
+
+export type WithoutLocks<E extends Configurable> =
+  Api<Restricted<ContractOf<E>, false> & { readonly transaction: "outside" }>
+
+// Scoped handles always use the built-in adapter. A nonstandard connection
+// may not implement the native cursor used by the PostgreSQL adapter.
+type TransactionTransport<D extends string> = Builtin<
+  D extends "postgres" ? "transaction-cursor" | "driver"
+  : D extends "mysql" ? "incremental" | "driver"
+  : "buffered"
+>
+
+export type TransactionOperations<E extends Configurable, R, ReadOnly extends boolean> =
+  Omit<Operations<Omit<Restricted<ContractOf<E>, ReadOnly, R>, "transport"> & {
+    readonly transaction: "active"
+    readonly transport: TransactionTransport<ContractOf<E>["dialect"]>
+  }>, keyof Configurable>
+
+/** Opt into path- and input-sensitive diagnostics without changing execution. */
+export type Precise<E extends Configurable> = Api<ContractOf<E> &
+  (Transport extends ContractOf<E>["transport"] ? {} : { readonly preciseErrors: true })>
+
+export const preciseErrors = <E extends Configurable>(executor: E): NoInfer<Precise<E>> =>
+  executor as unknown as Precise<E>

@@ -18,10 +18,12 @@ export type ColumnTypeId = typeof ColumnTypeId
 export type BoundColumnTypeId = typeof BoundColumnTypeId
 
 export type DdlExpression = Expression.Any | SchemaExpression.Any
+export type DdlPredicate = Expression.BooleanExpression<"scalar"> | SchemaExpression.Any
 
 /** Lazy reference to another bound column. */
 export interface ColumnReference<Target = unknown> {
   readonly target: () => Target
+  readonly strictActions?: boolean
   readonly name?: string
   readonly onUpdate?: "noAction" | "restrict" | "cascade" | "setNull" | "setDefault"
   readonly onDelete?: "noAction" | "restrict" | "cascade" | "setNull" | "setDefault"
@@ -51,8 +53,10 @@ export interface ColumnUniqueOptions {
 
 /** Inline single-column check, resolved once the table supplies a column name. */
 export interface ColumnCheck {
+  readonly source?: string
+  readonly extension?: string
   readonly name: string | ((columnName: string) => string)
-  readonly predicate: (column: AnyBoundColumn) => DdlExpression
+  readonly predicate: (column: AnyBoundColumn) => DdlPredicate
 }
 
 /** Complete static state tracked for a column definition. */
@@ -79,7 +83,7 @@ export interface ColumnState<
   readonly primaryKey: PrimaryKey
   readonly unique: Unique
   readonly references: Ref
-  readonly brand?: true
+  readonly brand?: ColumnBrand
   readonly index?: ColumnIndexOptions
   readonly uniqueConstraint?: ColumnUniqueOptions
   readonly defaultValue?: DdlExpression
@@ -141,7 +145,7 @@ export interface ColumnDefinition<
     readonly primaryKey: PrimaryKey
     readonly unique: Unique
     readonly references: Ref
-    readonly brand?: true
+    readonly brand?: ColumnBrand
     readonly index?: ColumnIndexOptions
     readonly uniqueConstraint?: ColumnUniqueOptions
     readonly checks?: readonly ColumnCheck[]
@@ -526,12 +530,50 @@ export type ReferencesOf<Column extends AnyColumnDefinition> = ColumnStateOf<Col
 /** Extracts the non-null select type of a column. */
 export type BaseSelectType<Column extends AnyColumnDefinition> = NonNullable<SelectType<Column>>
 
-type BrandedValue<
-  Value,
-  BrandName extends string
-> = [Extract<Value, null | undefined>] extends [never]
-  ? Value & Brand.Brand<BrandName>
-  : Exclude<Value, null | undefined> & Brand.Brand<BrandName> | Extract<Value, null | undefined>
+export type ColumnBrand = true | "qualified" | { readonly as: string | symbol }
+type ExplicitIdentity = string | symbol
+
+/** The ordinary brand follows the query alias. Opt-in keys belong to the original table. */
+export type BrandIdentity<
+  Brand,
+  TableName extends string,
+  ColumnName extends string,
+  SchemaName extends string | undefined,
+  BaseTableName extends string
+> = [Brand] extends [true] ? `${TableName}.${ColumnName}` :
+  [Brand] extends ["qualified"] ? `${SchemaName & string}.${BaseTableName}.${ColumnName}` :
+  Brand extends { readonly as: infer Id extends ExplicitIdentity } ? Id : never
+
+type ReferencedIdentity<Ref> = 0 extends 1 & Ref ? never :
+  Ref extends { readonly target: () => { readonly metadata: { readonly keyBrand?: infer Id extends ExplicitIdentity } } }
+    ? Id : never
+
+export type IdentityOf<
+  Column extends AnyColumnDefinition,
+  TableName extends string,
+  ColumnName extends string,
+  SchemaName extends string | undefined,
+  BaseTableName extends string
+> = 0 extends 1 & Column ? never : Column["metadata"]["brand"] extends ColumnBrand
+  ? BrandIdentity<Column["metadata"]["brand"], TableName, ColumnName, SchemaName, BaseTableName>
+  : "keyBrand" extends keyof Column["metadata"] ? NonNullable<Column["metadata"]["keyBrand"]>
+    : ReferencedIdentity<ReferencesOf<Column>>
+
+// Effect brands use strings. A caller-owned unique symbol is itself a
+// nominal property key, even for two symbols with the same description.
+type KeyBrand<Id> = Id extends string ? Brand.Brand<Id> : { readonly [K in Id & symbol]: true }
+export type BrandedValue<Value, Id> = 0 extends (1 & Value) ? Value : [Id] extends [never] ? Value :
+  [Extract<Value, null | undefined>] extends [never] ? Value & KeyBrand<Id> :
+    Exclude<Value, null | undefined> & KeyBrand<Id> | Extract<Value, null | undefined>
+
+export type BrandState<Id> = [Id] extends [never] ? {} : {
+  readonly metadata: { readonly keyBrand?: Id }
+}
+
+// JSON columns require a variant. Other columns can skip the structural
+// comparison with a JSON expression each time they are rebound.
+type BoundAccess<Db extends Expression.DbType.Any, Bound> =
+  "variant" extends keyof Db ? WithJsonPathAccess<Bound> : Bound
 
 /** Rebinds a generic column definition to a specific table and key. */
 export type BoundColumnFrom<
@@ -539,17 +581,12 @@ export type BoundColumnFrom<
   TableName extends string,
   ColumnName extends string,
   BaseTableName extends string = TableName,
-  SchemaName extends string | undefined = string | undefined
-> = WithJsonPathAccess<BoundColumn<
-  Column["metadata"]["brand"] extends true
-    ? BrandedValue<SelectType<Column>, `${TableName}.${ColumnName}`>
-    : SelectType<Column>,
-  Column["metadata"]["brand"] extends true
-    ? BrandedValue<InsertType<Column>, `${TableName}.${ColumnName}`>
-    : InsertType<Column>,
-  Column["metadata"]["brand"] extends true
-    ? BrandedValue<UpdateType<Column>, `${TableName}.${ColumnName}`>
-    : UpdateType<Column>,
+  SchemaName extends string | undefined = string | undefined,
+  Id = IdentityOf<Column, TableName, ColumnName, SchemaName, BaseTableName>
+> = BoundAccess<ColumnStateOf<Column>["dbType"], BoundColumn<
+  BrandedValue<SelectType<Column>, Id>,
+  BrandedValue<InsertType<Column>, Id>,
+  BrandedValue<UpdateType<Column>, Id>,
   ColumnStateOf<Column>["dbType"],
   IsNullable<Column>,
   HasDefault<Column>,
@@ -561,4 +598,25 @@ export type BoundColumnFrom<
   ColumnName,
   BaseTableName,
   SchemaName
->>
+>> & PreserveChecks<Column> & BrandState<Column["metadata"]["brand"] extends true ? never : Id>
+
+export type PreserveChecks<Column extends AnyColumnDefinition> =
+  Column["metadata"] extends { readonly checks: infer Checks } ? { readonly metadata: { readonly checks: Checks } } : {}
+
+/** Assert exact string equality for this column or its extracted JSON text. */
+export const exactStringEquality = <C extends AnyColumnDefinition>(
+  column: C & (C["metadata"]["dbType"] extends { readonly exactStringEquality: false } ? never
+    : C["metadata"]["dbType"] extends Expression.DbType.Json<any, any> ? unknown
+    : NonNullable<SelectType<C>> extends string ? unknown : never)
+): C & {
+  readonly [ColumnTypeId]: { readonly dbType: { readonly exactStringEquality: true } }
+  readonly [Expression.TypeId]: { readonly dbType: { readonly exactStringEquality: true } }
+  readonly metadata: { readonly dbType: { readonly exactStringEquality: true } }
+} => {
+  if (column.metadata.dbType.exactStringEquality === false) {
+    throw new TypeError("The database type does not support exact string equality")
+  }
+  return remapColumnDefinition(column, {
+    metadata: { ...column.metadata, dbType: { ...column.metadata.dbType, exactStringEquality: true } }
+  }) as ReturnType<typeof exactStringEquality<C>>
+}

@@ -363,7 +363,7 @@ type MismatchedSetOperandError = Q.SetCompatibleRightPlan<typeof activeUsers, ty
 const mismatchedSetOperandMessage: BrandedErrorOf<MismatchedSetOperandError> =
   "effect-qb: set operator operands must have matching result rows"
 const mismatchedSetOperandHint: BrandedHintOf<MismatchedSetOperandError> =
-  "Project the same nested object shape and compatible nullability from each operand"
+  "Project the same nested paths and compatible SQL types from each operand"
 void mismatchedSetOperandMessage
 void mismatchedSetOperandHint
 
@@ -443,7 +443,7 @@ const collatedGroupedPlan = Q.select({
 const completeCollatedGroupedPlan: Q.CompletePlan<typeof collatedGroupedPlan> = collatedGroupedPlan
 void completeCollatedGroupedPlan
 
-const invalidCollatedGroupedPlan = Q.select({
+const collatedBaseGroupedPlan = Q.select({
   collatedEmail: Q.collate(users.email, "C"),
   userCount: F.count(users.id)
 }).pipe(
@@ -451,10 +451,17 @@ const invalidCollatedGroupedPlan = Q.select({
   Q.groupBy(users.email)
 )
 
-type InvalidCollatedGroupedPlan = Q.CompletePlan<typeof invalidCollatedGroupedPlan>
-const invalidCollatedGroupedError: BrandedErrorOf<InvalidCollatedGroupedPlan> =
-  "effect-qb: invalid grouped selection"
-void invalidCollatedGroupedError
+const collatedBaseComplete: Q.CompletePlan<typeof collatedBaseGroupedPlan> = collatedBaseGroupedPlan
+void collatedBaseComplete
+
+const mixedCollation = Q.select({
+  label: Q.collate(F.concat(users.email, posts.title), "C"),
+  userCount: F.count(users.id)
+}).pipe(Q.from(users), Q.crossJoin(posts), Q.groupBy(users.email))
+
+type MixedCollationError = BrandedErrorOf<Q.CompletePlan<typeof mixedCollation>>
+const mixedCollationError: MixedCollationError = "effect-qb: invalid grouped selection"
+void mixedCollationError
 
 const invalidDottedGroupedPlan = Q.select({
   splitStatus: splitGroupingTable["b.status"],
@@ -622,8 +629,12 @@ const nonNullSetRight = Q.select({
   title: Q.literal("writer")
 })
 
-// @ts-expect-error compatible nullability widening is currently rejected by exact set-shape equality
 const nullableCompatibleUnionAll = Q.unionAll(nullableSetLeft, nonNullSetRight)
+// @ts-expect-error Both operands exclude NULL.
+const unexpectedNull: Q.ResultRow<typeof nullableCompatibleUnionAll>["title"] = null
+const nullableUnion = Q.unionAll(nullableTitledSetPosts, nonNullSetRight)
+const nullableUnionTitle: Q.ResultRow<typeof nullableUnion>["title"] = null
+void nullableUnionTitle
 
 void positionalUnion
 void nestedScalar

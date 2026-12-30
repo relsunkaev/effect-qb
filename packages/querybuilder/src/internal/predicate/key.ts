@@ -60,8 +60,10 @@ export type JsonPathPredicateKey<
 export type PredicateKeyOfAst<Ast extends ExpressionAst.Any> =
   [Ast] extends [ExpressionAst.ColumnNode<infer TableName extends string, infer ColumnName extends string>]
     ? ColumnKey<TableName, ColumnName>
+    : [Ast] extends [ExpressionAst.CollateNode<infer Value extends Expression.Any>]
+      ? PredicateKeyOfExpression<Value>
     : [Ast] extends [ExpressionAst.CastNode<infer Value extends Expression.Any, infer Target extends Expression.DbType.Any>]
-      ? [Target] extends [Expression.DbTypeOf<Value>]
+      ? [Target & { readonly exactStringEquality: Expression.DbTypeOf<Value>["exactStringEquality"] }] extends [Expression.DbTypeOf<Value>]
         ? [Expression.DbTypeOf<Value>] extends [Target]
           ? PredicateKeyOfExpression<Value>
           : never

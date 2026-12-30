@@ -13,6 +13,7 @@ import type { ExecutionResult, ExplainOptions } from "../executor.js"
 import { analyze, hasWriteCapability, type QueryAnalysis } from "../query/analysis.js"
 import { getAst, type Plan } from "../query/plan.js"
 import { Config, type Configurable } from "./contract.js"
+import { streamingMode, type Streaming } from "./outcome.js"
 import type { ExecutionEvent, ExecutionOperation, QueryPolicyError, Settings } from "./options.js"
 
 type Request = Plan.Any | Statement<unknown, Plan.Any> |
@@ -30,6 +31,7 @@ export interface Invocation {
 
 interface Backend {
   readonly dialect: string
+  readonly streaming?: Streaming
   readonly explain: boolean
   readonly cachedAnalysis?: (request: Request) => QueryAnalysis | undefined
   readonly execute: (call: Invocation) => Effect.Effect<ExecutionResult<unknown>, unknown, unknown>
@@ -142,6 +144,7 @@ export const makeExecutor = <E extends Configurable>(
     ...Pipeable.Prototype,
     [Config]: { configure: (update: (settings: Settings) => Settings) => makeExecutor(backend, update(settings)) },
     dialect: backend.dialect,
+    streaming: streamingMode(backend.streaming),
     execute: (request: Request) => execute(request, "execute"),
     executeResult: (request: Request) => execute(request, "executeResult"),
     ...(backend.explain ? {

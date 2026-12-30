@@ -5,7 +5,7 @@ export * as numeric from "./numeric.js"
 export * as window from "./window.js"
 export * as temporal from "./temporal.js"
 
-export { call, uuidGenerateV4, nextVal } from "./core.js"
+export { call, uuidGenerateV4, nextVal, type NextValue, type GeneratedUuid } from "./core.js"
 export { lower, upper, concat } from "./string.js"
 export {
   arrayAgg, avg, count, jsonAgg, jsonbAgg, jsonObjectAgg, jsonbObjectAgg,
@@ -24,3 +24,5 @@ export {
 } from "./temporal.js"
 
 export { define, defineAggregate } from "../internal/routine.js"
+export type { FunctionResult } from "../../internal/query/function-call.js"
+export type { ArrayExpression } from "./array.js"

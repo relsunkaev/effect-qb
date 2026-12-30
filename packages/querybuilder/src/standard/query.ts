@@ -1,6 +1,7 @@
 import type * as Expression from "../internal/scalar.js"
 
 // Keep inferred declarations nameable without importing the root entry point.
+export type { AppendOrder } from "../internal/query/ordering.js"
 export type { StandardQueryProfile } from "./internal/dsl.js"
 export type { DialectColumnExpression } from "../internal/query/literal.js"
 export type { Comparison, TextPredicate } from "../internal/query/dsl-runtime.js"
@@ -202,3 +203,10 @@ export type {
   StatementOfPlan,
   StringExpressionInput
 } from "../internal/query/plan.js"
+
+export type { UpdatedColumns, RowCount, InsertedValues, ConflictRequirements, NestedRequirements, AvailableOfPlan, ScopedNamesOfPlan } from "../internal/query/plan.js"
+export type { Report, Names } from "../internal/query/analysis.js"
+export type { DistinctSource, JoinIssue, ConflictModifier } from "../internal/query/dsl-source-types.js"
+export { scoped, type Scoped } from "../internal/query/scoped-source.js"
+export type { Body as CteBody, Definition as CteDefinition, Binding as CteBinding, EffectCte } from "../internal/query/cte-types.js"
+export type { UnorderedPage } from "../internal/query/page-lint.js"

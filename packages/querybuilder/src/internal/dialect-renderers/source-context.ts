@@ -1,3 +1,4 @@
+import * as RowSet from "../row-set.js"
 import * as Table from "../table.js"
 import type * as QueryAst from "../query/ast.js"
 import type { RenderState, SqlDialect } from "../dialect.js"
@@ -96,9 +97,13 @@ const registerSourceReference = (
     const columns = casing?.columns === undefined || casing.columns === "preserve"
       ? unchangedColumns
       : new Map(Object.keys(tableState.fields).map((name) => [name, Casing.apply(casing.columns, name)]))
+    if (columns.size) Casing.assertEmitted("columns", columns.values())
     state.sourceNames?.set(tableName, {
       tableName: renderedTableName,
       physical: tableState,
+      ...(tableState.kind as string === "view" ? {
+        projected: new Set(flattenSelection(source[RowSet.TypeId].selection).map(({ expression }) => expressionNode(expression)))
+      } : {}),
       columns
     })
     return
@@ -136,6 +141,15 @@ export const registerQuerySources = (
   }
   if (ast.using !== undefined) {
     registerSourceReference(ast.using.source, ast.using.tableName, state)
+  }
+  // Only local bindings share this SQL namespace. Aliases are already final.
+  if (state.sourceNames && state.sourceNames.size > 1) {
+    for (const [logical, source] of state.sourceNames) {
+      if (logical !== source.tableName) {
+        Casing.assertEmitted("tables", Array.from(state.sourceNames.values(), binding => binding.tableName))
+        break
+      }
+    }
   }
 }
 

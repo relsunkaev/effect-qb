@@ -47,6 +47,7 @@ preparation and connection management to the driver. Configure driver value
 mappings on the renderer that compiles the SQL. The executor's
 `valueMappings` option configures its default renderer. An explicit renderer
 or a precompiled statement retains its own mappings in both directions.
+Passing both an explicit renderer and separate mappings is an error.
 
 The compiler assigns parameter positions after assembling the SQL, including
 CTEs. This keeps anonymous placeholders in SQL order. The same numbered
@@ -150,6 +151,51 @@ with `@effect/sql-pg` use
 to read PostgreSQL `bit` as a string while keeping the original SQL type in
 predicates and calculations.
 
+## Choose a client and a driver contract
+
+`Pg.Executor.make()` uses the ambient SQL client. To require a specific
+dialect in the Effect environment, build the executor with `fromClient()`.
+Provide `clientLayer()` over your SQL client layer. It checks the compiler
+dialect and, for PostgreSQL and MySQL, the supported `pg` or `mysql2` driver.
+A mismatch fails with `ClientMismatch` before the query runs.
+
+```ts
+import * as Effect from "effect/Effect"
+
+const checked = Pg.Executor.fromClient().pipe(Executor.preciseErrors)
+const findSku = checked.prepare(bySku).execute({ sku: "a" })
+const onPostgres = findSku.pipe(Effect.provide(Pg.Executor.clientLayer()))
+```
+
+`preciseErrors` keeps driver and policy failures. A missing input here names
+`sku`. A row decoding error identifies the failing projection path. Untyped
+callers can pass unexpected keys, so that error still carries a string.
+
+`executor.streaming` describes the driver. The checked PostgreSQL and MySQL
+clients deliver rows incrementally. SQLite and execute-only callbacks buffer
+them. A custom driver can declare `cursor` or `incremental` on its handlers.
+Treat `driver` as unknown. A scoped PostgreSQL transaction with cursor support
+reports `transaction-cursor`. Consume it inside the callback.
+
+`executeResult` only exposes metadata supported by the driver and statement.
+Built-in PostgreSQL and MySQL mutations can report `affectedRows`. MySQL
+inserts may also report `insertId`. A returned row and a count are independent.
+
+For typed mappings, use the dialect's `valueMappings` helper. Decoders return
+the stored representation and encoders receive that representation. For
+families with multiple representations, put decoders on individual kinds.
+
+```ts
+const rawText = Pg.Executor.valueMappings({
+  text: { fromDriver: input => String(input), toDriver: value => value.trim() }
+})
+const mapped = Pg.Executor.make({ valueMappings: rawText })
+```
+
+With `driverMode: "normalized"`, pass `"normalized"` as the helper's second
+argument. The driver already returns stored values, so only encoding and SQL
+overrides are available.
+
 ## Opt into execution policies
 
 ```ts
@@ -176,11 +222,13 @@ parameter values or row contents. A tracing span covers each execution.
 
 `readOnly` rejects known writes, transaction control, row locks and opaque SQL.
 `requireMutationFilter` guards UPDATE, DELETE and TRUNCATE, including nested
-statements. It detects missing filters and some tautologies. For an intentional
-full-table write, mark that statement with `Query.allowAllRows`.
+statements. The type checker rejects missing filters and known unconditional
+writes. Runtime analysis also checks dynamically constructed predicates. For an
+intentional full-table write, mark that statement with `Query.allowAllRows`.
 
 ```ts
 const purge = Query.delete(products)
+// @ts-expect-error The DELETE lacks a filter or explicit full-table intent.
 const blocked = writer.execute(purge)
 const approved = writer.execute(purge.pipe(Query.allowAllRows))
 ```

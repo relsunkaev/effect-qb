@@ -2,8 +2,22 @@ import * as Renderer from "../renderer.js"
 import type { ExplainOptions } from "../executor.js"
 import type { FlatRow } from "../row-decoder.js"
 
+// A query with a union dialect accepts only options shared by all alternatives.
+export type ExplainOptionsFor<D extends string> =
+  [D] extends ["postgres"] ? ExplainOptions :
+  [D] extends ["postgres" | "mysql"] ?
+    | { readonly analyze?: boolean; readonly format?: "text" }
+    | { readonly analyze?: false; readonly format?: "text" | "json" }
+  : { readonly analyze?: false; readonly format?: "text" }
+
 /** Builds a dialect-specific EXPLAIN statement around an already rendered query. */
 export const explainQuery = <Dialect extends string>(
+  query: Renderer.RenderedQuery<unknown, Dialect>,
+  options?: ExplainOptionsFor<NoInfer<Dialect>>
+): Renderer.RenderedQuery<FlatRow, Dialect> => explainRuntime(query, options)
+
+// Prepared and erased calls are still validated before invoking the driver.
+export const explainRuntime = <Dialect extends string>(
   query: Renderer.RenderedQuery<unknown, Dialect>,
   options: ExplainOptions = {}
 ): Renderer.RenderedQuery<FlatRow, Dialect> => {

@@ -47,7 +47,7 @@ test("postgres structured casts keep array elements and enum identities separate
         array: Cast.to(Cast.to("{1,2}", Pg.Type.array(Pg.Type.int4())), Pg.Type.array(Pg.Type.int8())),
         enumeration: Cast.to(Cast.to("ok", Pg.Type.enum("effect_qb_cast_mood")), Type.text())
       })).pipe(Pg.Executor.exactlyOne)
-      expect(row).toEqual({ array: ["1", "2"], enumeration: "ok" })
+      expect(row).toEqual<unknown>({ array: ["1", "2"], enumeration: "ok" })
       for (const query of [
         "select null::int4::int4[]",
         "select null::bool[]::numeric[]",
@@ -96,20 +96,32 @@ test("postgres 16 comparison exclusions match native equality resolution", async
 test("mysql 8.4 cast target exclusions match the production renderer", async () => {
   const { mysqlDatatypeKinds, mysqlUnsupportedCastKinds } = await import("#internal/datatypes/matrix.ts")
   const { mysqlDatatypes } = await import("../../../packages/querybuilder/src/mysql/datatypes/index.ts")
+  const { renderCastType } = await import("#internal/dialect-renderers/mysql.ts")
+  const { mysqlDialect } = await import("../../../packages/querybuilder/src/mysql/internal/dialect.ts")
   const { Cast, Query } = await import("#standard")
   const My = await import("#mysql")
   const { runMysql } = await import("./helpers.ts")
   const excluded = new Set<string>(mysqlUnsupportedCastKinds)
+  type Kind = keyof typeof mysqlDatatypeKinds
+  const unsupported = (kind: Kind): kind is typeof mysqlUnsupportedCastKinds[number] => excluded.has(kind)
   await runMysql(Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     const [version] = yield* sql<{ version: string }>`select version() as version`
     expect(version!.version).toMatch(/^8\.4\./)
     for (const kind of Object.keys(mysqlDatatypeKinds) as Array<keyof typeof mysqlDatatypeKinds>) {
-      // Bypass static exclusions to prove that the database rejects their SQL.
-      const plan = Query.select({ value: (Cast.to as any)(null, mysqlDatatypes[kind]()) })
-      const rendered = My.Renderer.make().render(plan)
+      // Even untyped builders now reject these casts. Independently ask the
+      // engine about every target using the same spelling as the renderer.
+      if (unsupported(kind)) {
+        const target = mysqlDatatypes[kind]()
+        // @ts-expect-error The static exclusion and runtime error must agree.
+        expect(() => Cast.to(null, target)).toThrow(`Unsupported MySQL cast target ${kind}`)
+        const raw = `select cast(null as ${renderCastType(mysqlDialect, target)}) as value`
+        expect((yield* Effect.result(sql.unsafe(raw)))._tag, kind).toBe("Failure")
+        continue
+      }
+      const rendered = My.Renderer.make().render(Query.select({ value: Cast.to(null, mysqlDatatypes[kind]()) }))
       const result = yield* Effect.result(sql.unsafe(rendered.sql, rendered.params))
-      expect(result._tag, kind).toBe(excluded.has(kind) ? "Failure" : "Success")
+      expect(result._tag, kind).toBe("Success")
     }
   }))
 })

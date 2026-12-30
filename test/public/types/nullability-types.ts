@@ -4,7 +4,7 @@ import { Function as PgFunction } from "effect-qb/postgres"
 
 const users = Std.Table.make("users", {
   id: Std.Column.uuid().pipe(Std.Column.primaryKey),
-  email: Std.Column.text()
+  email: Std.Column.text().pipe(Std.Column.exactStringEquality)
 })
 
 const posts = Std.Table.make("posts", {

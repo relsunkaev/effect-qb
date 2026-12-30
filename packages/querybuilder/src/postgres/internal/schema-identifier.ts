@@ -1,5 +1,5 @@
+import type * as Casing from "../../internal/casing.js"
 import { quoteDoubleQuotedIdentifier } from "../../internal/dialect.js"
-import type { NonEmptyStringInput } from "../../internal/table-options.js"
 
 // PostgreSQL truncates identifiers at 63 bytes. Reject a lossy name before
 // discovery, where two declarations could otherwise target the same object.
@@ -76,7 +76,7 @@ type Digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
 type SafeIdentifierStart = LowerAlpha | "_"
 type SafeIdentifierRest = SafeIdentifierStart | Digit | "$"
 
-type EscapeIdentifier<Value extends string, Prefix extends string = ""> =
+export type EscapeIdentifier<Value extends string, Prefix extends string = ""> =
   Value extends `${infer Head}"${infer Tail}`
     ? EscapeIdentifier<Tail, `${Prefix}${Head}""`>
     : `${Prefix}${Value}`
@@ -97,6 +97,54 @@ type IsSafeIdentifier<Value extends string> =
       : false
     : false
 
+// Each UTF-16 code unit needs at least one UTF-8 byte. Eight chunks suffice
+// to prove overflow. Shorter Unicode names still require the runtime byte check.
+type TooLong<Value extends string, Chunks extends string = ""> =
+  Chunks extends "........" ? true
+    : Value extends `${infer A}${infer B}${infer C}${infer D}${infer E}${infer F}${infer G}${infer H}${infer Tail}`
+      ? TooLong<Tail, `${Chunks}.`>
+      : false
+
+type IsIdentifier<Value extends string> =
+  Value extends "" | `${string}\0${string}` ? false
+    : {} extends Record<Value, never> ? true
+    : TooLong<Value> extends true ? false : true
+
+export type IdentifierInput<Value extends string> =
+  Value & (false extends IsIdentifier<NoInfer<Value>> ? never : unknown)
+
+// Validate the name sent to PostgreSQL. A custom style may shorten a long
+// logical name, while a built-in style can also expand a valid logical name.
+export type LogicalIdentifier<C extends Casing.Settings, Kind extends Casing.Category, Value extends string> =
+  Value & ([IdentifierInput<Casing.Name<C, Kind, NoInfer<Value>>>] extends [never] ? never : unknown)
+
+// Match typeIdentifier in datatypes/postgres-type.ts. A quoted component can
+// contain dots and doubled quotes. Check length after unescaping each component.
+type QuotedTypePart<Rest extends string, Prefix extends string = ""> =
+  Rest extends `${infer Text}"${infer Tail}`
+    ? Tail extends `"${infer More}`
+      ? TooLong<Prefix> extends true ? never : QuotedTypePart<More, `${Prefix}${Text}"`>
+      : IsIdentifier<`${Prefix}${Text}`> extends true ? Tail : never
+    : never
+
+type TypeRemainder<Value extends string> =
+  Value extends `"${infer Rest}` ? QuotedTypePart<Rest>
+    : Value extends `${infer Head}.${infer Tail}`
+      ? IsIdentifier<Head> extends true ? IsSafeIdentifier<Head> extends true ? `.${Tail}` : never : never
+      : IsIdentifier<Value> extends true ? IsSafeIdentifier<Value> extends true ? "" : never : never
+
+type IsTypeName<Value extends string> =
+  Value extends unknown ? {} extends Record<Value, never> ? true
+    : [TypeRemainder<Value>] extends [never] ? false
+    : TypeRemainder<Value> extends "" ? true
+    : TypeRemainder<Value> extends `.${infer Tail}`
+      ? "" extends TypeRemainder<Tail> ? true : false
+      : false
+    : never
+
+export type TypeNameInput<Value extends string> =
+  Value & (false extends IsTypeName<NoInfer<Value>> ? never : unknown)
+
 // A dynamic name (including a template like tenant_${string}) may need quoting
 // only for some values. Compute the exact SQL spelling for finite literals.
 export type RenderIdentifier<Value extends string> =
@@ -112,7 +160,7 @@ export type Qualified<S extends string, Name extends string> =
 
 /** Extension names are fixed SQL tokens. The installation schema is one raw identifier. */
 export const qualify = <S extends string, Name extends string>(
-  schema: S | undefined,
+  schema: IdentifierInput<S> | undefined,
   name: Name
-): NonEmptyStringInput<Qualified<S, Name>> =>
-  (schema === undefined ? name : `${renderIdentifier(validateIdentifier(schema))}.${name}`) as NonEmptyStringInput<Qualified<S, Name>>
+): TypeNameInput<Qualified<S, Name>> =>
+  (schema === undefined ? name : `${renderIdentifier(validateIdentifier(schema))}.${name}`) as TypeNameInput<Qualified<S, Name>>

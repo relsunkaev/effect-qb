@@ -1,6 +1,8 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
-import { RecursiveId } from "./query/ast.js"
+import type * as Cte from "./query/cte-types.js"
+import { recursiveRestrictions } from "./query/recursive-step.js"
+import { RecursiveId, RecursiveRestrictions } from "./query/ast.js"
 import type { SupportedDialect } from "./query/requirements.js"
 import type { SetOperationResult } from "./query/dsl-selection-types.js"
 import type { LiteralStringInput } from "./table-options.js"
@@ -10,13 +12,13 @@ import {
   type CteSource,
   type DerivedSelectionOf,
   type DerivedSource,
-  type DerivedSourceCompatiblePlan,
   type NormalizeDialect,
   type PlanDialectOf,
   type SetCompatiblePlan,
   type LateralSource,
   type Plan,
   makeExpression,
+  getAst,
   currentRequiredList,
   type ProjectionRow,
   type SelectionOfPlan
@@ -97,10 +99,16 @@ export const makeCteSource = <
   alias: Alias,
   recursive = false
 ): CteSource<PlanValue, Alias> => {
+  const statement = getAst(plan)
+  const write = statement.kind === "insert" || statement.kind === "update" || statement.kind === "delete"
+  if (!write && statement.kind !== "select" && statement.kind !== "set") {
+    throw new TypeError("A CTE requires SELECT, a set expression, INSERT, UPDATE or DELETE")
+  }
   const columns = reboundedColumns(plan, alias)
   return {
     ...DerivedProto,
     ...columns,
+    ...(write && !Object.keys(columns).length ? { effectOnly: true } : {}),
     kind: "cte",
     name: alias,
     baseName: alias,
@@ -131,16 +139,20 @@ type CompatibleStep<Seed extends Plan.Any, Step extends Plan.Any> =
 
 export interface RecursiveCteApi<Dialect extends string> {
   <Alias extends string>(alias: LiteralStringInput<Alias>):
-    <P extends Plan.Any>(plan: DerivedSourceCompatiblePlan<P>) => CteSource<P, Alias>
-  <P extends Plan.Any, Alias extends string>(plan: DerivedSourceCompatiblePlan<P>, alias: LiteralStringInput<Alias>):
-    CteSource<P, Alias>
+    <P extends Plan.Any>(plan: Cte.Body<P>) => NoInfer<Cte.Definition<P, Alias>>
+  <P extends Plan.Any, Alias extends string>(plan: Cte.Body<P>, alias: LiteralStringInput<Alias>):
+    NoInfer<Cte.Definition<P, Alias>>
   /** The step may reference the recursive result only inside this definition. */
   <Seed extends Plan.Any, Alias extends string, Step extends Plan.Any>(
-    seed: SetCompatiblePlan<Seed, Dialect>,
+    seed: Seed & NoInfer<[Seed] extends [SetCompatiblePlan<Seed, Dialect>] ? unknown : never>,
     alias: LiteralStringInput<Alias>,
-    step: (self: NoInfer<CteSource<Seed, Alias, RecursiveRow<ProjectionRow<Seed>>>>) =>
-      Step & SetCompatiblePlan<Step, Dialect> & CompatibleStep<Seed, Step>
-  ): CteSource<SetOperationResult<Seed, Step>, Alias>
+    step: (self: NoInfer<CteSource<Seed, Alias, RecursiveRow<ProjectionRow<Seed>>> & { readonly __effect_qb_recursive__: true }>) =>
+      Step & NoInfer<[Step] extends [SetCompatiblePlan<Step, Dialect>]
+        ? CompatibleStep<Seed, Step> & Cte.StepConstraint<Seed, Step, Alias> : never>
+  ): CteSource<SetOperationResult<Seed, Step, never, "union", true>, Alias> & {
+    readonly __effect_qb_definition__: true
+    readonly __effect_qb_unavailable__: Cte.Unavailable<Seed, Step>
+  }
 }
 
 export const recursiveCte = <Dialect extends string>(
@@ -155,8 +167,12 @@ export const recursiveCte = <Dialect extends string>(
     if (!step) return makeCteSource(plan, alias!, true)
     const token = Symbol(alias)
     const self = Object.assign(makeCteSource(plan, alias!), { [RecursiveId]: token })
-    const combined = buildSet("union", true, plan, step(self))
-    return Object.assign(makeCteSource(combined, alias!, true), { [RecursiveId]: token })
+    const term = step(self)
+    const combined = buildSet("union", true, plan, term)
+    return Object.assign(makeCteSource(combined, alias!, true), {
+      [RecursiveId]: token,
+      [RecursiveRestrictions]: recursiveRestrictions(plan, term, combined, token)
+    })
   }
   return define as unknown as RecursiveCteApi<Dialect>
 }

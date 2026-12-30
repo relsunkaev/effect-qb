@@ -12,7 +12,7 @@ const payload = Schema.Struct({ count: Schema.NumberFromString }).pipe(
 const users = Table.make("authors", { id: Column.int() })
 const posts = Table.make("posts", {
   id: Column.int(),
-  status: Column.text(),
+  status: Column.text().pipe(Column.exactStringEquality),
   payload: Column.json(payload)
 })
 const query = Q.select({
@@ -106,7 +106,7 @@ test("predicate facts narrow literals, CASE branches and JSON discriminants", ()
     payload: Column.json(Schema.Union([
       Schema.Struct({ kind: Schema.Literal("created"), actor: Schema.String }),
       Schema.Struct({ kind: Schema.Literal("deleted"), reason: Schema.String })
-    ]))
+    ])).pipe(Column.exactStringEquality)
   })
   const kind = events.payload.kind.pipe(Json.text)
   const created = Q.select({ data: events.payload, kind }).pipe(Q.from(events), Q.where(Q.eq(kind, "created")))
@@ -121,7 +121,7 @@ test("a case branch can rule out null, and JSON filters compare the stored discr
     title: Column.text().pipe(Column.nullable),
     data: Column.json(Schema.Struct({ category: Schema.String }).pipe(
       Schema.encodeKeys({ category: "stored_kind" })
-    ))
+    )).pipe(Column.exactStringEquality)
   })
   const filtered = Q.select({
     label: Q.case().when(Q.isNotNull(events.title), events.title).else("missing"),
@@ -240,7 +240,7 @@ test("failed encoded scalar checks cannot fall back to an overlapping decoded st
 
 test("a decoded result cannot recover the spelling of a transformed SQL discriminator", () => {
   const docs = Table.make("amounts", {
-    data: Column.json(Schema.Struct({ amount: Schema.NumberFromString, kind: Schema.String }))
+    data: Column.json(Schema.Struct({ amount: Schema.NumberFromString, kind: Schema.String })).pipe(Column.exactStringEquality)
   })
   const filtered = Q.select({ data: docs.data }).pipe(
     Q.from(docs),
@@ -266,7 +266,7 @@ test("a transformed sibling leaves a renamed string discriminator intact", () =>
   const events = Table.make("mixed", {
     data: Column.json(Schema.Struct({ category: Schema.String, count: Schema.NumberFromString }).pipe(
       Schema.encodeKeys({ category: "stored_kind", count: "stored_count" })
-    ))
+    )).pipe(Column.exactStringEquality)
   })
   const filtered = Q.select({ data: events.data }).pipe(
     Q.from(events),
@@ -414,7 +414,9 @@ test("set operands preserve null-extension and whole-row predicate correlations"
   const difference = Q.except(first, second)
   expect(Schema.is(Q.resultSchema(difference))({ status: "closed", id: 2 })).toBe(false)
   const swapped = Q.select({ id: posts.id, status: posts.status }).pipe(Q.from(posts))
-  expect(() => Q.unionAll(base, swapped)).toThrow("same order")
+  const reordered = Q.unionAll(base, swapped)
+  expect(Pg.Renderer.make().render(reordered).sql).toContain('union all (select "posts"."status" as "status", "posts"."id" as "id"')
+  expect(Projection.compile(reordered).columns.map(c => c.dbType.kind)).toEqual(["text", "int"])
 })
 
 test("JSON constructors preserve the container and null-extend only fields from missing joins", () => {

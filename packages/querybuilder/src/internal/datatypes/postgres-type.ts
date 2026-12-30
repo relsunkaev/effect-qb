@@ -5,7 +5,12 @@ import type * as Expression from "../scalar.js"
 
 /** Resolve portable elements recursively, retaining explicit modifiers and custom names. */
 export const postgresColumnType = (dbType: Expression.DbType.Any, ddlType?: string): string => {
-  if (ddlType !== undefined && ddlType !== dbType.kind) return renderDbTypeName(ddlType)
+  if (ddlType !== undefined && ddlType !== dbType.kind) {
+    let base = dbType
+    while (isArray(base)) base = base.element
+    return renderDbTypeName(base.dialect === "standard" && base.kind === "datetime"
+      ? ddlType.replace(/^datetime\(/, "timestamp(") : ddlType)
+  }
   if (isArray(dbType)) return `${postgresColumnType(dbType.element)}[]`
   return renderDbTypeName(renderPortableDatatypeDdlType("postgres", dbType.kind) ?? dbType.kind)
 }

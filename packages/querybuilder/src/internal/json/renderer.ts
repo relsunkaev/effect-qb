@@ -1,4 +1,6 @@
 import type { SqlDialect } from "../dialect.js"
+import type * as Expression from "../scalar.js"
+import * as ExpressionAst from "../expression-ast.js"
 import * as JsonPath from "./path.js"
 
 export const unsupportedJsonFeature = (
@@ -16,6 +18,27 @@ export const unsupportedJsonFeature = (
     feature
   })
   throw error
+}
+
+// A guarded edit reads its input more than once. Bind computed documents
+// once so volatile inputs agree and chained edits grow linearly. DDL cannot
+// contain subqueries, and aggregates/windows must stay in their own scope.
+export const renderJsonDocument = (
+  base: Expression.Any,
+  document: string,
+  inline: boolean,
+  render: (document: string) => string
+): string => {
+  const node = (base as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
+  if (inline || node.kind === "column") return render(document)
+  // A new value can reference the outer query. Keep its table and column
+  // names visible even if the caller chose the same alias as the binding.
+  const outer = render("").toLowerCase()
+  let alias = "effect_qb_input"
+  let suffix = 0
+  while (outer.includes(alias)) alias = `effect_qb_input_${++suffix}`
+  const column = `${alias}_document`
+  return `(select ${render(column)} from (select ${document} as ${column} limit 1) as ${alias})`
 }
 
 export const extractJsonBase = (node: Record<string, unknown>): unknown =>
@@ -113,6 +136,11 @@ export const extractJsonKeys = (
 export const extractJsonValue = (node: Record<string, unknown>): unknown =>
   node.newValue ?? node.insert ?? node.right
 
+// SQL/JSON paths count backward from "last". PostgreSQL's -> and #>
+// operators use signed integers separately, as does SQLite's #- syntax.
+const relativeIndex = (index: number): string =>
+  index >= 0 ? String(index) : index === -1 ? "last" : `last-${Math.abs(index) - 1}`
+
 export const renderJsonPathSegment = (segment: JsonPath.AnySegment | string | number): string => {
   const renderKey = (value: string): string =>
     /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
@@ -122,17 +150,17 @@ export const renderJsonPathSegment = (segment: JsonPath.AnySegment | string | nu
     return renderKey(segment)
   }
   if (typeof segment === "number") {
-    return `[${segment}]`
+    return `[${relativeIndex(segment)}]`
   }
   switch (segment.kind) {
     case "key":
       return renderKey(segment.key)
     case "index":
-      return `[${segment.index}]`
+      return `[${relativeIndex(segment.index)}]`
     case "wildcard":
       return "[*]"
     case "slice":
-      return `[${segment.start ?? 0} to ${segment.end ?? "last"}]`
+      return `[${relativeIndex(segment.start ?? 0)} to ${relativeIndex(segment.end ?? -1)}]`
     case "descend":
       return ".**"
     default:

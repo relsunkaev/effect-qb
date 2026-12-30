@@ -10,3 +10,4 @@ export type {
   ProjectionOrigin,
   RowDecodeError
 } from "../internal/row-decoder.js"
+export { compileStrict, type StrictProjection, type StrictRendered } from "../internal/strict-projection.js"

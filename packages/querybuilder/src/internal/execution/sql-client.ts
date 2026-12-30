@@ -1,10 +1,13 @@
+import * as Context from "effect/Context"
+import * as Layer from "effect/Layer"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as SqlClient from "effect/sql/SqlClient"
 import type * as SqlError from "effect/sql/SqlError"
 import * as Stream from "effect/Stream"
 import { isBoundQuery } from "../compiler.js"
-import type { Driver, DriverResult } from "../executor.js"
+import type { StreamDriver } from "./driver.js"
+import type { DriverResult } from "../executor.js"
 import type { RenderedQuery } from "../renderer.js"
 import type { FlatRow } from "../row-decoder.js"
 import { inProducerStatement, postgresTransactionStream } from "./postgres-stream.js"
@@ -44,17 +47,72 @@ export const streamFromSqlClient = <Dialect extends string>(
 export const sqlClientDriver = <Dialect extends string>(
   dialect: Dialect,
   toResult?: (raw: unknown) => DriverResult
-): Driver<Dialect, SqlError.SqlError, SqlClient.SqlClient> => ({
+): StreamDriver<Dialect, SqlError.SqlError, SqlClient.SqlClient> => ({
   dialect,
+  streaming: dialect === "sqlite" ? "buffered" : "driver",
   execute,
   stream: streamFromSqlClient,
   ...(toResult && {
-    executeResult: (query: RenderedQuery<unknown, Dialect>) =>
-      transactionControl(query)
-        ? Effect.map(execute(query), toResult)
-        : Effect.flatMap(SqlClient.SqlClient, (sql) => {
-          const raw = sql.unsafe<FlatRow>(query.sql, [...query.params]).raw
-          return Effect.map(query.dialect === "postgres" ? inProducerStatement(raw) : raw, toResult)
+    executeResult: (query: RenderedQuery<unknown, Dialect>) => {
+      const kind = isBoundQuery(query) ? query.analysis.statement : undefined
+      if (kind !== "insert" && kind !== "update" && kind !== "delete" && kind !== "merge") {
+        return Effect.map(execute(query), rows => ({ rows }))
+      }
+      return Effect.flatMap(SqlClient.SqlClient, (sql) => {
+        const raw = sql.unsafe<FlatRow>(query.sql, [...query.params]).raw
+        return Effect.map(query.dialect === "postgres" ? inProducerStatement(raw) : raw, value => {
+          const result = toResult(value)
+          // MySQL supplies a sentinel insertId on non-insert headers.
+          if (kind === "insert" || result.insertId === undefined) return result
+          const { insertId, ...rest } = result
+          return rest
         })
+      })
+    }
   })
 })
+
+/** A client validated once when its layer is built. Client identity and
+ * compiler dialect both matter when promising incremental delivery. */
+export interface DialectClient<D extends string> {
+  readonly "effect-qb/Client": D
+}
+
+export interface ClientMismatch<D extends string> {
+  readonly _tag: "ClientMismatch"
+  readonly expected: D
+  readonly driver: string
+}
+
+export interface ClientLayer<D extends string>
+  extends Layer.Layer<DialectClient<D>, ClientMismatch<D>, SqlClient.SqlClient> {}
+
+export const dialectClient = <D extends "postgres" | "mysql" | "sqlite">(dialect: D) => {
+  const Client = Context.Service<DialectClient<D>, SqlClient.SqlClient>(`effect-qb/${dialect}/Client`)
+  const layer = Layer.effect(Client, Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    const actual = sql.onDialectOrElse({
+      pg: () => "postgres", mysql: () => "mysql", sqlite: () => "sqlite", orElse: () => undefined
+    })
+    if (actual !== dialect || (dialect === "postgres" && sql.driver !== "pg") ||
+      (dialect === "mysql" && sql.driver !== "mysql2")) {
+      return yield* Effect.fail({ _tag: "ClientMismatch", expected: dialect, driver: sql.driver } satisfies ClientMismatch<D>)
+    }
+    return sql
+  }))
+  const driver = (toResult?: (raw: unknown) => DriverResult): StreamDriver<D, SqlError.SqlError, DialectClient<D>> => {
+    const source = sqlClientDriver(dialect, toResult)
+    const provide = <A>(effect: Effect.Effect<A, SqlError.SqlError, SqlClient.SqlClient>) =>
+      Effect.flatMap(Client, sql => Effect.provideService(effect, SqlClient.SqlClient, sql))
+    return {
+      dialect,
+      streaming: dialect === "sqlite" ? "buffered" : "incremental",
+      execute: query => provide(source.execute(query)),
+      stream: query => Stream.unwrap(Effect.map(Client, sql =>
+        Stream.provideService(source.stream(query), SqlClient.SqlClient, sql))),
+      ...(source.executeResult && { executeResult: (query: RenderedQuery<unknown, D>) =>
+        provide(source.executeResult!(query)) })
+    }
+  }
+  return { layer, driver }
+}

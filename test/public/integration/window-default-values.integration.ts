@@ -77,3 +77,52 @@ test("nullable VALUES columns accept new defaults alongside exact literal column
   expect(valid({ raw: 3, exact: 8 })).toBe(false)
   expect(valid({ raw: "3", exact: 7 })).toBe(false)
 })
+
+const samples = Query.values([{ id: 1 }, { id: 2 }]).pipe(Query.as("samples"))
+const ordered = { orderBy: [{ value: samples.id }] } as const
+const range = { ...ordered, frame: { unit: "range", start: { preceding: 1 } } } as const
+const offsets = {
+  current: Query.lead(samples.id, { spec: ordered, offset: 0 }),
+  previous: Query.lag(samples.id, { spec: ordered, default: 0 })
+}
+
+test("PostgreSQL checks the current row, missing predecessor and legal empty frames", async () => {
+  const query = Query.select({
+    ...offsets,
+    nearby: Pg.Function.over(Query.count(samples.id), range),
+    peers: Pg.Function.over(Query.count(samples.id), { ...ordered, frame: { unit: "groups", start: "currentRow" } }),
+    empty: Pg.Function.over(Query.count(samples.id), {
+      ...ordered, frame: { unit: "rows", start: { preceding: 1 }, end: { preceding: 2 } }
+    })
+  }).pipe(Query.from(samples), Query.orderBy(samples.id))
+  const rows = await runPostgres(Pg.Executor.make().execute(query))
+  expect(rows.map(row => [row.current, row.previous, Number(row.nearby), Number(row.peers), Number(row.empty)]))
+    .toEqual([[1, 0, 1, 1, 0], [2, 1, 2, 1, 0]])
+  const valid = Schema.is(Query.resultSchema(query))
+  expect(rows.every(valid)).toBe(true)
+  expect(valid({ ...rows[0], previous: null })).toBe(false)
+  expect(valid({ ...rows[1], current: null })).toBe(false)
+})
+
+test("MySQL applies numeric RANGE offsets and non-null window defaults", async () => {
+  const query = Query.select({
+    ...offsets, nearby: Mysql.Function.over(Query.count(samples.id), range)
+  }).pipe(Query.from(samples), Query.orderBy(samples.id))
+  const rows = await runMysql(Mysql.Executor.make().execute(query))
+  expect(rows.map(row => [row.current, row.previous, Number(row.nearby)])).toEqual([[1, 0, 1], [2, 1, 2]])
+  expect(rows.every(Schema.is(Query.resultSchema(query)))).toBe(true)
+})
+
+test("MySQL preserves fractional RANGE keys in UNNEST and nested SELECTs before binding", async () => {
+  const data = Query.unnest({ n: [1.125, 2.25] }, "fractions")
+  const constant = Query.select({ n: Query.literal(3.5) }).pipe(Query.with("constant_key"))
+  const frame = { unit: "range", start: { preceding: 1 } } as const
+  const query = Query.select({
+    n: data.n, key: constant.n,
+    nearby: Mysql.Function.over(Query.count(data.n), { orderBy: [{ value: data.n }], frame }),
+    peers: Mysql.Function.over(Query.count(data.n), { orderBy: [{ value: constant.n }], frame })
+  }).pipe(Query.from(data), Query.crossJoin(constant), Query.orderBy(data.n))
+  const rows = await runMysql(Mysql.Executor.make().execute(query))
+  expect(rows.map(row => [row.n, row.key, Number(row.nearby), Number(row.peers)]))
+    .toEqual([[1.125, 3.5, 1, 2], [2.25, 3.5, 1, 2]])
+})

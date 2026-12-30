@@ -18,26 +18,37 @@ const ambiguousNumbers = {
   "MY-015144": ["ER_IB_MSG_FIL_STATE_MOVED_PREV", "ER_IB_MSG_FIL_STATE_MOVED_PREV_OR_HAS_DATADIR"],
 } as const
 
-type DescriptorRows = typeof groups.server & typeof groups.client & typeof groups.global
-export type MysqlErrorSymbol = keyof DescriptorRows
-type DescriptorRow = readonly [number: string, suffix: string, messageTemplate: string, sqlState?: string]
+type NumberedRows = typeof groups.client & typeof groups.global & typeof groups.server
+type LogRows = typeof groups.log
+type InnodbCodes = typeof groups.innodb
+type Rows = NumberedRows & LogRows
+export type MysqlErrorSymbol = keyof (Rows & InnodbCodes)
 
-type Group<Category extends MysqlErrorCategory, Rows extends Readonly<Record<string, DescriptorRow>>> = {
-  readonly [Symbol in keyof Rows]: {
-    readonly category: Category
-    readonly number: Rows[Symbol][0]
-    readonly symbol: Symbol
-    readonly sqlState: Rows[Symbol]["length"] extends 4
-      ? Rows[Symbol][3] : Category extends "server" ? "HY000" : undefined
-    readonly tag: `@mysql/${Category}/${Rows[Symbol][1]}`
-    readonly messageTemplate: Rows[Symbol][2]
+type CategoryOf<S> =
+  S extends keyof typeof groups.client ? "client" :
+  S extends keyof typeof groups.global ? "global" :
+  "server"
+
+type CatalogBySymbol = {
+  readonly [S in keyof Rows]: {
+    readonly category: CategoryOf<S>
+    readonly number: S extends keyof LogRows ? `MY-0${LogRows[S][0]}` : `${Rows[S][0]}`
+    readonly symbol: S
+    readonly sqlState: Rows[S]["length"] extends 4
+      ? Rows[S][3] : CategoryOf<S> extends "server" ? "HY000" : undefined
+    readonly tag: `@mysql/${CategoryOf<S>}/${Rows[S][1]}`
+    readonly messageTemplate: Rows[S][2]
+  }
+} & {
+  readonly [S in keyof InnodbCodes]: {
+    readonly category: "server"
+    readonly number: `MY-0${InnodbCodes[S]}`
+    readonly symbol: S
+    readonly sqlState: "HY000"
+    readonly tag: S extends `ER_IB_MSG_${infer Id}` ? `@mysql/server/ib-msg-${Id}` : never
+    readonly messageTemplate: "%s"
   }
 }
-
-type CatalogBySymbol =
-  & Group<"client", typeof groups.client>
-  & Group<"global", typeof groups.global>
-  & Group<"server", typeof groups.server>
 
 export type MysqlErrorDescriptor<Symbol extends MysqlErrorSymbol = MysqlErrorSymbol> = CatalogBySymbol[Symbol]
 export type MysqlErrorTag<Symbol extends MysqlErrorSymbol = MysqlErrorSymbol> = CatalogBySymbol[Symbol]["tag"]
@@ -46,41 +57,72 @@ type AmbiguousNumbers = typeof ambiguousNumbers
 type CatalogTuple<Symbols extends readonly MysqlErrorSymbol[]> = {
   readonly [Index in keyof Symbols]: MysqlErrorDescriptor<Symbols[Index]>
 }
+
+// Keep the key projections direct. A separate distributive conditional per
+// entry makes a lookup by number instantiate thousands of unnecessary types.
 type CatalogByNumber = {
-  readonly [Symbol in MysqlErrorSymbol as Exclude<DescriptorRows[Symbol][0], keyof AmbiguousNumbers>]:
-    readonly [MysqlErrorDescriptor<Symbol>]
+  readonly [S in keyof NumberedRows as `${NumberedRows[S][0]}`]: readonly [MysqlErrorDescriptor<S>]
+} & {
+  readonly [S in keyof LogRows as
+    `MY-0${LogRows[S][0]}` extends keyof AmbiguousNumbers ? never : `MY-0${LogRows[S][0]}`
+  ]: readonly [MysqlErrorDescriptor<S>]
+} & {
+  readonly [S in keyof InnodbCodes as
+    `MY-0${InnodbCodes[S]}` extends keyof AmbiguousNumbers ? never : `MY-0${InnodbCodes[S]}`
+  ]: readonly [MysqlErrorDescriptor<S>]
 } & {
   readonly [Number in keyof AmbiguousNumbers]: CatalogTuple<AmbiguousNumbers[Number]>
 }
 
-export type MysqlErrorNumber = DescriptorRows[MysqlErrorSymbol][0]
+export type MysqlErrorNumber =
+  | `${NumberedRows[keyof NumberedRows][0]}`
+  | `MY-0${LogRows[keyof LogRows][0] | InnodbCodes[keyof InnodbCodes]}`
 export type MysqlErrorDescriptorsByNumber<Number extends MysqlErrorNumber = MysqlErrorNumber> = CatalogByNumber[Number]
+
+type DescriptorRow = readonly [code: number, suffix: string, messageTemplate: string, sqlState?: string]
 
 const descriptor = (
   category: MysqlErrorCategory,
   symbol: string,
-  [number, suffix, messageTemplate, sqlState = category === "server" ? "HY000" : undefined]: DescriptorRow
+  number: string,
+  suffix: string,
+  messageTemplate: string,
+  sqlState: string | undefined = category === "server" ? "HY000" : undefined
 ) => ({ category, number, symbol, sqlState, tag: `@mysql/${category}/${suffix}`, messageTemplate })
 
 type RuntimeDescriptor = ReturnType<typeof descriptor>
 
+// The two public indexes retain their original deterministic enumeration order
+// even though the private data is grouped by number format.
+const ordered = <T>(entries: Record<string, T>) =>
+  Object.fromEntries(Object.keys(entries).sort().map((key) => [key, entries[key]!]))
+
 const indexCatalog = () => {
   const bySymbol: Record<string, RuntimeDescriptor> = {}
   const grouped: Record<string, RuntimeDescriptor[]> = {}
-  for (const category of ["client", "global", "server"] as const) {
-    const rows: Readonly<Record<string, DescriptorRow>> = groups[category]
+  const add = (entry: RuntimeDescriptor) => {
+    bySymbol[entry.symbol] = entry
+    const matches = grouped[entry.number] ??= []
+    matches.push(entry)
+  }
+  for (const group of ["client", "global", "server", "log"] as const) {
+    const rows: Readonly<Record<string, DescriptorRow>> = groups[group]
     for (const symbol of Object.keys(rows)) {
-      const entry = descriptor(category, symbol, rows[symbol]!)
-      bySymbol[symbol] = entry
-      const matches = grouped[entry.number] ??= []
-      matches.push(entry)
+      const [code, suffix, message, sqlState] = rows[symbol]!
+      const category = group === "log" ? "server" : group
+      const number = group === "log" ? `MY-0${code}` : String(code)
+      add(descriptor(category, symbol, number, suffix, message, sqlState))
     }
+  }
+  const innodb: Readonly<Record<string, number>> = groups.innodb
+  for (const symbol of Object.keys(innodb)) {
+    const id = symbol.slice("ER_IB_MSG_".length)
+    add(descriptor("server", symbol, `MY-0${innodb[symbol]}`, `ib-msg-${id}`, "%s"))
   }
   for (const [number, symbols] of Object.entries(ambiguousNumbers)) {
     grouped[number] = symbols.map((symbol) => bySymbol[symbol]!)
   }
-  const byNumber = Object.fromEntries(Object.keys(grouped).sort().map((number) => [number, grouped[number]!]))
-  return { bySymbol, byNumber }
+  return { bySymbol: ordered(bySymbol), byNumber: ordered(grouped) }
 }
 
 const { bySymbol, byNumber } = indexCatalog()

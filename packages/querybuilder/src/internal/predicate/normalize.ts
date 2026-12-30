@@ -49,15 +49,23 @@ type IsKnownLiteral<Value> =
 type LiteralEquality<Left, Right, NullSafe extends boolean> =
   false extends IsKnownLiteral<Left> | IsKnownLiteral<Right> ? UnknownTag<"eq:unknown"> :
   [NullSafe, null] extends [false, Left | Right] ? UnknownTag<"eq:null"> :
-  [Left] extends [Right] ? True : False
+  [Left] extends [Right] ? True : [Left, Right] extends [string, string] ? UnknownTag<"eq:collation"> : False
 
 type OrdinaryEquality<Key extends string, Value> =
   IsKnownLiteral<Value> extends false ? AtomFormula<StrictComparisonAtom<Key>> :
   Value extends null ? UnknownTag<"eq:null"> : AtomFormula<EqLiteralAtom<Key, ValueKey<Value>>>
 
-// Equality on a case-insensitive type proves presence but not the stored spelling.
+// Unknown collations may equate several spellings. Only a known exact
+// comparison justifies a literal fact about the stored string.
+type EqualitySource<Source extends Expression.Any> =
+  AstOf<Source> extends ExpressionAst.CollateNode ? never
+  : AstOf<Source> extends ExpressionAst.JsonAccessNode<any, infer Base> ? Base
+  : AstOf<Source> extends ExpressionAst.CastNode<infer Base> ? Base
+  : Source
+
 type ComparisonLiteral<Source extends Expression.Any, Value> = Value extends string
-  ? Expression.DbTypeOf<Source> extends { readonly exactStringEquality: false } ? string : Value
+  ? [EqualitySource<Source>] extends [never] ? string
+    : Expression.DbTypeOf<EqualitySource<Source>> extends { readonly exactStringEquality: true } ? Value : string
   : Value
 
 // IS DISTINCT FROM also accepts SQL NULL. Keep this branch visible when
@@ -178,7 +186,7 @@ type FormulaOfIn<
   : LiteralSetValuesOf<Values> extends infer ValueSet extends string
     ? [ValueSet] extends [never]
       ? OrFormulas<FormulaOfInValues<Left, Values>>
-      : string extends ComparisonLiteral<Left, ValueSet>
+      : string extends ComparisonLiteral<Left, Extract<ValueSet, `string:${string}`>>
         ? AtomFormula<StrictComparisonAtom<KnownKey<Left>>>
         : AtomFormula<LiteralSetAtom<KnownKey<Left>, ValueSet>>
     : OrFormulas<FormulaOfInValues<Left, Values>>

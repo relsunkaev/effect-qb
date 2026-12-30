@@ -2,7 +2,7 @@ import type { MysqlErrorDescriptor, MysqlErrorSymbol } from "./catalog.js"
 import { MysqlKnownErrorClass, type MysqlKnownErrorArgs, type MysqlKnownErrorBase } from "./types.js"
 
 export type KnownMysqlErrorBySymbol<Symbol extends MysqlErrorSymbol> =
-  Symbol extends MysqlErrorSymbol ? MysqlKnownErrorBase<Symbol> & {
+  Symbol extends unknown ? MysqlKnownErrorBase<Symbol> & {
     readonly messageTemplate: MysqlErrorDescriptor<Symbol>["messageTemplate"]
     readonly category: MysqlErrorDescriptor<Symbol>["category"]
     readonly documentedSqlState: MysqlErrorDescriptor<Symbol>["sqlState"]

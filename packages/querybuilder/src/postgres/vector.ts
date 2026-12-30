@@ -1,22 +1,21 @@
 import * as Schema from "effect/Schema"
+import type { IntegerInRange } from "../internal/literal-number.js"
 import { ddlType } from "../internal/column.js"
 import type { StoredJson } from "../internal/json/storage.js"
 import { normalizeDbValue } from "../internal/runtime/normalize.js"
 import * as Scalar from "../internal/scalar.js"
-import type { NonEmptyStringInput } from "../internal/table-options.js"
-import { qualify, type Qualified } from "./internal/schema-identifier.js"
+import { type IdentifierInput, qualify, type Qualified } from "./internal/schema-identifier.js"
 import { define, type Inputs, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
 import { binary } from "./operator.js"
 import { type as Pg, type DefinedType } from "./type.js"
 
 export interface Embedding<S extends string, N extends number | undefined = number | undefined>
-  extends DefinedType<Qualified<S, "vector">, Schema.Codec<readonly number[], string>> {
+  extends DefinedType<Qualified<S, "vector">, Schema.Codec<readonly number[], string>, "vector"> {
   readonly dimensions: N
 }
 
-type PositiveInteger<N extends number> = number extends N ? N
-  : `${N}` extends "0" | `-${string}` ? never : `${N}` extends `${bigint}` ? N : never
+type Dimension<N extends number> = N & (IntegerInRange<NoInfer<N>, 1, 16000> extends true ? unknown : never)
 
 type Length<A> = A extends readonly unknown[] ? A["length"]
   : A extends Scalar.Any ? Scalar.DbTypeOf<A> extends { readonly dimensions: infer N extends number } ? N : number
@@ -24,17 +23,15 @@ type Length<A> = A extends readonly unknown[] ? A["length"]
 
 type Operands<S extends string> = readonly [Embedding<S>, Embedding<S>]
 type Score = ReturnType<typeof Pg.float8> & StoredJson<number | "NaN" | "Infinity" | "-Infinity">
-type Pair<S extends string, Args extends readonly unknown[]> = Args & Inputs<Operands<S>, false> &
-  ([Length<Args[0]> & Length<Args[1]>] extends [0] ? never : unknown)
-type Distance<S extends string, Name extends string> = <const Args extends readonly unknown[]>(
-  ...args: Pair<S, Args>
-) => RoutineExpression<Args, Score, "propagate", false, true, Name, S, Operands<S>>
+type Distance<S extends string, Name extends string> = <const Args extends Inputs<Operands<S>, false>>(
+  ...args: Args & ([Length<Args[0]> & Length<Args[1]>] extends [0] ? never : unknown)
+) => RoutineExpression<Args, Score, "propagate", false, true, Name, S, Operands<S>, "vector", string, "immutable">
 
 export interface Vector<S extends string> {
   readonly type: () => Embedding<S, undefined>
   readonly column: {
     (): ReturnType<Embedding<S, undefined>["column"]>
-    <N extends number>(dimensions: N & PositiveInteger<N>): ReturnType<Embedding<S, N>["column"]>
+    <N extends number>(dimensions: Dimension<N>): ReturnType<Embedding<S, N>["column"]>
   }
   readonly l2Distance: Distance<S, "<->">
   readonly l1Distance: Distance<S, "<+>">
@@ -82,7 +79,7 @@ const length = (value: unknown) => {
 }
 
 const checked = <S extends string, Name extends string>(
-  run: Routine<Operands<S>, Score, "propagate", false, true, Name, S>
+  run: Routine<Operands<S>, Score, "propagate", false, true, Name, S, "vector", string, "immutable">
 ): Distance<S, Name> =>
   ((...args: Inputs<Operands<S>, false>) => {
     const a = length(args[0])
@@ -93,8 +90,8 @@ const checked = <S extends string, Name extends string>(
 
 /** Dense pgvector storage and nearest-neighbor operators, optionally schema-qualified. */
 export function make(): Vector<"">
-export function make<S extends string>(schema: NonEmptyStringInput<S>): Vector<S>
-export function make<S extends string = "">(schema?: S): Vector<S> {
+export function make<S extends string>(schema: IdentifierInput<S>): Vector<S>
+export function make<S extends string = "">(schema?: IdentifierInput<S>): Vector<S> {
   const witness = <N extends number | undefined>(dimensions: N): Embedding<S, N> => Object.assign(Pg.define({
     name: qualify(schema, "vector"),
     extension: "vector",
@@ -107,6 +104,7 @@ export function make<S extends string = "">(schema?: S): Vector<S> {
     ...(schema === undefined ? {} : { schema }),
     extension: "vector",
     readOnly: true,
+    volatility: "immutable",
     nullability: "propagate"
   } as const
   const operand: Embedding<S> = vector

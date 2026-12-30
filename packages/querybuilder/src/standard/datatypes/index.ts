@@ -1,12 +1,17 @@
-import { makeDatatypeModule, type DatatypeModule } from "../../internal/datatypes/define.js"
+import { makeDatatypeModule } from "../../internal/datatypes/define.js"
 import { encodeJson } from "../../internal/runtime/driver-value-mapping.js"
 import type * as Expression from "../../internal/scalar.js"
 import { standardDatatypeFamilies, standardDatatypeKinds } from "./spec.js"
 
 const baseDatatypes = makeDatatypeModule("standard", standardDatatypeKinds, standardDatatypeFamilies)
 
+// Keep the named type visible when query results are exported from a consumer.
+type StandardConstructors = Pick<typeof baseDatatypes, "custom"> & {
+  readonly [Kind in keyof typeof standardDatatypeKinds]: () => Expression.DbType.Standard<Kind>
+}
+
 const standardDatatypeModule = {
-  ...baseDatatypes
+  ...(baseDatatypes satisfies StandardConstructors)
 } as Record<string, (...args: readonly any[]) => Expression.DbType.Base<"standard", string>>
 
 type StandardUuidWitness = Expression.DbType.Base<"standard", "uuid"> & {
@@ -37,11 +42,7 @@ standardDatatypeModule.json = () => ({
 }) as StandardJsonWitness
 
 export const standardDatatypes = {
-  ...(standardDatatypeModule as DatatypeModule<
-    "standard",
-    typeof standardDatatypeKinds,
-    typeof standardDatatypeFamilies
-  > & {
+  ...(standardDatatypeModule as StandardConstructors & {
     readonly uuid: () => StandardUuidWitness
     readonly json: () => StandardJsonWitness
   })
