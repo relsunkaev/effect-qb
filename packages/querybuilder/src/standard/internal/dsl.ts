@@ -2466,7 +2466,7 @@ type MergeSourceNameConstraint<
     Selection,
     CoreQuery.ExtractRequired<Selection>,
     {},
-    CoreQuery.ExtractDialect<Selection> extends never ? Dialect : CoreQuery.ExtractDialect<Selection>,
+    CoreQuery.SelectDialect<Selection, Dialect>,
     never,
     never,
     CoreQuery.ExtractRequired<Selection>,

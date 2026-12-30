@@ -27,6 +27,21 @@ const clientSqlState: ClientError["documentedSqlState"] = undefined
 const invalidClientSqlState: ClientError["documentedSqlState"] = "HY000"
 void [clientSqlState, invalidClientSqlState]
 
+type SymbolErrors = Mysql.Errors.KnownMysqlErrorBySymbol<"ER_DUP_ENTRY" | "CR_ALREADY_CONNECTED" | "EE_BADCLOSE">
+const tags: ReadonlyArray<SymbolErrors["_tag"]> = [
+  "@mysql/server/dup-entry", "@mysql/client/already-connected", "@mysql/global/badclose"
+]
+// @ts-expect-error the symbol determines the category, even across a union
+const wrongCategory: SymbolErrors["_tag"] = "@mysql/global/dup-entry"
+declare const specific: SymbolErrors
+if (specific.symbol === "EE_BADCLOSE") {
+  const number: "4" = specific.number
+  const tag: "@mysql/global/badclose" = specific._tag
+  const asClass: Mysql.Errors.MysqlKnownErrorClass = specific
+  void [number, tag, asClass]
+}
+void [tags, wrongCategory]
+
 const normalized = Mysql.Errors.normalizeMysqlDriverError({
   code: "ER_DUP_ENTRY",
   errno: 1062,
@@ -37,7 +52,7 @@ const normalized = Mysql.Errors.normalizeMysqlDriverError({
 if (Mysql.Errors.hasSymbol(normalized, "ER_DUP_ENTRY")) {
   const tag: "@mysql/server/dup-entry" = normalized._tag
   const symbol: "ER_DUP_ENTRY" = normalized.symbol
-  const number: Mysql.Errors.MysqlErrorNumber = normalized.number
+  const number: "1062" = normalized.number
   void tag
   void symbol
   void number

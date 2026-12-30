@@ -149,8 +149,10 @@ export type ComparableGuard<
   NullDb extends Expression.DbType.Any,
   Operator extends string
 > = 0 extends (1 & Left) | (1 & Right) ? true
-  : DialectDbTypeOfInput<Left, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer LeftDb extends Expression.DbType.Any
-    ? DialectDbTypeOfInput<Right, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer RightDb extends Expression.DbType.Any
+  // Isolate database type inference for nested casts. The codec check
+  // still needs the original operands to distribute over literal unions.
+  : DialectDbTypeOfInput<NoInfer<Left>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer LeftDb extends Expression.DbType.Any
+    ? DialectDbTypeOfInput<NoInfer<Right>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> extends infer RightDb extends Expression.DbType.Any
       ? CanCompareDbTypes<LeftDb, RightDb, Dialect, Operator> extends true
         ? true
         : OperandCompatibilityError<Operator, LeftDb, RightDb, Dialect, "the same db type family">
@@ -187,21 +189,6 @@ export type ComparableInput<
     : EncodedComparison<Right, Left, Dialect, Operator> extends true ? Right
     : Guard
   : never
-
-export type ComparableArgs<
-  Left extends CoreQuery.ExpressionInput,
-  Right extends CoreQuery.ExpressionInput,
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any,
-  Operator extends string
-> = readonly [
-  left: Left,
-  right: Right & ComparableInput<NoInfer<Left>, NoInfer<Right>, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, Operator>
-]
 
 export type TextGuard<
   Value extends CoreQuery.ExpressionInput,
@@ -802,21 +789,18 @@ export type BinaryPredicateExpression<
     Expression.KindOf<DialectAsExpression<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>,
     Expression.KindOf<DialectAsExpression<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>>
   >
+> = BinaryResult<
+  ProfileBoolDb, Nullability, Aggregation, Kind,
+  DialectAsExpression<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
+  DialectAsExpression<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
+>
+
+type BinaryResult<
+  Db extends Expression.DbType.Any, Mode extends Expression.Nullability, Aggregation extends Expression.ScalarKind,
+  Kind extends ExpressionAst.BinaryKind, Left extends Expression.Any, Right extends Expression.Any
 > = AstBackedExpression<
-  boolean,
-  ProfileBoolDb,
-  Nullability,
-  DialectOfDialectInput<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb> | DialectOfDialectInput<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-  Aggregation,
-  CoreQuery.DependencyRecord<
-    RequiredFromDialectInput<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb> |
-    RequiredFromDialectInput<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
-  >,
-  ExpressionAst.BinaryNode<
-    Kind,
-    DialectAsExpression<Left, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>,
-    DialectAsExpression<Right, EngineDialect, ProfileTextDb, ProfileNumericDb, ProfileBoolDb, ProfileTimestampDb, ProfileNullDb>
-  >
+  boolean, Db, Mode, CoreQuery.DialectOf<Left | Right>, Aggregation, CoreQuery.DependenciesOf<Left | Right>,
+  ExpressionAst.BinaryNode<Kind, Left, Right>
 >
 
 export type SubqueryPredicateExpression<

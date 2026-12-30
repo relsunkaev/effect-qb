@@ -533,3 +533,11 @@ export type AssumeFactsFalse<
   Ctx extends PredicateContext,
   Formula extends PredicateFormula
 > = AnalyzeBranch<Ctx, Formula, "negative">
+
+// Only a known NULL or literal can disprove a join on column equality.
+export type UnconstrainedPresence<Ctx extends PredicateContext, Formula> =
+  [Formula] extends [TrueFormula | AtomFormula<EqColumnAtom<string, string>> | undefined]
+    ? [Ctx["nullKeys"] | LiteralKeys<Ctx["eqLiterals"]>] extends [never]
+      ? Ctx["contradiction"] extends false ? true : false
+      : false
+    : false

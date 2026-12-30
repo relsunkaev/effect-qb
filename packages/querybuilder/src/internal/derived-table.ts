@@ -121,11 +121,12 @@ type RecursiveRow<Value> = Value extends number ? number
   : Value extends object ? { readonly [K in keyof Value]: RecursiveRow<Value[K]> }
   : Value
 
+// Infer both projections before comparing the widened rows. Checking either
+// direction in isolation makes the checker expand a generic plan's entire AST.
 type CompatibleStep<Seed extends Plan.Any, Step extends Plan.Any> =
   NormalizeDialect<PlanDialectOf<Seed> | PlanDialectOf<Step>> extends SupportedDialect | "standard"
-    ? RecursiveRow<ProjectionRow<Step>> extends RecursiveRow<ProjectionRow<Seed>>
-      ? RecursiveRow<ProjectionRow<Seed>> extends RecursiveRow<ProjectionRow<Step>> ? unknown : never
-      : never
+    ? [RecursiveRow<ProjectionRow<Step>>, RecursiveRow<ProjectionRow<Seed>>] extends
+        [RecursiveRow<ProjectionRow<Seed>>, RecursiveRow<ProjectionRow<Step>>] ? unknown : never
     : never
 
 export interface RecursiveCteApi<Dialect extends string> {
@@ -137,7 +138,7 @@ export interface RecursiveCteApi<Dialect extends string> {
   <Seed extends Plan.Any, Alias extends string, Step extends Plan.Any>(
     seed: SetCompatiblePlan<Seed, Dialect>,
     alias: LiteralStringInput<Alias>,
-    step: (self: CteSource<Seed, Alias, RecursiveRow<ProjectionRow<Seed>>>) =>
+    step: (self: NoInfer<CteSource<Seed, Alias, RecursiveRow<ProjectionRow<Seed>>>>) =>
       Step & SetCompatiblePlan<Step, Dialect> & CompatibleStep<Seed, Step>
   ): CteSource<SetOperationResult<Seed, Step>, Alias>
 }

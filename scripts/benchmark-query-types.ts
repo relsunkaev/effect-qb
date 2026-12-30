@@ -48,6 +48,33 @@ const workloads = {
   twentyFourQueries: [...schema, ...queries]
 }
 
+// A match at the end requires all ancestors. A missing first match
+// rules out every descendant. Use aliases to exercise binding identity.
+const joinChain = () => [
+  ...imports,
+  'const nodes = Table.make("nodes", { id: Column.int(), parentId: Column.int(), title: Column.text() })',
+  ...Array.from({ length: 97 }, (_, i) => `const t${i} = Table.alias(nodes, "node${i}")`),
+  "const q0 = Query.select({ first: t1.title, last: t96.title }).pipe(Query.from(t0))",
+  ...Array.from({ length: 12 }, (_, group) => {
+    const start = group * 8
+    const joins = Array.from({ length: 8 }, (_, offset) => {
+      const i = start + offset
+      return `  Query.leftJoin(t${i + 1}, Query.eq(t${i}.id, t${i + 1}.parentId)),`
+    })
+    return `const q${start + 8} = q${start}.pipe(\n${joins.join("\n")}\n)`
+  }),
+  `const found = q96.pipe(Query.where(Query.isNotNull(t96.title)))
+const missing = q96.pipe(Query.where(Query.isNull(t1.id)))
+declare const present: Query.ResultRow<typeof found>
+declare const absent: Query.ResultRow<typeof missing>
+const first: string = present.first
+const last: null = absent.last
+// @ts-expect-error the first match is required
+const noFirst: null = present.first
+// @ts-expect-error the last match is impossible
+const hasLast: string = absent.last`
+]
+
 // Measure correlated subqueries that read the same CTE in a predicate and a projection.
 // The inferred schema must retain scalar-subquery nullability through a set operation.
 const nested = [...schema, `
@@ -89,6 +116,37 @@ const number${i}: number = item${i}.field23`
   "// @ts-expect-error the final nullable column is optional on insert",
   "const required: string = item0.field126"
 ]
+
+// Exercise both the direct column map and path-based alias validation.
+const wideProjection = () => [
+  ...imports,
+  'const products = Table.make("products", {',
+  ...Array.from({ length: 256 }, (_, i) =>
+    `  p${i}: ${i % 2 ? "Column.int()" : "Column.text().pipe(Column.nullable)"},`),
+  `})
+const flat = Query.select(products.columns).pipe(Query.from(products))
+const nested = Query.select({ product: products.columns }).pipe(Query.from(products))
+declare const a: Query.ResultRow<typeof flat>
+declare const b: Query.ResultRow<typeof nested>
+const id: number = a.p255
+const nestedId: number = b.product.p255
+// @ts-expect-error the nullable column stays nullable inside a nested projection
+const required: string = b.product.p254
+// @ts-expect-error an explicit alias collides with the last nested path
+Query.select({ product: products.columns, other: Query.as(products.p1, "product__p255") })`
+]
+
+const recursiveCte = [...imports, `
+import { Function as F } from "effect-qb"
+const sequence = Query.withRecursive(Query.select({ n: Query.literal(1) }), "seq", self =>
+  Query.select({ n: F.add(self.n, 1) }).pipe(Query.from(self), Query.where(Query.lt(self.n, 3)))
+)
+const read = Query.select({ n: sequence.n }).pipe(Query.from(sequence))
+declare const row: Query.ResultRow<typeof read>
+const value: number = row.n
+// @ts-expect-error recursion widens the literal to number and preserves its type
+const wrong: string = row.n
+`]
 
 // Each literal exercises exact row checking. Array.from in the measured
 // program would infer a single element type regardless of the batch size.
@@ -151,21 +209,25 @@ const declarationProject = async () => {
 const budgets: Record<string, { types: number; instantiations: number }> = {
   postgres: { types: 2000, instantiations: 500 },
   mysql: { types: 2000, instantiations: 500 },
-  schema: { types: 6500, instantiations: 16000 },
+  schema: { types: 4400, instantiations: 10200 },
   // Keep both four-join workloads within their 0.27.0 type and instantiation counts.
-  sixQueries: { types: 17688, instantiations: 105355 },
-  twentyFourQueries: { types: 30552, instantiations: 282449 },
-  composition: { types: 43000, instantiations: 180000 },
-  nested: { types: 26000, instantiations: 105000 },
-  errors: { types: 82000, instantiations: 72000 },
-  largeSchema: { types: 16000, instantiations: 195000 },
+  sixQueries: { types: 15000, instantiations: 78000 },
+  twentyFourQueries: { types: 27500, instantiations: 230000 },
+  joinChain: { types: 31000, instantiations: 340000 },
+  composition: { types: 32500, instantiations: 130000 },
+  nested: { types: 19000, instantiations: 80000 },
+  errors: { types: 9500, instantiations: 2100 },
+  wideProjection: { types: 15500, instantiations: 160000 },
+  recursiveCte: { types: 11000, instantiations: 37000 },
+  largeSchema: { types: 15000, instantiations: 140000 },
   deepJson: { types: 15000, instantiations: 58000 },
   bulkInsert: { types: 51000, instantiations: 20000 },
-  mutations: { types: 38000, instantiations: 135000 },
-  nestedCtes: { types: 26000, instantiations: 110000 },
+  mutations: { types: 17500, instantiations: 56000 },
+  nestedCtes: { types: 17500, instantiations: 91000 },
   // PublicName enumerates five instantiations per package entry.
   publicImports: { types: 1700, instantiations: 32 * 5 },
-  declarations: { types: 310000, instantiations: 905000 }
+  declarations: { types: 100000, instantiations: 430000 },
+  combined: { types: 205000, instantiations: 1100000 }
 }
 
 const checkBudget = (name: string, value: number, maximum: number) => {
@@ -205,6 +267,7 @@ try {
   await Bun.write(join(benchDir, "package.json"), '{"type":"module"}\n')
   console.log((await runCompiler([compiler, "--version"])).trim())
   const entries = Object.entries(workloads)
+  const combined: string[] = []
   if (values.extended) {
     entries.push(["composition", [await Bun.file("scripts/fixtures/query-composition-benchmark.ts").text()]])
     entries.push(["nested", nested])
@@ -216,6 +279,12 @@ try {
     entries.push(["nestedCtes", [await Bun.file("scripts/fixtures/nested-cte-benchmark.ts").text()]])
     entries.push(["publicImports", await publicImports()])
     entries.push(["declarations", await declarationProject()])
+    // Freeze the original 15 consumers in one program so they share types
+    // and imports. Keep newer stress tests out of that comparison.
+    for (const [name] of entries) combined.push(`${name}.ts`)
+    entries.push(["wideProjection", wideProjection()])
+    entries.push(["recursiveCte", recursiveCte])
+    entries.push(["joinChain", joinChain()])
   }
   if (values.check) {
     await checkIsolatedImports()
@@ -239,11 +308,15 @@ try {
       checkBudget(`${name} declaration bytes`, bytes, maximum)
     }
   }
+  const projects = entries.map(([name]) => ({ name, files: [`${name}.ts`] }))
+  if (values.extended) projects.push({ name: "combined", files: combined })
   for (const [name, source] of entries) {
+    await Bun.write(join(benchDir, `${name}.ts`), source.join("\n") + "\n")
+  }
+  for (const { name, files } of projects) {
     const project = `${name}.json`
     const emit = name === "declarations"
     const metrics = emit ? [...commonMetrics, "Emit time"] : commonMetrics
-    await Bun.write(join(benchDir, `${name}.ts`), source.join("\n") + "\n")
     await Bun.write(join(benchDir, project), JSON.stringify({
       compilerOptions: {
         target: "ESNext",
@@ -254,7 +327,7 @@ try {
         types: [],
         ...(emit ? { declaration: true, emitDeclarationOnly: true, outDir: "dist" } : { noEmit: true })
       },
-      files: [`./${name}.ts`]
+      files
     }))
     const samples: number[][] = []
     for (let i = 0; i < 5; i++) {

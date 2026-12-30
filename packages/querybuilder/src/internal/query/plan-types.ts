@@ -27,7 +27,7 @@ import type {
   GuaranteedSourceNamesInFacts,
   PredicateState
 } from "../predicate/analysis.js"
-import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext } from "../predicate/context.js"
+import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext, UnconstrainedPresence } from "../predicate/context.js"
 import type { FormulaOfPredicate } from "../predicate/normalize.js"
 import type { ColumnKey, ColumnKeyOfAst, PredicateKeyOfAst } from "../predicate/key.js"
 import type { PredicateFormula, TrueFormula } from "../predicate/formula.js"
@@ -512,6 +512,11 @@ type ExtractDialectRaw<Selection> = Selection extends Expression.Any
 /** Walks a selection tree and extracts the effective dialects referenced by its leaves. */
 export type ExtractDialect<Selection> = NormalizeDialect<Extract<ExtractDialectRaw<Selection>, string>>
 
+// The projection determines the dialect. Inferring it backwards from a
+// callback's return type would expand every possible dialect combination.
+export type SelectDialect<Selection, Default extends string> =
+  NoInfer<ExtractDialect<Selection> extends never ? Default : ExtractDialect<Selection>>
+
 /**
  * Minimal table-like shape required by `from(...)` and joins.
  *
@@ -540,10 +545,14 @@ type SourceWithColumns<Columns, Metadata> =
 export type SetOrigins<P extends Plan.Any> = P extends unknown
   ? FactsOfPlan<P> extends { readonly setOrigins: infer Origins extends Plan.Any } ? Origins : P
   : never
-type SourceProjection<P extends Plan.Any, Alias extends string, Output = ProjectionRow<P>> =
-  FactsOfPlan<P> extends { readonly setOrigins: infer Arm extends Plan.Any }
-    ? Arm extends unknown ? DerivedSelectionOf<SelectionOfPlan<Arm>, Alias, [], ProjectionRow<Arm>, never, Arm> : never
-    : DerivedSelectionOf<SelectionOfPlan<P>, Alias, [], Output, never, P>
+
+// Bind the whole plan before looking up the columns of individual set arms.
+type SourceProjection<Input extends Plan.Any, Alias extends string, Output = ProjectionRow<Input>> =
+  [Input] extends [infer P extends Plan.Any]
+    ? FactsOfPlan<P> extends { readonly setOrigins: infer Arm extends Plan.Any }
+      ? Arm extends unknown ? DerivedSelectionOf<SelectionOfPlan<Arm>, Alias, [], ProjectionRow<Arm>, never, Arm> : never
+      : DerivedSelectionOf<SelectionOfPlan<P>, Alias, [], Output, never, P>
+    : never
 
 /**
  * Wrapper returned by `as(subquery, alias)` for derived-table composition.
@@ -1157,12 +1166,18 @@ type HasDifferentPathForAlias<
     : never
   : never
 
+// Only paths sharing a SQL label can collide. Keep the original entries
+// in each bucket so union aliases still require an exact match.
+type ProjectionIndex<Entries> = {
+  [Entry in Entries as Entry extends { readonly alias: infer Alias extends string } ? Alias : never]: Entry
+}
+
 type DuplicateProjectionAliases<
   Entries,
-  AllEntries = Entries
+  Index = ProjectionIndex<Entries>
 > = Entries extends SelectionProjectionEntry<infer Alias, infer Path, any>
   ? string extends Alias ? never
-    : true extends HasDifferentPathForAlias<AllEntries, Alias, Path> ? Alias : never
+    : true extends HasDifferentPathForAlias<(Index & Record<string, unknown>)[Alias], Alias, Path> ? Alias : never
   : never
 
 type ProjectionAliasMismatches<Entries> =
@@ -1172,28 +1187,21 @@ type ProjectionAliasMismatches<Entries> =
         : SameProjectionAlias<Alias, ExpectedAlias> extends true ? never : Alias
     : never
 
-type DerivedProjectionDuplicateAliases<Selection> =
-  DuplicateProjectionAliases<SelectionProjectionEntries<Selection>>
-
-type DerivedProjectionAliasMismatches<Selection> =
-  ProjectionAliasMismatches<SelectionProjectionEntries<Selection>>
-
-type IsAny<Value> = 0 extends (1 & Value) ? true : false
-
-type IsBroadSelection<Selection> =
-  IsAny<Selection> extends true ? true :
-    unknown extends Selection ? true : false
-
-type DerivedProjectionIssues<Selection> =
-  IsBroadSelection<Selection> extends true
-    ? never
-    : | DerivedProjectionDuplicateAliases<Selection>
-      | DerivedProjectionAliasMismatches<Selection>
+// Flat, unaliased selections use the object keys as their SQL labels.
+type CheckedProjectionEntries<Selection> =
+  unknown extends Selection ? never
+  : [Selection] extends [Record<string, Expression.Any & { readonly [ProjectionAlias.TypeId]?: never }>] ? never
+  : SelectionProjectionEntries<Selection>
 
 export type SelectionProjectionDuplicateAliases<Selection> =
-  IsBroadSelection<Selection> extends true
-    ? never
-    : DuplicateProjectionAliases<SelectionProjectionEntries<Selection>>
+  DuplicateProjectionAliases<CheckedProjectionEntries<Selection>>
+
+type DerivedProjectionAliasMismatches<Selection> =
+  ProjectionAliasMismatches<CheckedProjectionEntries<Selection>>
+
+type DerivedProjectionIssues<Selection> =
+  | SelectionProjectionDuplicateAliases<Selection>
+  | DerivedProjectionAliasMismatches<Selection>
 
 export type SelectionProjectionAliasCollisionError<Selection> = Selection & {
   readonly __effect_qb_error__: "effect-qb: projection aliases must be unique"
@@ -1209,7 +1217,7 @@ export type DerivedSourceProjectionCompatibilityError<
   PlanValue extends Plan.Any
 > = PlanValue & {
   readonly __effect_qb_error__: "effect-qb: derived subqueries require unique path-based projection aliases"
-  readonly __effect_qb_duplicate_projection_aliases__: DerivedProjectionDuplicateAliases<SelectionOfPlan<PlanValue>>
+  readonly __effect_qb_duplicate_projection_aliases__: SelectionProjectionDuplicateAliases<SelectionOfPlan<PlanValue>>
   readonly __effect_qb_alias_mismatches__: DerivedProjectionAliasMismatches<SelectionOfPlan<PlanValue>>
   readonly __effect_qb_hint__: "Use unique nested selection paths and do not override projection aliases inside derived subqueries"
 }
@@ -1558,9 +1566,20 @@ type PresenceWitnessKeysOfSelection<Selection> = Selection extends Expression.An
       }[keyof Selection]
     : never
 
+// Read the unbound flags once. Constructing each bound column would also
+// instantiate brands and JSON navigation for fields the query never reads.
+type NonNullFieldNames<Fields extends Record<string, Expression.Any>> = {
+  [K in keyof Fields]-?: Expression.NullabilityOf<Fields[K]> extends "never" ? K : never
+}[keyof Fields] & string
+
 export type PresenceWitnessKeysOfSource<Source extends SourceLike> =
   Source extends TableLike<any, any>
-    ? PresenceWitnessKeysOfSelection<Source[typeof RowSet.TypeId]["selection"]>
+    ? Source[typeof Table.TypeId] extends {
+        readonly kind: "schema" | "alias"
+        readonly fields: infer Fields extends Record<string, Expression.Any>
+      }
+      ? ColumnKey<TableNameOf<Source>, NonNullFieldNames<Fields>>
+      : PresenceWitnessKeysOfSelection<Source[typeof RowSet.TypeId]["selection"]>
     : Source extends { readonly columns: infer Columns }
       ? PresenceWitnessKeysOfSelection<Columns>
       : never
@@ -1893,32 +1912,28 @@ type PresentFormulaOfSource<Source extends RowSet.AnySource> =
 type PresenceWitnessesOfSource<Source extends RowSet.AnySource> =
   NonNullable<Source["_presenceWitnesses"]>[number]
 
-type ImpliedSourceNamesFromRequired<
-  Available extends Record<string, RowSet.AnySource>,
-  Required extends string
-> = Extract<{
-  readonly [K in AvailableNames<Available>]:
-    K extends Required
-      ? PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Available[K]>>>>
-      : never
-}[AvailableNames<Available>], string>
+// Each ON clause implies a set of required sources. Walk those edges in
+// reverse when a missing source rules out the rows that depend on it.
+type ImpliedNames<Source extends RowSet.AnySource> =
+  PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Source>>>>
 
-type ExpandRequiredSourceNames<
-  Available extends Record<string, RowSet.AnySource>,
-  Required extends string
-> = ExpandRequiredSourceNamesStep<
-  Available,
-  Required,
-  Required | ImpliedSourceNamesFromRequired<Available, Required>
->
+type JoinDependencies<Available extends Record<string, RowSet.AnySource>> = {
+  [K in AvailableNames<Available>]: ImpliedNames<Available[K]>
+}
 
-type ExpandRequiredSourceNamesStep<
-  Available extends Record<string, RowSet.AnySource>,
-  Current extends string,
-  Next extends string
-> = [Exclude<Next, Current>] extends [never]
-  ? Current
-  : ExpandRequiredSourceNames<Available, Next>
+type JoinDependents<Available extends Record<string, RowSet.AnySource>> = {
+  [K in AvailableNames<Available> as ImpliedNames<Available[K]>]: K
+}
+
+// Keep the keys fixed across steps. Recomputing them from a reverse map
+// or scanning all joins on every step makes a long chain quadratic.
+type Reachable<
+  Edges extends Record<string, string>,
+  Pending extends string,
+  Seen extends string = never,
+  Names extends keyof Edges = keyof Edges
+> = [Pending] extends [never] ? Seen
+  : Reachable<Edges, Exclude<Edges[Extract<Names, Pending>], Pending | Seen>, Pending | Seen, Names>
 
 type DirectlyAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
@@ -1935,46 +1950,32 @@ type DirectlyAbsentSourceNames<
         : Extract<PresenceWitnessesOfSource<Available[K]>, KnownGuaranteedNullKeys<Facts>> extends never ? never : K
 }[AvailableNames<Available>], string>
 
-type ImpliedAbsentSourceNames<
-  Available extends Record<string, RowSet.AnySource>,
-  Absent extends string
-> = Extract<{
-  readonly [K in AvailableNames<Available>]:
-    Extract<PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Available[K]>>>>, Absent> extends never
-      ? never
-      : K
-}[AvailableNames<Available>], string>
-
+// Most queries never rule out a source. Build the reverse index only
+// when the filter can prove at least one source is absent.
 type ExpandAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
-  Current extends string
-> = [Current] extends [never] ? never : ExpandAbsentSourceNamesStep<
-  Available,
-  Current,
-  Current | ImpliedAbsentSourceNames<Available, Current>
->
-
-type ExpandAbsentSourceNamesStep<
-  Available extends Record<string, RowSet.AnySource>,
-  Current extends string,
-  Next extends string
-> = [Exclude<Next, Current>] extends [never]
-  ? Current
-  : ExpandAbsentSourceNames<Available, Next>
+  Absent extends string
+> = [Absent] extends [never] ? never : Reachable<JoinDependents<Available>, Absent>
 
 type AbsentSourceNamesInScope<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
-> = ExpandAbsentSourceNames<Available, DirectlyAbsentSourceNames<Available, Assumptions, Facts>>
+> = ExpandAbsentSourceNames<Available,
+  [KnownGuaranteedNullKeys<Facts>] extends [never]
+    ? UnconstrainedPresence<FactsOfFormula<Assumptions>, Available[keyof Available]["_presentFormula"]> extends true
+      ? never
+      : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
+    : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
+>
 
 type RequiredSourceNamesInScope<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = Exclude<
-  ExpandRequiredSourceNames<
-    Available,
+  Reachable<
+    JoinDependencies<Available>,
     ExplicitlyRequiredSourceNames<Available> | KnownGuaranteedSourceNames<Facts>
   >,
   AbsentSourceNamesInScope<Available, Assumptions, Facts>

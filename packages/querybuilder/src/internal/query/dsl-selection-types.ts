@@ -134,10 +134,12 @@ export type ReturningApi = <const Input extends object>(
   selection: ReturningSelection<Input>
 ) => ReturningModifier<ReturningShape<Input>>
 
+// The incoming plan and clause arguments determine each modifier's result.
+// Inferring back through a pipe callback would revisit all earlier clauses.
 export interface ReturningModifier<Selection extends CoreQuery.SelectionShape> {
   <PlanValue extends CoreQuery.Plan.Any>(
     plan: ReturningInputPlan<PlanValue>
-  ): ReturningResult<PlanValue, Selection>
+  ): NoInfer<ReturningResult<PlanValue, Selection>>
 }
 
 export type ReturningInputPlan<PlanValue extends CoreQuery.Plan.Any> = PlanValue & RequireMutationStatement<PlanValue>
@@ -195,7 +197,7 @@ export type GroupByResult<PlanValue extends CoreQuery.Plan.Any, Values extends r
 export interface GroupByModifier<Values extends readonly CoreQuery.GroupByInput[]> {
   <PlanValue extends CoreQuery.Plan.Any>(
     plan: SelectInputPlan<PlanValue, Values>
-  ): GroupByResult<PlanValue, Values>
+  ): NoInfer<GroupByResult<PlanValue, Values>>
 }
 
 export type PredicateInputPlan<
@@ -235,7 +237,7 @@ export type PredicateResult<
 export interface PredicateModifier<Clause extends "where" | "having", Predicate extends Expression.Any> {
   <PlanValue extends CoreQuery.Plan.Any>(
     plan: PredicateInputPlan<PlanValue, Clause, Predicate>
-  ): PredicateResult<PlanValue, Predicate, Clause>
+  ): NoInfer<PredicateResult<PlanValue, Predicate, Clause>>
 }
 
 export type WhereApi<
@@ -258,19 +260,20 @@ export type FromApi<EngineDialect extends string, MutationTable extends Table.An
 export type JoinInputPlan<
   Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
   Predicate extends CoreQuery.PredicateInput = never
-> =
-  Input & ([Input] extends [infer PlanValue extends CoreQuery.Plan.Any]
-    ? (CoreQuery.StatementOfPlan<PlanValue> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
-        ? unknown : never) &
-      (keyof CoreQuery.AvailableOfPlan<PlanValue> extends never ? never : unknown) &
-      (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<PlanValue>> extends never ? unknown : never) &
-      SourceRequirementConstraint<PlanValue, Source> &
-      SourceDialectConstraint<Source, Dialect> &
-      CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<PlanValue> | CoreQuery.SourceNameOf<Source>> &
-      ([JoinIssue<
-        Predicate, CoreQuery.AvailableOfPlan<PlanValue>[keyof CoreQuery.AvailableOfPlan<PlanValue>]["_boundTable"]
-      >] extends [never] ? unknown : never)
-    : never)
+> = Input &
+  (CoreQuery.StatementOfPlan<Input> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
+    ? unknown : never) &
+  (keyof CoreQuery.AvailableOfPlan<Input> extends never ? never : unknown) &
+  (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<Input>> extends never ? unknown : never) &
+  SourceRequirementConstraint<Input, Source> &
+  SourceDialectConstraint<Source, Dialect> &
+  CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<Input> | CoreQuery.SourceNameOf<Source>> &
+  ([JoinIssue<Predicate, JoinBindings<CoreQuery.AvailableOfPlan<Input>, Predicate>>] extends [never] ? unknown : never)
+
+// A predicate can refer to the new source and correlated outer columns. Only
+// validate dependencies bound here. Missing names remain outstanding.
+type JoinBindings<Available extends Record<string, import("../row-set.js").AnySource>, Predicate> =
+  Predicate extends Expression.Any ? Available[keyof Available & CoreQuery.DependenciesOf<Predicate>]["_boundTable"] : never
 
 type JoinRequirements<PlanValue extends CoreQuery.Plan.Any, Source> =
   | CoreQuery.PlanRequirements<PlanValue>
@@ -306,7 +309,7 @@ export type CrossJoinResult<PlanValue extends CoreQuery.Plan.Any, Source extends
 export type CrossJoinPlan<Dialect extends string, Source extends CoreQuery.SourceLike> =
   <PlanValue extends CoreQuery.Plan.Any>(
     plan: JoinInputPlan<PlanValue, Source, Dialect>
-  ) => CrossJoinResult<PlanValue, Source>
+  ) => NoInfer<CrossJoinResult<PlanValue, Source>>
 
 export type CrossJoinApi<Dialect extends string> = <Source extends CoreQuery.SourceLike>(
   table: Source
@@ -378,13 +381,13 @@ export type JoinPlan<
   Predicate extends CoreQuery.PredicateInput
 > = <PlanValue extends CoreQuery.Plan.Any>(
   plan: JoinInputPlan<PlanValue, Source, Dialect, Predicate>
-) => JoinResult<PlanValue, Kind,
+) => NoInfer<JoinResult<PlanValue, Kind,
   // Resolve a lateral source against the input scope before the join can
   // extend it with NULLs. Ordinary tables already carry their witnesses.
   Source extends { readonly kind: "lateral"; readonly columns: infer Columns }
     ? Source & { readonly [ClauseTableTypeId]: CoreQuery.LateralWitnessKeys<Columns, PlanValue> }
     : Source,
-  DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
+  DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>>
 
 export type JoinApi<
   Dialect extends string,
@@ -453,7 +456,7 @@ export type OrderingResult<PlanValue extends CoreQuery.Plan.Any, Clause extends 
 export interface OrderingModifier<Clause extends "orderBy" | "limit" | "offset", Dialect extends string, Value extends Expression.Any> {
   <PlanValue extends CoreQuery.Plan.Any>(
     plan: OrderingInputPlan<PlanValue, Clause, Dialect>
-  ): OrderingResult<PlanValue, Clause, Value>
+  ): NoInfer<OrderingResult<PlanValue, Clause, Value>>
 }
 
 export type OrderByApi<
