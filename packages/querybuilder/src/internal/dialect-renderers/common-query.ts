@@ -16,8 +16,8 @@ import { renderNestedQuery, renderSqliteOperand } from "./query-scope.js"
 import { quoteColumn } from "./source-context.js"
 import { postgresParameterType } from "../datatypes/postgres-type.js"
 
-const selectionProjections = (fields: readonly FlattenedProjection[]): readonly Projection[] =>
-  fields.map(({ path, alias, presence }) => presence ? { path, alias, presence } : { path, alias })
+const projectionOf = ({ path, alias, presence }: FlattenedProjection): Projection =>
+  presence ? { path, alias, presence } : { path, alias }
 
 export const renderSetQuery: SqlDialect["renderQueryAst"] = (ast, state, dialect) => {
   // Set comparison and deduplication must see database-native values. An
@@ -33,7 +33,7 @@ export const renderSetQuery: SqlDialect["renderQueryAst"] = (ast, state, dialect
     parts.push(entry.kind + (entry.all ? " all" : ""), operand(entry.query as Query.Plan.Any))
   }
   const sql = parts.join(" ")
-  const projections = selectionProjections(flattenSelection(ast.select))
+  const projections = flattenSelection(ast.select).map(projectionOf)
   if (state.projection === "server") return { sql, projections }
 
   // The result aliases are already resolved and must bypass physical casing.
@@ -307,59 +307,52 @@ export const renderSelectionList = (
 ): RenderedAst => {
   const flattened = flattenSelection(ast.select)
   validateGrouping(ast, flattened)
-  const projections = selectionProjections(flattened)
-  const sql = flattened.map(({ expression, alias }) => {
-    const value = renderProjectedExpression(expression, state, dialect, state.projection === "server" ? undefined : "client")
+  const projections: Projection[] = []
+  const client = state.projection !== "server"
+  let sql = ""
+  for (const field of flattened) {
+    projections.push(projectionOf(field))
+    const { expression, alias } = field
+    const value = renderProjectedExpression(expression, state, dialect, client ? "client" : undefined)
     // Driver transport belongs only at the result boundary. Derived columns,
     // views and insert-select rows must retain database-native values.
-    const selected = state.projection === "server" ? value
-      : renderSelectSql(value, expressionDriverContext(expression, state, dialect))
-    return `${selected} as ${dialect.quoteIdentifier(alias)}`
-  }).join(", ")
-  return {
-    sql,
-    projections
+    const selected = client ? renderSelectSql(value, expressionDriverContext(expression, state, dialect)) : value
+    if (sql) sql += ", "
+    sql += selected + " as " + dialect.quoteIdentifier(alias)
   }
+  return { sql, projections }
 }
 
 export const renderSelectClauses = (
-  ast: QueryAst.Ast<Record<string, unknown>, any, QueryAst.QueryStatement>,
+  ast: StatementAst,
   state: RenderState,
   dialect: SqlDialect
-): readonly string[] => {
-  const clauses: string[] = []
+): string => {
+  let sql = ""
   if (ast.from) {
-    clauses.push(`from ${dialect.renderSourceReference(ast.from.source, ast.from.tableName, ast.from.baseTableName, state, dialect)}`)
+    sql += " from " + dialect.renderSourceReference(ast.from.source, ast.from.tableName, ast.from.baseTableName, state, dialect)
   }
   for (const join of ast.joins) {
     const source = dialect.renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)
-    clauses.push(
-      join.kind === "cross"
-        ? `cross join ${source}`
-        : `${join.kind} join ${source} on ${dialect.renderExpression(join.on!, state, dialect)}`
-    )
+    sql += ` ${join.kind} join ${source}`
+    if (join.kind !== "cross") sql += " on " + dialect.renderExpression(join.on!, state, dialect)
   }
-  if (ast.where.length > 0) {
-    clauses.push(`where ${ast.where.map((entry: QueryAst.WhereClause) => dialect.renderExpression(entry.predicate, state, dialect)).join(" and ")}`)
+  for (let i = 0; i < ast.where.length; i++) {
+    sql += (i ? " and " : " where ") + dialect.renderExpression(ast.where[i]!.predicate, state, dialect)
   }
-  if (ast.groupBy.length > 0) {
-    clauses.push(`group by ${ast.groupBy.map((value: QueryAst.Ast["groupBy"][number]) => dialect.renderExpression(value, state, dialect)).join(", ")}`)
+  for (let i = 0; i < ast.groupBy.length; i++) {
+    sql += (i ? ", " : " group by ") + dialect.renderExpression(ast.groupBy[i]!, state, dialect)
   }
-  if (ast.having.length > 0) {
-    clauses.push(`having ${ast.having.map((entry: QueryAst.HavingClause) => dialect.renderExpression(entry.predicate, state, dialect)).join(" and ")}`)
+  for (let i = 0; i < ast.having.length; i++) {
+    sql += (i ? " and " : " having ") + dialect.renderExpression(ast.having[i]!.predicate, state, dialect)
   }
-  if (ast.orderBy.length > 0) {
-    clauses.push(`order by ${ast.orderBy.map((entry: QueryAst.OrderByClause) => `${dialect.renderExpression(entry.value, state, dialect)} ${entry.direction}`).join(", ")}`)
+  for (let i = 0; i < ast.orderBy.length; i++) {
+    const item = ast.orderBy[i]!
+    sql += (i ? ", " : " order by ") + dialect.renderExpression(item.value, state, dialect) + " " + item.direction
   }
-  if (ast.limit) {
-    clauses.push(`limit ${dialect.renderExpression(ast.limit, state, dialect)}`)
-  } else if (ast.offset && dialect.name === "mysql") {
-    clauses.push("limit 18446744073709551615")
-  } else if (ast.offset && dialect.name === "sqlite") {
-    clauses.push("limit -1")
-  }
-  if (ast.offset) {
-    clauses.push(`offset ${dialect.renderExpression(ast.offset, state, dialect)}`)
-  }
-  return clauses
+  if (ast.limit) sql += " limit " + dialect.renderExpression(ast.limit, state, dialect)
+  else if (ast.offset && dialect.name === "mysql") sql += " limit 18446744073709551615"
+  else if (ast.offset && dialect.name === "sqlite") sql += " limit -1"
+  if (ast.offset) sql += " offset " + dialect.renderExpression(ast.offset, state, dialect)
+  return sql
 }

@@ -14,26 +14,21 @@ export const isJsonb = (dbType: Expression.DbType.Any): boolean =>
   isDomain(dbType) ? isJsonb(dbType.base)
     : dbType.kind === "jsonb" || ("variant" in dbType && dbType.variant === "jsonb")
 
-export const expectValueExpression = (
-  _functionName: string,
-  value: unknown
-): Expression.Any => value as Expression.Any
+export const comparisonOperators = {
+  eq: "=", neq: "<>", lt: "<", lte: "<=", gt: ">", gte: ">="
+} as const
 
-export const expectBinaryExpressions = (
-  _functionName: string,
-  left: unknown,
-  right: unknown
-): readonly [Expression.Any, Expression.Any] => [left as Expression.Any, right as Expression.Any]
+const postgresRegex = {
+  regexMatch: "~", regexIMatch: "~*", regexNotMatch: "!~", regexNotIMatch: "!~*"
+} as const
 
 export const renderBinaryExpression = (
-  functionName: string,
   operator: string,
-  left: unknown,
-  right: unknown,
+  leftExpression: Expression.Any,
+  rightExpression: Expression.Any,
   state: RenderState,
   dialect: SqlDialect
 ): string => {
-  const [leftExpression, rightExpression] = expectBinaryExpressions(functionName, left, right)
   return `(${dialect.renderExpression(leftExpression, state, dialect)} ${operator} ${dialect.renderExpression(rightExpression, state, dialect)})`
 }
 
@@ -104,9 +99,11 @@ export const renderCommonExpression = (
           : !source.projected?.has(ast)))) {
         throw new TypeError(`Column '${ast.tableName}.${ast.columnName}' does not belong to the bound table`)
       }
-      return state.rowLocalColumns || ast.tableName.length === 0
-        ? quoteColumn(ast.columnName, state, dialect, ast.tableName)
-        : `${dialect.quoteIdentifier(casedTableReferenceName(ast.tableName, state))}.${quoteColumn(ast.columnName, state, dialect, ast.tableName)}`
+      const prefix = state.rowLocalColumns || !ast.tableName ? "" :
+        dialect.quoteIdentifier(source?.tableName ?? Casing.applyCategory(state.casing, "tables", ast.tableName)) + "."
+      const name = source ? source.columns.get(ast.columnName) ?? ast.columnName :
+        Casing.applyCategory(state.casing, "columns", ast.columnName)
+      return prefix + dialect.quoteIdentifier(name)
     }
     case "parameter":
     case "literal":
@@ -131,29 +128,47 @@ export const renderCommonExpression = (
       }
       return renderCustomSql(ast, state, dialect, dialect.renderExpression)
     case "eq":
-      return renderBinaryExpression("eq", "=", ast.left, ast.right, state, dialect)
     case "neq":
-      return renderBinaryExpression("neq", "<>", ast.left, ast.right, state, dialect)
     case "lt":
-      return renderBinaryExpression("lt", "<", ast.left, ast.right, state, dialect)
     case "lte":
-      return renderBinaryExpression("lte", "<=", ast.left, ast.right, state, dialect)
     case "gt":
-      return renderBinaryExpression("gt", ">", ast.left, ast.right, state, dialect)
     case "gte":
-      return renderBinaryExpression("gte", ">=", ast.left, ast.right, state, dialect)
+      return renderBinaryExpression(comparisonOperators[ast.kind], ast.left, ast.right, state, dialect)
     case "like":
-      return renderBinaryExpression("like", "like", ast.left, ast.right, state, dialect)
+      return renderBinaryExpression("like", ast.left, ast.right, state, dialect)
+    case "ilike":
+      return dialect.name === "postgres"
+        ? renderBinaryExpression("ilike", ast.left, ast.right, state, dialect)
+        : `(lower(${dialect.renderExpression(ast.left, state, dialect)}) like lower(${dialect.renderExpression(ast.right, state, dialect)}))`
+    case "regexMatch":
+    case "regexIMatch":
+    case "regexNotMatch":
+    case "regexNotIMatch": {
+      if (dialect.name === "standard") throw new Error("Unsupported standard regular-expression predicates")
+      if (dialect.name === "sqlite") throw new Error("Unsupported sqlite regex operator")
+      const operator = dialect.name === "postgres" ? postgresRegex[ast.kind]
+        : ast.kind === "regexNotMatch" || ast.kind === "regexNotIMatch" ? "not regexp" : "regexp"
+      return renderBinaryExpression(operator, ast.left, ast.right, state, dialect)
+    }
+    case "isDistinctFrom":
+    case "isNotDistinctFrom": {
+      const distinct = ast.kind === "isDistinctFrom"
+      if (dialect.name === "mysql") {
+        const equal = renderBinaryExpression("<=>", ast.left, ast.right, state, dialect)
+        return distinct ? `(not ${equal})` : equal
+      }
+      return renderBinaryExpression(distinct ? "is distinct from" : "is not distinct from", ast.left, ast.right, state, dialect)
+    }
     case "isNull":
-      return `(${dialect.renderExpression(expectValueExpression("isNull", ast.value), state, dialect)} is null)`
+      return `(${dialect.renderExpression(ast.value, state, dialect)} is null)`
     case "isNotNull":
-      return `(${dialect.renderExpression(expectValueExpression("isNotNull", ast.value), state, dialect)} is not null)`
+      return `(${dialect.renderExpression(ast.value, state, dialect)} is not null)`
     case "not":
-      return `(not ${dialect.renderExpression(expectValueExpression("not", ast.value), state, dialect)})`
+      return `(not ${dialect.renderExpression(ast.value, state, dialect)})`
     case "upper":
-      return `upper(${dialect.renderExpression(expectValueExpression("upper", ast.value), state, dialect)})`
+      return `upper(${dialect.renderExpression(ast.value, state, dialect)})`
     case "lower":
-      return `lower(${dialect.renderExpression(expectValueExpression("lower", ast.value), state, dialect)})`
+      return `lower(${dialect.renderExpression(ast.value, state, dialect)})`
     case "count":
     case "max":
     case "min":
@@ -181,7 +196,7 @@ export const renderCommonExpression = (
     case "scalarSubquery":
       return `(${renderSubqueryExpressionPlan(ast.plan, state, dialect)})`
     case "inSubquery":
-      return `(${dialect.renderExpression(expectValueExpression("inSubquery", ast.left), state, dialect)} in (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
+      return `(${dialect.renderExpression(ast.left, state, dialect)} in (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
   }
   throw new Error("Unsupported expression for SQL rendering")
 }

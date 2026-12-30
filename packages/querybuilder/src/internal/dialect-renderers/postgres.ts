@@ -1,7 +1,7 @@
 import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
 import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource, validateGrouping } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
-import { isJsonb, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
+import { isJsonb, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, comparisonOperators, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isDomain, isArray, hasSubtype } from "../datatypes/guards.js"
 
@@ -278,14 +278,12 @@ const renderNumericExpression = (
 }
 
 const renderNumericBinaryExpression = (
-  functionName: string,
   operator: string,
-  left: unknown,
-  right: unknown,
+  leftExpression: Expression.Any,
+  rightExpression: Expression.Any,
   state: RenderState,
   dialect: SqlDialect
 ): string => {
-  const [leftExpression, rightExpression] = expectBinaryExpressions(functionName, left, right)
   return `(${renderNumericExpression(leftExpression, state, dialect)} ${operator} ${renderNumericExpression(rightExpression, state, dialect)})`
 }
 
@@ -506,7 +504,7 @@ const renderJsonExpression = (
   dialect: SqlDialect
 ): string | undefined => {
   const kind = typeof ast.kind === "string" ? ast.kind : undefined
-  if (!kind) {
+  if (!kind?.startsWith("json")) {
     return undefined
   }
 
@@ -921,24 +919,19 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       const rendered = renderSelectionList(ast, state, dialect)
       projections = rendered.projections
       const selectList = rendered.sql.length > 0 ? ` ${rendered.sql}` : ""
-      const clauses = [
-        ast.distinctOn && ast.distinctOn.length > 0
-          ? `select distinct on (${ast.distinctOn.map((value) => renderExpression(value, state, dialect)).join(", ")})${selectList}`
-          : `select${ast.distinct ? " distinct" : ""}${selectList}`
-      ]
+      sql = ast.distinctOn && ast.distinctOn.length > 0
+        ? `select distinct on (${ast.distinctOn.map((value) => renderExpression(value, state, dialect)).join(", ")})${selectList}`
+        : `select${ast.distinct ? " distinct" : ""}${selectList}`
       if (dialect.name === "standard" && ast.joins.some((join) => join.kind === "full")) {
         throw new Error("Unsupported standard full join")
       }
-      clauses.push(...renderSelectClauses(ast, state, dialect))
+      sql += renderSelectClauses(ast, state, dialect)
       if (ast.lock) {
         if (dialect.name === "standard") {
           throw new Error("Unsupported standard row locking")
         }
-        clauses.push(
-          `${renderSelectLockMode(ast.lock.mode)}${ast.lock.nowait ? " nowait" : ""}${ast.lock.skipLocked ? " skip locked" : ""}`
-        )
+        sql += ` ${renderSelectLockMode(ast.lock.mode)}${ast.lock.nowait ? " nowait" : ""}${ast.lock.skipLocked ? " skip locked" : ""}`
       }
-      sql = clauses.join(" ")
       break
     }
     case "set":
@@ -1397,14 +1390,9 @@ const renderExpressionSql = (
   dialect: SqlDialect,
   mapArrayItem?: PostgresArrayMapping
 ): string => {
-  const rawAst = (expression as Expression.Any & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.Any
-  })[ExpressionAst.TypeId] as ExpressionAst.Any | Record<string, unknown>
-  const jsonSql = renderJsonExpression(expression, rawAst as Record<string, unknown>, state, dialect)
-  if (jsonSql !== undefined) {
-    return jsonSql
-  }
-  const ast = rawAst as ExpressionAst.Any
+  const ast = expressionNode(expression)
+  const jsonSql = renderJsonExpression(expression, ast as unknown as Record<string, unknown>, state, dialect)
+  if (jsonSql !== undefined) return jsonSql
   // Apply transport at the result boundary, never in a CTE, predicate, or
   // ORDER BY. Keep windows and aggregates in their original query scope.
   if (mapArrayItem && (ast.kind === "coalesce" || ast.kind === "case")) {
@@ -1436,15 +1424,6 @@ const renderExpressionSql = (
     }
     return mapArray(renderExpressionSql(expression, state, dialect), mapArrayItem)
   }
-  const renderComparisonOperator = (operator: unknown): "=" | "<>" | "<" | "<=" | ">" | ">=" =>
-    ({
-      eq: "=",
-      neq: "<>",
-      lt: "<",
-      lte: "<=",
-      gt: ">",
-      gte: ">="
-    } as const)[operator as "eq" | "neq" | "lt" | "lte" | "gt" | "gte"]!
   const renderCollation = (collation: unknown): string => {
     return (collation as readonly string[]).map((segment) => dialect.quoteIdentifier(segment)).join(".")
   }
@@ -1463,9 +1442,9 @@ const renderExpressionSql = (
       return `cast(${sql}${element ? "::pg_catalog.text[]" : ""} as ${postgresParameterType(db)})`
     }
     case "cast":
-      return `cast(${renderExpression(expectValueExpression("cast", ast.value), state, dialect)} as ${renderCastType(dialect, ast.target)})`
+      return `cast(${renderExpression(ast.value, state, dialect)} as ${renderCastType(dialect, ast.target)})`
     case "collate":
-      return `(${renderExpression(expectValueExpression("collate", ast.value), state, dialect)} collate ${renderCollation(ast.collation)})`
+      return `(${renderExpression(ast.value, state, dialect)} collate ${renderCollation(ast.collation)})`
     case "function":
       if (ast.aggregateCall) {
         const name = renderFunctionName(ast.name)
@@ -1492,71 +1471,17 @@ const renderExpressionSql = (
       }
       return renderFunctionCall(ast.name, ast.args, state, dialect)
     case "add":
-      return renderNumericBinaryExpression("add", "+", ast.left, ast.right, state, dialect)
+      return renderNumericBinaryExpression("+", ast.left, ast.right, state, dialect)
     case "subtract":
-      return renderNumericBinaryExpression("subtract", "-", ast.left, ast.right, state, dialect)
+      return renderNumericBinaryExpression("-", ast.left, ast.right, state, dialect)
     case "multiply":
-      return renderNumericBinaryExpression("multiply", "*", ast.left, ast.right, state, dialect)
+      return renderNumericBinaryExpression("*", ast.left, ast.right, state, dialect)
     case "divide":
-      return renderNumericBinaryExpression("divide", "/", ast.left, ast.right, state, dialect)
+      return renderNumericBinaryExpression("/", ast.left, ast.right, state, dialect)
     case "modulo":
-      return renderNumericBinaryExpression("modulo", "%", ast.left, ast.right, state, dialect)
-    case "ilike": {
-      const [left, right] = expectBinaryExpressions("ilike", ast.left, ast.right)
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} ilike ${renderExpression(right, state, dialect)})`
-        : `(lower(${renderExpression(left, state, dialect)}) like lower(${renderExpression(right, state, dialect)}))`
-    }
-    case "regexMatch": {
-      const [left, right] = expectBinaryExpressions("regexMatch", ast.left, ast.right)
-      if (dialect.name === "standard") {
-        throw new Error("Unsupported standard regular-expression predicates")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} ~ ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} regexp ${renderExpression(right, state, dialect)})`
-    }
-    case "regexIMatch": {
-      const [left, right] = expectBinaryExpressions("regexIMatch", ast.left, ast.right)
-      if (dialect.name === "standard") {
-        throw new Error("Unsupported standard regular-expression predicates")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} ~* ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} regexp ${renderExpression(right, state, dialect)})`
-    }
-    case "regexNotMatch": {
-      const [left, right] = expectBinaryExpressions("regexNotMatch", ast.left, ast.right)
-      if (dialect.name === "standard") {
-        throw new Error("Unsupported standard regular-expression predicates")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} !~ ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} not regexp ${renderExpression(right, state, dialect)})`
-    }
-    case "regexNotIMatch": {
-      const [left, right] = expectBinaryExpressions("regexNotIMatch", ast.left, ast.right)
-      if (dialect.name === "standard") {
-        throw new Error("Unsupported standard regular-expression predicates")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} !~* ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} not regexp ${renderExpression(right, state, dialect)})`
-    }
-    case "isDistinctFrom": {
-      const [left, right] = expectBinaryExpressions("isDistinctFrom", ast.left, ast.right)
-      return dialect.name === "mysql"
-        ? `(not (${renderExpression(left, state, dialect)} <=> ${renderExpression(right, state, dialect)}))`
-        : `(${renderExpression(left, state, dialect)} is distinct from ${renderExpression(right, state, dialect)})`
-    }
-    case "isNotDistinctFrom": {
-      const [left, right] = expectBinaryExpressions("isNotDistinctFrom", ast.left, ast.right)
-      return dialect.name === "mysql"
-        ? `(${renderExpression(left, state, dialect)} <=> ${renderExpression(right, state, dialect)})`
-        : `(${renderExpression(left, state, dialect)} is not distinct from ${renderExpression(right, state, dialect)})`
-    }
+      return renderNumericBinaryExpression("%", ast.left, ast.right, state, dialect)
     case "contains": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("contains", ast.left, ast.right)
+      const { left: leftExpression, right: rightExpression } = ast
       if (dialect.name === "postgres") {
         assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
         const left = isJsonExpression(leftExpression)
@@ -1573,7 +1498,7 @@ const renderExpressionSql = (
       throw new Error("Unsupported container operator for SQL rendering")
     }
     case "containedBy": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("containedBy", ast.left, ast.right)
+      const { left: leftExpression, right: rightExpression } = ast
       if (dialect.name === "postgres") {
         assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
         const left = isJsonExpression(leftExpression)
@@ -1590,7 +1515,7 @@ const renderExpressionSql = (
       throw new Error("Unsupported container operator for SQL rendering")
     }
     case "overlaps": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("overlaps", ast.left, ast.right)
+      const { left: leftExpression, right: rightExpression } = ast
       if (dialect.name === "postgres") {
         assertCompatiblePostgresRangeOperands(leftExpression, rightExpression)
         const left = isJsonExpression(leftExpression)
@@ -1610,22 +1535,22 @@ const renderExpressionSql = (
     case "avg":
       return renderAggregate(ast.kind, [renderNumericExpression(ast.value, state, dialect)], ast.modifiers, state, dialect)
     case "abs":
-      return `abs(${renderNumericExpression(expectValueExpression("abs", ast.value), state, dialect)})`
+      return `abs(${renderNumericExpression(ast.value, state, dialect)})`
     case "round":
-      return `round(${renderNumericExpression(expectValueExpression("round", ast.value), state, dialect)})`
+      return `round(${renderNumericExpression(ast.value, state, dialect)})`
     case "negate":
-      return `(-${renderNumericExpression(expectValueExpression("negate", ast.value), state, dialect)})`
+      return `(-${renderNumericExpression(ast.value, state, dialect)})`
     case "comparisonAny": {
-      const left = expectValueExpression("compareAny", ast.left)
-      const operator = renderComparisonOperator(ast.operator)
+      const left = ast.left
+      const operator = comparisonOperators[ast.operator]
       if (dialect.name === "standard") {
         throw new Error("Unsupported standard quantified comparison")
       }
       return `(${renderExpression(left, state, dialect)} ${operator} any (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
     }
     case "comparisonAll": {
-      const left = expectValueExpression("compareAll", ast.left)
-      const operator = renderComparisonOperator(ast.operator)
+      const left = ast.left
+      const operator = comparisonOperators[ast.operator]
       if (dialect.name === "standard") {
         throw new Error("Unsupported standard quantified comparison")
       }

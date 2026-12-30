@@ -32,12 +32,12 @@ export const structuredSource = (source: unknown): Source | undefined =>
 
 /** CTEs owned directly by a statement, excluding nested query scopes. */
 export const directCtes = (ast: QueryAst): readonly Cte[] => {
-  const definitions = new Set<Cte>()
+  let definitions: Set<Cte> | undefined
   eachSource(ast, ({ source }) => {
     const definition = structuredSource(source)
-    if (definition?.kind === "cte") definitions.add(definition)
+    if (definition?.kind === "cte") (definitions ??= new Set()).add(definition)
   })
-  return [...definitions]
+  return definitions ? [...definitions] : []
 }
 
 /**
