@@ -1,7 +1,7 @@
 import { assumeFormulaTrue, formulaOfExpression as formulaOfExpressionRuntime, trueFormula } from "../predicate/runtime.js"
 import type * as Query from "./plan.js"
 import type * as QueryAst from "./ast.js"
-import { concreteDialect, makeRuntimePlan, getAst, getQueryState, currentRequiredList } from "./plan.js"
+import { concreteDialect, makeRuntimePlan, getAst, getQueryState, currentRequiredList, outstandingSources } from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
 import { flattenSelection } from "../projections.js"
@@ -30,17 +30,6 @@ export const renderMysqlMutationLockMode = (
     return " low_priority"
   }
   return mode === "ignore" ? " ignore" : " quick"
-}
-
-const outstandingSources = (required: unknown, available: object, added: readonly string[]) => {
-  // Avoid a Set for short clauses while keeping large dependency lists linear.
-  if (Array.isArray(required) && required.length + added.length <= 8) {
-    const names: string[] = []
-    for (const name of required) if (!Object.hasOwn(available, name) && !names.includes(name)) names.push(name)
-    for (const name of added) if (!Object.hasOwn(available, name) && !names.includes(name)) names.push(name)
-    return names
-  }
-  return [...new Set([...currentRequiredList(required), ...added])].filter(name => !Object.hasOwn(available, name))
 }
 
 export const makeWhere = (toExpression: (value: Query.PredicateInput) => Expression.Any) =>

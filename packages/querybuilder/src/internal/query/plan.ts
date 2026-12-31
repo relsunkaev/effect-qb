@@ -99,6 +99,17 @@ export const allowAllRows = <P extends Plan.Any>(
   return makeRuntimePlan(plan[RowSet.TypeId], { ...ast, allowAllRows: true }, getQueryState(plan))
 }
 
+export const outstandingSources = (required: unknown, available: object, added: readonly string[]) => {
+  // Avoid a Set for short clauses while keeping large dependency lists linear.
+  if (Array.isArray(required) && required.length + added.length <= 8) {
+    const names: string[] = []
+    for (const name of required) if (!Object.hasOwn(available, name) && !names.includes(name)) names.push(name)
+    for (const name of added) if (!Object.hasOwn(available, name) && !names.includes(name)) names.push(name)
+    return names
+  }
+  return [...new Set([...currentRequiredList(required), ...added])].filter(name => !Object.hasOwn(available, name))
+}
+
 /** Updates selection/grouping, merging source requirements and retaining query metadata. */
 export const updatePlan = (
   plan: Plan.Any,
@@ -108,11 +119,10 @@ export const updatePlan = (
   }
 ): Plan.Any => {
   const current = plan[RowSet.TypeId]
-  const required = new Set([...currentRequiredList(current.required), ...changes.additionalRequired])
   return makePlan({
     ...current,
     selection: changes.ast.select ?? current.selection,
-    required: [...required].filter((name) => !(name in current.available))
+    required: outstandingSources(current.required, current.available, changes.additionalRequired)
   }, {
     ...getAst(plan),
     ...changes.ast
