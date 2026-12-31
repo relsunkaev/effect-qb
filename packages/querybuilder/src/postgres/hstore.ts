@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema"
 import { type IdentifierInput, qualify, type Qualified } from "./internal/schema-identifier.js"
-import { type as Type } from "../standard/type.js"
+import { standardDatatypes as Type } from "../standard/datatypes/index.js"
 import * as Ast from "../internal/expression-ast.js"
 import type { IsUnion } from "../internal/query/dsl-source-types.js"
 import type { AstBackedExpression } from "../internal/query/dsl-expression-types.js"
@@ -9,8 +9,8 @@ import * as Scalar from "../internal/scalar.js"
 import { literal, type Literal } from "./internal/extension-expression.js"
 import type { Inputs, PgType, Routine, RoutineExpression } from "./internal/routine.js"
 import { binary } from "./operator.js"
-import { type as Pg } from "./type-namespace.js"
-import type { DefinedType } from "./type.js"
+import { define as defineType, type DefinedType } from "./type.js"
+import { postgresDatatypes as Pg } from "./datatypes/index.js"
 
 // Consumers can export inferred calls from this entry point alone.
 export type { DbType } from "../internal/scalar.js"
@@ -30,7 +30,7 @@ const isEntries = (value: unknown): value is Entries => {
     Object.entries(value).every(([key, item]) => validText(key) && (item === null || validText(item)))
 }
 
-const entries = Schema.declare<Entries>(isEntries, { title: "PostgreSQL hstore" })
+const entries = /*#__PURE__*/ Schema.declare<Entries>(isEntries, { title: "PostgreSQL hstore" })
 const quote = (value: string) => '"' + value.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"'
 
 const mapping = {
@@ -140,16 +140,23 @@ export interface Hstore<S extends string> {
   readonly remove: Tracked<S, "-", Text, Store<S>>
 }
 
-/** Qualify the type and all operators for an hstore installation outside the search path. */
-export function make(): Hstore<"">
-export function make<S extends string>(schema: IdentifierInput<S>): Hstore<S>
-export function make<S extends string = "">(schema?: IdentifierInput<S>): Hstore<S> {
-  const store = Pg.define({
+const witness = <S extends string = "">(schema?: IdentifierInput<S>): Store<S> =>
+  defineType({
     name: qualify(schema, "hstore"),
     extension: "hstore",
     schema: entries,
     driverValueMapping: mapping
   })
+
+const entriesFor = <S extends string>(store: Store<S>): Hstore<S>["fromEntries"] =>
+  function fromEntries<const Pairs extends readonly Pair[]>(...pairs: Pairs) {
+    if (pairs.some(pair => !Array.isArray(pair) || pair.length !== 2 || !validText(pair[0]) ||
+        (pair[1] !== null && !validText(pair[1])))) throw new TypeError("Expected PostgreSQL hstore entries")
+    const fields = Object.freeze(Object.fromEntries(pairs)) as Fields<Pairs>
+    return remember(literal(store, fields), fields)
+  }
+
+const operators = <S extends string>(store: Store<S>, schema?: IdentifierInput<S>) => {
   const common = {
     ...(schema === undefined ? {} : { schema }),
     extension: "hstore",
@@ -159,20 +166,40 @@ export function make<S extends string = "">(schema?: IdentifierInput<S>): Hstore
   } as const
   const text = Type.text()
   return {
-    type: () => store,
-    column: () => store.column(),
-    fromEntries<const Pairs extends readonly Pair[]>(...pairs: Pairs) {
-      if (pairs.some(pair => !Array.isArray(pair) || pair.length !== 2 || !validText(pair[0]) ||
-          (pair[1] !== null && !validText(pair[1])))) throw new TypeError("Expected PostgreSQL hstore entries")
-      const fields = Object.freeze(Object.fromEntries(pairs)) as Fields<Pairs>
-      return remember(literal(store, fields), fields)
-    },
-    get: track("->", binary({ ...common, operator: "->", right: text, result: text, nullability: "maybe" })),
-    hasKey: track("?", binary({ ...common, operator: "?", right: text, result: Pg.bool() })),
-    contains: binary({ ...common, operator: "@>", right: store, result: Pg.bool() }),
-    merge: track("||", binary({ ...common, operator: "||", right: store, result: store })),
-    remove: track("-", binary({ ...common, operator: "-", right: text, result: store }))
+    get: () => track("->", binary({ ...common, operator: "->", right: text, result: text, nullability: "maybe" })),
+    hasKey: () => track("?", binary({ ...common, operator: "?", right: text, result: Pg.bool() })),
+    contains: () => binary({ ...common, operator: "@>", right: store, result: Pg.bool() }),
+    merge: () => track("||", binary({ ...common, operator: "||", right: store, result: store })),
+    remove: () => track("-", binary({ ...common, operator: "-", right: text, result: store }))
   }
 }
 
-export const { type, column, fromEntries, get, hasKey, contains, merge, remove } = make()
+/** Qualify the type and all operators for an hstore installation outside the search path. */
+export function make(): Hstore<"">
+export function make<S extends string>(schema: IdentifierInput<S>): Hstore<S>
+export function make<S extends string = "">(schema?: IdentifierInput<S>): Hstore<S> {
+  const store = witness<S>(schema)
+  const ops = operators<S>(store, schema)
+  return {
+    type: () => store,
+    column: () => store.column(),
+    fromEntries: entriesFor<S>(store),
+    get: ops.get(),
+    hasKey: ops.hasKey(),
+    contains: ops.contains(),
+    merge: ops.merge(),
+    remove: ops.remove()
+  }
+}
+
+const store = /*#__PURE__*/ witness()
+const ops = /*#__PURE__*/ operators<"">(store)
+
+export const type: Hstore<"">["type"] = () => store
+export const column: Hstore<"">["column"] = () => store.column()
+export const fromEntries = /*#__PURE__*/ entriesFor<"">(store)
+export const get: Hstore<"">["get"] = /*#__PURE__*/ ops.get()
+export const hasKey: Hstore<"">["hasKey"] = /*#__PURE__*/ ops.hasKey()
+export const contains: Hstore<"">["contains"] = /*#__PURE__*/ ops.contains()
+export const merge: Hstore<"">["merge"] = /*#__PURE__*/ ops.merge()
+export const remove: Hstore<"">["remove"] = /*#__PURE__*/ ops.remove()

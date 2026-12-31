@@ -6,11 +6,11 @@ import { makeExpression } from "../internal/query/plan.js"
 import { withMetadata } from "./internal/extension-expression.js"
 import type { BoundedNumber, IntegerInRange } from "../internal/literal-number.js"
 import { type IdentifierInput, qualify, type Qualified } from "./internal/schema-identifier.js"
-import { type as Type } from "../standard/type.js"
+import { standardDatatypes as Type } from "../standard/datatypes/index.js"
 import { define, type Inputs, type PgType, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
-import { type as Pg } from "./type-namespace.js"
-import type { DefinedType } from "./type.js"
+import { define as defineType, type DefinedType } from "./type.js"
+import { postgresDatatypes as Pg } from "./datatypes/index.js"
 
 // Consumers can export inferred calls from this entry point alone.
 export type { DbType } from "../internal/scalar.js"
@@ -62,7 +62,7 @@ interface Operations<S extends string, T extends Geom<S> | Geog<S>, Strict = fal
     : Fn<S, "st_srid", readonly [T], Int>
   readonly intersects: Compare<S, "st_intersects", readonly [T, T], Bool, Strict>
   readonly dWithin: Compare<S, "st_dwithin", readonly [T, T, Float], Bool, Strict>
-  /** Distance is NULL for empty shapes, even with two non-null inputs. */
+  /** Empty shapes yield NULL even for non-null inputs. */
   readonly distance: Compare<S, "st_distance", readonly [T, T], Float, Strict>
 }
 
@@ -72,7 +72,7 @@ type WgsPoint<S extends string, R extends PgType> =
       readonly [Call<S, "st_point", Coordinates, Geom<S>, readonly [X, Y, 4326]>]>
 
 export interface Geometry<S extends string> extends Operations<S, Geom<S>> {
-  /** Coordinates and SRID. Assigning an SRID does not reproject the coordinates. */
+  /** Assigns the SRID without reprojecting coordinates. */
   readonly point: Fn<S, "st_point", Coordinates, Geom<S>>
   readonly transform: Fn<S, "st_transform", readonly [Geom<S>, Int], Geom<S>>
   readonly contains: Fn<S, "st_contains", readonly [Geom<S>, Geom<S>], Bool>
@@ -97,7 +97,7 @@ export function make<S extends string = "">(schema?: IdentifierInput<S>) {
     extension: "postgis", readOnly: true, nullability: "propagate",
     ...(schema === undefined ? {} : { schema })
   } as const
-  const spatial = (kind: string) => Object.assign(Pg.define({
+  const spatial = (kind: string) => Object.assign(defineType({
     name: qualify(schema, kind),
     schema: Schema.String,
     extension: "postgis",
@@ -202,7 +202,7 @@ const compare = (fn: SpatialCall) => (...args: unknown[]) => {
 const annotated = (fn: SpatialCall, describe: (args: unknown[]) => Partial<Reference>) => (...args: unknown[]) =>
   withMetadata(Reflect.apply(fn, undefined, args), { spatial: describe(args) })
 
-/** Preserve known reference information and reject comparisons between different SRIDs. */
+/** Preserve references and reject mismatched SRIDs. */
 export function strict(): StrictPostgis<"">
 export function strict<S extends string>(schema: IdentifierInput<S>): StrictPostgis<S>
 export function strict(schema?: string): unknown {

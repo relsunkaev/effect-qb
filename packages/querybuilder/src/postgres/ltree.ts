@@ -4,8 +4,8 @@ import { define, type PgType, type Routine } from "./internal/routine.js"
 import { literal, type Literal } from "./internal/extension-expression.js"
 import { projectText } from "./internal/text-projection.js"
 import { binary } from "./operator.js"
-import { type as Pg } from "./type-namespace.js"
-import type { DefinedType } from "./type.js"
+import { define as defineType, type DefinedType } from "./type.js"
+import { postgresDatatypes as Pg } from "./datatypes/index.js"
 
 // Consumers can export inferred calls from this entry point alone.
 export type { DbType } from "../internal/scalar.js"
@@ -58,10 +58,19 @@ export interface Ltree<S extends string> {
     Call<S, "subpath", readonly [Path<S>, Int, Int], Path<S>>
 }
 
-/** Qualify ltree types, functions and operators with their installation schema. */
-export function make(): Ltree<"">
-export function make<S extends string>(schema: IdentifierInput<S>): Ltree<S>
-export function make<S extends string = "">(schema?: IdentifierInput<S>) {
+const witnesses = <S extends string = "">(schema?: IdentifierInput<S>) => {
+  // Both wire types prefix their text with a binary format version.
+  const text = {
+    extension: "ltree" as const,
+    schema: Schema.String,
+    driverValueMapping: { selectSql: projectText }
+  }
+  const path = defineType({ ...text, name: qualify(schema, "ltree") })
+  const pattern = defineType({ ...text, name: qualify(schema, "lquery") })
+  return { path, pattern }
+}
+
+const operators = <S extends string>({ path, pattern }: ReturnType<typeof witnesses<S>>, schema?: IdentifierInput<S>) => {
   const common = {
     ...(schema === undefined ? {} : { schema }),
     extension: "ltree",
@@ -69,33 +78,57 @@ export function make<S extends string = "">(schema?: IdentifierInput<S>) {
     volatility: "immutable",
     nullability: "propagate"
   } as const
-  // Both wire types prefix their text with a binary format version.
-  const text = {
-    extension: "ltree" as const,
-    schema: Schema.String,
-    driverValueMapping: { selectSql: projectText }
-  }
-  const path = Pg.define({ ...text, name: qualify(schema, "ltree") })
-  const pattern = Pg.define({ ...text, name: qualify(schema, "lquery") })
   const predicate = { ...common, left: path, right: path, result: Pg.bool() }
   const int = Pg.int4()
-  const slice = { ...common, name: "subpath", returns: path } as const
-  const tail = define({ ...slice, parameters: [path, int] })
-  const segment = define({ ...slice, parameters: [path, int, int] })
+  return {
+    ancestorOf: () => binary({ ...predicate, operator: "@>" }),
+    descendantOf: () => binary({ ...predicate, operator: "<@" }),
+    matches: () => binary({ ...predicate, operator: "~", right: pattern }),
+    concat: () => binary({ ...common, operator: "||", left: path, right: path, result: path }),
+    depth: () => define({ ...common, name: "nlevel", parameters: [path], returns: int }),
+    subpath: () => {
+        const slice = { ...common, name: "subpath", returns: path } as const
+        const tail = define({ ...slice, parameters: [path, int] })
+        const segment = define({ ...slice, parameters: [path, int, int] })
+      // Each routine checks its arity and SQL types before constructing the expression.
+      return (...args: readonly unknown[]) => Reflect.apply(args.length === 2 ? tail : segment, undefined, args)
+    }
+  }
+}
+
+/** Qualify ltree types, functions and operators with their installation schema. */
+export function make(): Ltree<"">
+export function make<S extends string>(schema: IdentifierInput<S>): Ltree<S>
+export function make<S extends string = "">(schema?: IdentifierInput<S>) {
+  const types = witnesses<S>(schema)
+  const { path, pattern } = types
+  const ops = operators<S>(types, schema)
   return {
     type: () => path,
     column: () => path.column(),
     patternType: () => pattern,
     path: (value: string) => literal(path, checkedText(value, false)),
     pattern: (value: string) => literal(pattern, checkedText(value, true)),
-    ancestorOf: binary({ ...predicate, operator: "@>" }),
-    descendantOf: binary({ ...predicate, operator: "<@" }),
-    matches: binary({ ...predicate, operator: "~", right: pattern }),
-    concat: binary({ ...common, operator: "||", left: path, right: path, result: path }),
-    depth: define({ ...common, name: "nlevel", parameters: [path], returns: int }),
-    // Each routine checks its arity and SQL types before constructing the expression.
-    subpath: (...args: unknown[]): unknown => Reflect.apply(args.length === 2 ? tail : segment, undefined, args)
+    ancestorOf: ops.ancestorOf(),
+    descendantOf: ops.descendantOf(),
+    matches: ops.matches(),
+    concat: ops.concat(),
+    depth: ops.depth(),
+    subpath: ops.subpath()
   }
 }
 
-export const { type, column, path, pattern, patternType, ancestorOf, descendantOf, matches, concat, depth, subpath } = make()
+const types = /*#__PURE__*/ witnesses()
+const ops = /*#__PURE__*/ operators<"">(types)
+
+export const type: Ltree<"">["type"] = () => types.path
+export const column: Ltree<"">["column"] = () => types.path.column()
+export const patternType: Ltree<"">["patternType"] = () => types.pattern
+export const path: Ltree<"">["path"] = value => literal(types.path, checkedText(value, false))
+export const pattern: Ltree<"">["pattern"] = value => literal(types.pattern, checkedText(value, true))
+export const ancestorOf: Ltree<"">["ancestorOf"] = /*#__PURE__*/ ops.ancestorOf()
+export const descendantOf: Ltree<"">["descendantOf"] = /*#__PURE__*/ ops.descendantOf()
+export const matches: Ltree<"">["matches"] = /*#__PURE__*/ ops.matches()
+export const concat: Ltree<"">["concat"] = /*#__PURE__*/ ops.concat()
+export const depth: Ltree<"">["depth"] = /*#__PURE__*/ ops.depth()
+export const subpath: Ltree<"">["subpath"] = /*#__PURE__*/ ops.subpath()

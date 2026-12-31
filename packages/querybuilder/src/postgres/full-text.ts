@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { type as Type } from "../standard/type.js"
+import { standardDatatypes as Type } from "../standard/datatypes/index.js"
 import * as Scalar from "../internal/scalar.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { withMetadata } from "./internal/extension-expression.js"
@@ -7,7 +7,7 @@ import { custom } from "./column.js"
 import { define, type Inputs, type PgType, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
 import { binary } from "./operator.js"
-import { type as Pg } from "./type-namespace.js"
+import { postgresDatatypes as Pg } from "./datatypes/index.js"
 
 // Consumers can export inferred calls from this entry point alone.
 export type { DbType } from "../internal/scalar.js"
@@ -19,8 +19,8 @@ type Query = ReturnType<typeof Pg.tsquery> & { readonly exactStringEquality: fal
 // Decode text at the driver boundary. Search operators and indexes still
 // receive native values even if the driver lacks their binary codecs.
 const driverValueMapping = { selectSql: projectText }
-const vector: Vector = { ...Pg.tsvector(), exactStringEquality: false, driverValueMapping }
-const query: Query = { ...Pg.tsquery(), exactStringEquality: false, driverValueMapping }
+const vector: Vector = { .../*#__PURE__*/ Pg.tsvector(), exactStringEquality: false, driverValueMapping }
+const query: Query = { .../*#__PURE__*/ Pg.tsquery(), exactStringEquality: false, driverValueMapping }
 
 /** Stores PostgreSQL's serialized tsvector. Use toVector to parse a document. */
 export const vectorColumn = (): ReturnType<typeof custom<typeof Schema.String, Vector>> => custom(Schema.String, vector)
@@ -36,30 +36,30 @@ type Score = ReturnType<typeof Pg.float4>
 // Use the same unqualified built-in names as PostgreSQL's pg_get_expr so
 // introspecting a generated search column does not produce a migration.
 const common = { readOnly: true, nullability: "propagate", volatility: "immutable" } as const
-const parse = { ...common, parameters: [Pg.regconfig(), Type.text()], returns: query } as const
-const score = { ...common, parameters: [vector, query], returns: Pg.float4() } as const
+const parse = { ...common, parameters: [/*#__PURE__*/ Pg.regconfig(), /*#__PURE__*/ Type.text()], returns: query } as const
+const score = { ...common, parameters: [vector, query], returns: /*#__PURE__*/ Pg.float4() } as const
 
 /** Parse a document using an explicit text search configuration. */
 export const toVector: Search<Parse, Vector, "to_tsvector"> =
-  define({ ...parse, name: "to_tsvector", returns: vector })
+  /*#__PURE__*/ (() => define({ ...parse, name: "to_tsvector", returns: vector }))()
 /** Require all non-stop words, ignoring punctuation. */
 export const plainQuery: Search<Parse, Query, "plainto_tsquery"> =
-  define({ ...parse, name: "plainto_tsquery" })
+  /*#__PURE__*/ (() => define({ ...parse, name: "plainto_tsquery" }))()
 /** Match words in sequence, accounting for stop words between them. */
 export const phraseQuery: Search<Parse, Query, "phraseto_tsquery"> =
-  define({ ...parse, name: "phraseto_tsquery" })
+  /*#__PURE__*/ (() => define({ ...parse, name: "phraseto_tsquery" }))()
 /** Parse search-box input with quotes, OR and minus signs. */
 export const webSearchQuery: Search<Parse, Query, "websearch_to_tsquery"> =
-  define({ ...parse, name: "websearch_to_tsquery" })
+  /*#__PURE__*/ (() => define({ ...parse, name: "websearch_to_tsquery" }))()
 /** Parse PostgreSQL query syntax. Malformed input raises a database error. */
 export const toQuery: Search<Parse, Query, "to_tsquery"> =
-  define({ ...parse, name: "to_tsquery" })
+  /*#__PURE__*/ (() => define({ ...parse, name: "to_tsquery" }))()
 
 export const matches: Search<Match, ReturnType<typeof Pg.bool>, "@@"> =
-  binary({ ...common, operator: "@@", left: vector, right: query, result: Pg.bool() })
-export const rank: Search<Match, Score, "ts_rank"> = define({ ...score, name: "ts_rank" })
+  /*#__PURE__*/ (() => binary({ ...common, operator: "@@", left: vector, right: query, result: Pg.bool() }))()
+export const rank: Search<Match, Score, "ts_rank"> = /*#__PURE__*/ (() => define({ ...score, name: "ts_rank" }))()
 /** Cover density ranking uses the positions stored in the vector. */
-export const rankCd: Search<Match, Score, "ts_rank_cd"> = define({ ...score, name: "ts_rank_cd" })
+export const rankCd: Search<Match, Score, "ts_rank_cd"> = /*#__PURE__*/ (() => define({ ...score, name: "ts_rank_cd" }))()
 
 declare const SerializedType: unique symbol
 /** Canonical PostgreSQL output, distinct from unparsed document text. */

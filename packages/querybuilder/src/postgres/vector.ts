@@ -8,8 +8,8 @@ import { type IdentifierInput, qualify, type Qualified } from "./internal/schema
 import { define, type Inputs, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
 import { binary } from "./operator.js"
-import { type as Pg } from "./type-namespace.js"
-import type { DefinedType } from "./type.js"
+import { define as defineType, type DefinedType } from "./type.js"
+import { postgresDatatypes as Pg } from "./datatypes/index.js"
 
 export interface Embedding<S extends string, N extends number | undefined = number | undefined>
   extends DefinedType<Qualified<S, "vector">, Schema.Codec<readonly number[], string>, "vector"> {
@@ -48,14 +48,14 @@ export interface Vector<S extends string> {
   }
 }
 
-const element = Schema.Number.check(Schema.makeFilter(n => {
+const element = /*#__PURE__*/ (() => Schema.Number.check(Schema.makeFilter(n => {
   const f = Math.fround(n)
   return Number.isFinite(f) && (f !== 0 || n === 0)
-}))
+})))()
 
 // The extension accumulates in single precision. Large finite coordinates can
 // overflow a distance, and the cosine distance to a zero vector is NaN.
-const score = {
+const score = /*#__PURE__*/ (() => ({
   ...Pg.float8() as Score,
   // PostgreSQL stores non-finite floats as strings inside JSON.
   codec: Schema.Union([
@@ -69,7 +69,7 @@ const score = {
       return normalizeDbValue(db, value)
     }
   }
-}
+}))()
 
 const length = (value: unknown) => {
   if (Array.isArray(value)) return value.length
@@ -89,11 +89,8 @@ const checked = <S extends string, Name extends string>(
     return run<Inputs<Operands<S>, false>>(...args)
   }) as Distance<S, Name>
 
-/** Dense pgvector storage and nearest-neighbor operators, optionally schema-qualified. */
-export function make(): Vector<"">
-export function make<S extends string>(schema: IdentifierInput<S>): Vector<S>
-export function make<S extends string = "">(schema?: IdentifierInput<S>): Vector<S> {
-  const witness = <N extends number | undefined>(dimensions: N): Embedding<S, N> => Object.assign(Pg.define({
+const storage = <S extends string = "">(schema?: IdentifierInput<S>) => {
+  const witness = <N extends number | undefined>(dimensions: N): Embedding<S, N> => Object.assign(defineType({
     name: qualify(schema, "vector"),
     extension: "vector",
     schema: Schema.fromJsonString(Schema.Array(element).check(Schema.isBetweenLength(dimensions ?? 1, dimensions ?? 16000))),
@@ -101,15 +98,6 @@ export function make<S extends string = "">(schema?: IdentifierInput<S>): Vector
     driverValueMapping: { selectSql: projectText }
   }), { dimensions })
   const vector = witness(undefined)
-  const common = {
-    ...(schema === undefined ? {} : { schema }),
-    extension: "vector",
-    readOnly: true,
-    volatility: "immutable",
-    nullability: "propagate"
-  } as const
-  const operand: Embedding<S> = vector
-  const operands = { ...common, left: operand, right: operand, result: score }
 
   function column(): ReturnType<Embedding<S, undefined>["column"]>
   function column<N extends number>(dimensions: N): ReturnType<Embedding<S, N>["column"]>
@@ -121,21 +109,67 @@ export function make<S extends string = "">(schema?: IdentifierInput<S>): Vector
     return witness(dimensions).column().pipe(ddlType<string>(`${vector.kind}(${dimensions})`))
   }
 
+  return { vector, column }
+}
+
+const operators = <S extends string = "">(vector: Embedding<S>, schema?: IdentifierInput<S>) => {
+  const common = {
+    ...(schema === undefined ? {} : { schema }),
+    extension: "vector",
+    readOnly: true,
+    volatility: "immutable",
+    nullability: "propagate"
+  } as const
+  const operands = { ...common, left: vector, right: vector, result: score }
+
+  return {
+    l2Distance: () => checked(binary({ ...operands, operator: "<->" })),
+    l1Distance: () => checked(binary({ ...operands, operator: "<+>" })),
+    cosineDistance: () => checked(binary({ ...operands, operator: "<=>" })),
+    negativeInnerProduct: () => checked(binary({ ...operands, operator: "<#>" })),
+    innerProduct: () => checked(define({ ...common, name: "inner_product", parameters: [vector, vector], returns: score }))
+  }
+}
+
+const classNames = () => ({
+  l2: "vector_l2_ops",
+  l1: "vector_l1_ops",
+  cosine: "vector_cosine_ops",
+  innerProduct: "vector_ip_ops"
+} as const)
+
+/** Dense pgvector storage and nearest-neighbor operators, optionally schema-qualified. */
+export function make(): Vector<"">
+export function make<S extends string>(schema: IdentifierInput<S>): Vector<S>
+export function make<S extends string = "">(schema?: IdentifierInput<S>): Vector<S> {
+  const { vector, column } = storage<S>(schema)
+  const ops = operators<S>(vector, schema)
+  const names = classNames()
   return {
     type: () => vector,
     column,
-    l2Distance: checked(binary({ ...operands, operator: "<->" })),
-    l1Distance: checked(binary({ ...operands, operator: "<+>" })),
-    cosineDistance: checked(binary({ ...operands, operator: "<=>" })),
-    negativeInnerProduct: checked(binary({ ...operands, operator: "<#>" })),
-    innerProduct: checked(define({ ...common, name: "inner_product", parameters: [operand, operand], returns: operands.result })),
+    l2Distance: ops.l2Distance(),
+    l1Distance: ops.l1Distance(),
+    cosineDistance: ops.cosineDistance(),
+    negativeInnerProduct: ops.negativeInnerProduct(),
+    innerProduct: ops.innerProduct(),
     operatorClass: {
-      l2: qualify(schema, "vector_l2_ops"),
-      l1: qualify(schema, "vector_l1_ops"),
-      cosine: qualify(schema, "vector_cosine_ops"),
-      innerProduct: qualify(schema, "vector_ip_ops")
+      l2: qualify(schema, names.l2),
+      l1: qualify(schema, names.l1),
+      cosine: qualify(schema, names.cosine),
+      innerProduct: qualify(schema, names.innerProduct)
     }
   }
 }
 
-export const { type, column, l2Distance, l1Distance, cosineDistance, negativeInnerProduct, innerProduct, operatorClass } = make()
+const defaults = /*#__PURE__*/ storage()
+const ops = /*#__PURE__*/ (() => operators<"">(defaults.vector))()
+
+export const type: Vector<"">["type"] = () => defaults.vector
+export const column: Vector<"">["column"] = /*#__PURE__*/ (() => defaults.column)()
+export const l2Distance: Vector<"">["l2Distance"] = /*#__PURE__*/ ops.l2Distance()
+export const l1Distance: Vector<"">["l1Distance"] = /*#__PURE__*/ ops.l1Distance()
+export const cosineDistance: Vector<"">["cosineDistance"] = /*#__PURE__*/ ops.cosineDistance()
+export const negativeInnerProduct: Vector<"">["negativeInnerProduct"] = /*#__PURE__*/ ops.negativeInnerProduct()
+export const innerProduct: Vector<"">["innerProduct"] = /*#__PURE__*/ ops.innerProduct()
+export const operatorClass: Vector<"">["operatorClass"] = /*#__PURE__*/ classNames()
