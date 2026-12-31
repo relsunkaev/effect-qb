@@ -1996,46 +1996,6 @@ type VariadicPredicateExpression<Values extends readonly CoreQuery.ExpressionInp
     }
   }
 
-  const normalizeMutationTargets = (
-    target: MutationTargetInput
-  ): readonly MutationTargetLike[] =>
-    Array.isArray(target)
-      ? target as readonly MutationTargetLike[]
-      : [target as MutationTargetLike]
-
-  const mutationTargetClauses = (
-    target: MutationTargetInput
-  ): readonly QueryAst.FromClause[] =>
-    normalizeMutationTargets(target).map((table) => {
-      const { sourceName, sourceBaseName } = targetSourceDetails(table)
-      return {
-        kind: "from" as const,
-        tableName: sourceName,
-        baseTableName: sourceBaseName,
-        source: table
-      }
-    })
-
-  const mutationAvailableSources = <
-    Target extends MutationTargetInput,
-    Mode extends Plan.SourceMode = "required"
-  >(
-    target: Target,
-    mode: Mode = "required" as Mode
-  ) => Object.fromEntries(
-    normalizeMutationTargets(target).map((table) => {
-      const { sourceName, sourceBaseName } = targetSourceDetails(table)
-      return [
-        sourceName,
-        {
-          name: sourceName,
-          mode,
-          baseName: sourceBaseName
-        }
-      ] as const
-    })
-  ) as unknown as CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Target>, Mode>
-
 type ValidateConflictColumnInput<Target extends MutationTargetLike, Columns extends DdlColumnInput, AllowPartial extends boolean> = DialectValidateConflictColumnInput<MutationTargetLike, Target, Columns, AllowPartial>
 
 
@@ -2751,8 +2711,6 @@ type TruncateApi = DialectTruncateApi<Dialect, MutationTargetLike>
   const mutationRuntime = makeDslMutationRuntime({
     profile,
     toDialectExpression,
-    mutationTargetClauses,
-    mutationAvailableSources,
     targetSourceDetails,
     sourceDetails
   })

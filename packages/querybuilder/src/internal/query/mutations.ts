@@ -16,8 +16,6 @@ type DslMutationRuntimeContext = {
     readonly dialect: string
   }
   readonly toDialectExpression: (value: any) => Expression.Any
-  readonly mutationTargetClauses: (target: any) => readonly any[]
-  readonly mutationAvailableSources: (target: any) => Record<string, any>
   readonly targetSourceDetails: (target: any) => { readonly sourceName: string; readonly sourceBaseName: string }
   readonly sourceDetails: (source: any) => { readonly sourceName: string; readonly sourceBaseName: string }
 }
@@ -97,8 +95,13 @@ const inheritedMember = (record: MutationRow, name: string, value: unknown) =>
 export const readMutationRow = (record: MutationRow, fields: readonly string[], omitUndefined = false) => {
   const result: MutationRow = Object.create(null)
   const keys = Object.keys(record)
-  const names = fields.length === keys.length && keys.every((key, i) => key === fields[i])
-    ? keys : new Set([...keys, ...fields])
+  // Sparse updates usually supply only a few of the declared fields.
+  let names: Iterable<string> = keys
+  if (fields.length + keys.length <= 16) {
+    for (const field of fields) if (!keys.includes(field)) keys.push(field)
+  } else if (fields.length !== keys.length || !keys.every((key, i) => key === fields[i])) {
+    names = new Set([...keys, ...fields])
+  }
   for (const name of names) {
     const value = record[name]
     if (value === undefined && (omitUndefined || !(name in record))) continue
@@ -192,6 +195,22 @@ const insertArrays = (target: Table.AnyTable, input: Record<string, readonly unk
     return insertRows(target, row(0), values[0]!.values.slice(1).map((_, i) => row(i + 1)))
   }
   return { kind: "unnest", columns, values }
+}
+
+const mutationTarget = (source: Table.AnyTable) => {
+  const { name, baseName } = source[Table.TypeId]
+  return { kind: "from" as const, tableName: name, baseTableName: baseName, source }
+}
+
+const writableSource = ({ tableName: name, baseTableName: baseName }: ReturnType<typeof mutationTarget>) =>
+  ({ name, mode: "required" as const, baseName })
+
+const mutationTargets = (target: Table.AnyTable | Table.AnyTable[]) => {
+  const targets = Array.isArray(target) ? target.map(mutationTarget) : [mutationTarget(target)]
+  const available = targets.length === 1
+    ? { [targets[0]!.tableName]: writableSource(targets[0]!) }
+    : Object.fromEntries(targets.map(entry => [entry.tableName, writableSource(entry)]))
+  return { targets, available }
 }
 
 export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
@@ -328,7 +347,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     }
 
   const update = (target: any, values: Record<string, unknown>) => {
-    const targets = ctx.mutationTargetClauses(target)
+    const { targets, available } = mutationTargets(target)
     const primaryTarget = targets[0]!
     const targetNames = Array.isArray(target) ? new Set<string>(targets.map(entry => entry.tableName)) : undefined
     let assignments: readonly AssignmentClause[]
@@ -347,7 +366,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     return makeRuntimePlan({
       selection: {},
       required,
-      available: ctx.mutationAvailableSources(target),
+      available,
       dialect: primaryTarget.source[Plan.TypeId].dialect
     }, {
       kind: "update",
@@ -365,12 +384,12 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     onConflict(columns, { update })(insert(target, values))
 
   const delete_ = (target: any) => {
-    const targets = ctx.mutationTargetClauses(target)
+    const { targets, available } = mutationTargets(target)
     const primaryTarget = targets[0]!
     return makeRuntimePlan({
       selection: {},
       required: [],
-      available: ctx.mutationAvailableSources(target),
+      available,
       dialect: primaryTarget.source[Plan.TypeId].dialect
     }, {
       kind: "delete",
