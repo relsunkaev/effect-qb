@@ -956,7 +956,7 @@ export type ForeignColumn<S, Source> = Source extends SourceBinding
 // Subsets and wrapped columns still use the full physical/codec checks.
 type ColumnOperand = { readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode }
 type ColumnPair = { readonly [ExpressionAst.TypeId]: { readonly left: ColumnOperand; readonly right: ColumnOperand } }
-type ColumnAt<Columns, Node extends ExpressionAst.ColumnNode> = Columns[keyof Columns & Node["columnName"]]
+type SameOperand<A, B> = [A, B] extends [B, A] ? true : false
 
 // Distribute over the operands first. Read each node once and check it as
 // a whole so alternative table identities cannot match independently.
@@ -979,7 +979,7 @@ type MatchesColumn<
           : false
         : false
       : false
-    : [Input, ColumnAt<Columns, Node>] extends [ColumnAt<Columns, Node>, Input] ? true : false
+    : SameOperand<Input, Columns[keyof Columns & Node["columnName"]]>
   : true
 
 export type JoinIssue<P, S> = S extends SourceBinding
