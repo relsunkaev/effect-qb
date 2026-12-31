@@ -1,3 +1,4 @@
+import { keepPublicDeclarations } from "../../../scripts/public-declarations.ts"
 import { emitDialectDeclarations } from "./dialect-declarations.ts"
 import { mkdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
@@ -9,8 +10,9 @@ const main = async () => {
   await rm(distDir, { recursive: true, force: true })
   await mkdir(distDir, { recursive: true })
 
+  const tsrs = join(cwd, "..", "..", "node_modules", ".bin", "tsrs")
   const proc = Bun.spawn([
-    join(cwd, "..", "..", "node_modules", ".bin", "tsrs"),
+    tsrs,
     // Keep declaration output deterministic across builds.
     "--singleThreaded",
     "-p",
@@ -31,6 +33,7 @@ const main = async () => {
     throw new Error("build did not produce a dist directory")
   }
   await emitDialectDeclarations(distDir)
+  await keepPublicDeclarations(tsrs)
 }
 
 await main()
