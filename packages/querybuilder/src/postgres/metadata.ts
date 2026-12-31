@@ -1,10 +1,9 @@
 export { renderIdentifier } from "./internal/schema-identifier.js"
+export { tableKey, enumKey } from "./internal/schema-keys.js"
 
 export {
   fromDiscoveredValues,
   isTableDefinition,
-  tableKey,
-  enumKey,
   toEnumModel,
   toDomainModel,
   type DomainModel,
@@ -29,10 +28,8 @@ export type {
   TableOptionSpec
 } from "../internal/table-options.js"
 
-export {
-  normalizeDdlExpressionSql,
-  renderDdlExpressionSql
-} from "./internal/schema-ddl.js"
+export { renderDdlExpressionSql } from "./internal/schema-ddl.js"
+export { normalizeDdlExpressionSql } from "./internal/schema-ddl-normalize.js"
 
 export { isDomainDefinition, type DomainDefinition } from "./domain.js"
 export { isViewDefinition, toViewModel, type ViewDefinition, type ViewModel } from "./internal/view-model.js"

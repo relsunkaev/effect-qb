@@ -10,8 +10,9 @@ import { quoteDoubleQuotedIdentifier as quote, type RenderState } from "../../in
 import * as Casing from "../../internal/casing.js"
 import * as Expression from "../../internal/scalar.js"
 import { inspectExpression, typeExtensions } from "../../internal/query/inspect-expression.js"
-import * as SchemaExpression from "../../internal/schema-expression.js"
+import * as SchemaExpression from "../../internal/schema-expression-value.js"
 import { renderDdlExpressionSql } from "./schema-ddl.js"
+import { enumKey, modelIdentityKey, tableKey } from "./schema-keys.js"
 import { validateOptions, type ColumnList, type DdlExpressionLike, type IndexKeySpec, type TableOptionSpec } from "../../internal/table-options.js"
 import { type EscapeIdentifier, validateIdentifier } from "./schema-identifier.js"
 import { EnumTypeId, isEnumDefinition, type EnumDefinition } from "../schema-management.js"
@@ -550,12 +551,3 @@ export const fromDiscoveredValues = <const Values extends readonly unknown[]>(
     tables
   }
 }
-
-export const tableKey = (schemaName: string | undefined, name: string): string =>
-  `${schemaName ?? "public"}.${name}`
-
-export const enumKey = (schemaName: string | undefined, name: string): string =>
-  `${schemaName ?? "public"}.${name}`
-
-const modelIdentityKey = (schemaName: string | undefined, name: string): string =>
-  JSON.stringify([schemaName ?? "public", name])

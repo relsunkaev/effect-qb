@@ -1,8 +1,6 @@
 import { parse, toSql, type Expr } from "pgsql-ast-parser"
 import { TypeId, fromSql, make, render, type SchemaExpression } from "./schema-expression-value.js"
 
-export { TypeId, fromSql, isSchemaExpression, render, type Any, type SchemaExpression } from "./schema-expression-value.js"
-
 // Keep serialization lazy: callers can retain and update their AST before rendering.
 export const fromAst = (ast: Expr): SchemaExpression =>
   make({ ast, render: () => toSql.expr(ast) })
