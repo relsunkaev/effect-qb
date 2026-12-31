@@ -40,3 +40,13 @@ const selectParent = Q.select({ id: nodes.id }).pipe(Q.from(nodes), Q.leftJoin(p
 selectParent.pipe(Q.leftJoin(next, Q.eq(next.parentId, foreign.id)))
 // @ts-expect-error a conditional predicate must validate every referenced binding
 selectParent.pipe(Q.leftJoin(next, choice ? Q.eq(next.parentId, foreign.id) : Q.eq(next.id, nodes.id)))
+
+// A union of operands must keep its column and table identity paired.
+const selected = choice ? parent.id : parent.parentId
+const uncertain = choice ? parent.id : foreign.id
+selectParent.pipe(Q.leftJoin(next, Q.eq(next.parentId, selected)))
+Q.leftJoin(parent, Q.eq(selected, nodes.parentId))
+// @ts-expect-error an existing alias cannot mask a different table in one operand
+selectParent.pipe(Q.leftJoin(next, Q.eq(next.parentId, uncertain)))
+// @ts-expect-error the incoming alias must match every alternative as well
+Q.leftJoin(parent, Q.eq(uncertain, nodes.parentId))
