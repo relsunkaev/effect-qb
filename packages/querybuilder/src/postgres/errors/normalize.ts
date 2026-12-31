@@ -1,5 +1,6 @@
 import { markDriverError, unwrapDriverCause } from "../../internal/execution/driver-error.js"
 import type * as Renderer from "../../internal/renderer.js"
+import { isPostgresErrorLike, sqlStatePattern } from "./guards.js"
 import {
   getPostgresErrorDescriptor,
   isPostgresSqlStateCode,
@@ -18,9 +19,6 @@ import type {
 import type {
   PostgresErrorLike
 } from "./types.js"
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null
 
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined
@@ -55,8 +53,6 @@ const normalizeFields = (error: Record<string, unknown>): PostgresErrorFields =>
   routine: asString(error.routine)
 })
 
-const sqlStatePattern = /^[0-9A-Z]{5}$/
-
 export type { PostgresErrorLike } from "./types.js"
 
 /** Structured known Postgres SQLSTATE error derived from the catalog. */
@@ -90,16 +86,6 @@ export type PostgresDriverError =
   | KnownPostgresError
   | UnknownPostgresSqlStateError
   | UnknownPostgresDriverError
-
-/** Runtime guard for objects that look like Postgres driver errors. */
-export const isPostgresErrorLike = (value: unknown): value is PostgresErrorLike =>
-  isRecord(value) &&
-  (
-    (typeof value.code === "string" && sqlStatePattern.test(value.code)) ||
-    typeof value.severity === "string" ||
-    typeof value.message === "string" ||
-    typeof value.messagePrimary === "string"
-  )
 
 const errorMessageOf = (error: PostgresErrorLike): string =>
   error.message ?? error.messagePrimary ?? "Postgres driver error"
@@ -165,17 +151,4 @@ export const normalizePostgresDriverError = (
     query: context,
     cause
   } as UnknownPostgresDriverError)
-}
-
-/** Type guard for a specific SQLSTATE code. Raw errors narrow to their code. */
-export function hasSqlState<Code extends PostgresSqlStateCode>(
-  error: PostgresDriverError,
-  code: Code
-): error is KnownPostgresErrorByCode<Code>
-export function hasSqlState<Code extends PostgresSqlStateCode>(
-  error: unknown,
-  code: Code
-): error is { readonly code: Code }
-export function hasSqlState(error: unknown, code: PostgresSqlStateCode): boolean {
-  return isRecord(error) && error.code === code
 }

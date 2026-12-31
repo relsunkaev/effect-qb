@@ -12,66 +12,66 @@ type SqliteErrorDescriptorShape<Symbol extends string = string> = {
   readonly messageTemplate: string
 }
 
-const descriptor = <Symbol extends string>(
-  number: `${number}`,
-  symbol: Symbol,
-  messageTemplate: string
-): SqliteErrorDescriptorShape<Symbol> => ({
-  category: "sqlite",
-  number,
-  symbol,
-  tag: `@sqlite/${symbol.toLowerCase()}` as `@sqlite/${Lowercase<Symbol>}`,
-  messageTemplate
-})
+const rows = {
+  SQLITE_ERROR: ["1", "SQL error or missing database"],
+  SQLITE_INTERNAL: ["2", "Internal SQLite logic error"],
+  SQLITE_PERM: ["3", "Access permission denied"],
+  SQLITE_ABORT: ["4", "Callback routine requested an abort"],
+  SQLITE_BUSY: ["5", "Database file is locked"],
+  SQLITE_LOCKED: ["6", "Database table is locked"],
+  SQLITE_NOMEM: ["7", "Out of memory"],
+  SQLITE_READONLY: ["8", "Attempt to write a readonly database"],
+  SQLITE_INTERRUPT: ["9", "Operation terminated by sqlite3_interrupt"],
+  SQLITE_IOERR: ["10", "Disk I/O error"],
+  SQLITE_CORRUPT: ["11", "Database disk image is malformed"],
+  SQLITE_NOTFOUND: ["12", "Unknown opcode"],
+  SQLITE_FULL: ["13", "Insertion failed because database is full"],
+  SQLITE_CANTOPEN: ["14", "Unable to open the database file"],
+  SQLITE_PROTOCOL: ["15", "Database lock protocol error"],
+  SQLITE_EMPTY: ["16", "Database is empty"],
+  SQLITE_SCHEMA: ["17", "Database schema changed"],
+  SQLITE_TOOBIG: ["18", "String or blob exceeds size limit"],
+  SQLITE_CONSTRAINT: ["19", "Constraint violation"],
+  SQLITE_MISMATCH: ["20", "Data type mismatch"],
+  SQLITE_MISUSE: ["21", "Library used incorrectly"],
+  SQLITE_NOLFS: ["22", "Uses OS features not supported on host"],
+  SQLITE_AUTH: ["23", "Authorization denied"],
+  SQLITE_FORMAT: ["24", "Auxiliary database format error"],
+  SQLITE_RANGE: ["25", "Bind parameter index out of range"],
+  SQLITE_NOTADB: ["26", "File is not a database"],
+  SQLITE_NOTICE: ["27", "Notifications from sqlite3_log"],
+  SQLITE_WARNING: ["28", "Warnings from sqlite3_log"],
+  SQLITE_ROW: ["100", "sqlite3_step has another row ready"],
+  SQLITE_DONE: ["101", "sqlite3_step has finished executing"],
+  SQLITE_BUSY_RECOVERY: ["261", "Database is busy recovering"],
+  SQLITE_BUSY_SNAPSHOT: ["517", "Database snapshot is busy"],
+  SQLITE_BUSY_TIMEOUT: ["773", "Blocking POSIX advisory lock timed out"],
+  SQLITE_LOCKED_SHAREDCACHE: ["262", "Database table is locked in a shared cache"],
+  SQLITE_LOCKED_VTAB: ["518", "Virtual table is locked"],
+  SQLITE_CANTOPEN_NOTEMPDIR: ["270", "No temporary directory available"],
+  SQLITE_CANTOPEN_ISDIR: ["526", "Database path is a directory"],
+  SQLITE_CANTOPEN_FULLPATH: ["782", "Unable to resolve the full database path"],
+  SQLITE_CANTOPEN_CONVPATH: ["1038", "Unable to convert the database path"],
+  SQLITE_CANTOPEN_SYMLINK: ["1550", "Database path is a symbolic link"],
+  SQLITE_CONSTRAINT_ROWID: ["2579", "ROWID constraint failed"],
+  SQLITE_CONSTRAINT_CHECK: ["275", "CHECK constraint failed"],
+  SQLITE_CONSTRAINT_FOREIGNKEY: ["787", "FOREIGN KEY constraint failed"],
+  SQLITE_CONSTRAINT_NOTNULL: ["1299", "NOT NULL constraint failed"],
+  SQLITE_CONSTRAINT_PRIMARYKEY: ["1555", "PRIMARY KEY constraint failed"],
+  SQLITE_CONSTRAINT_UNIQUE: ["2067", "UNIQUE constraint failed"]
+} as const satisfies Record<string, readonly [number: `${number}`, messageTemplate: string]>
 
-export const sqliteErrorCatalogBySymbol = {
-  SQLITE_ERROR: descriptor("1", "SQLITE_ERROR", "SQL error or missing database"),
-  SQLITE_INTERNAL: descriptor("2", "SQLITE_INTERNAL", "Internal SQLite logic error"),
-  SQLITE_PERM: descriptor("3", "SQLITE_PERM", "Access permission denied"),
-  SQLITE_ABORT: descriptor("4", "SQLITE_ABORT", "Callback routine requested an abort"),
-  SQLITE_BUSY: descriptor("5", "SQLITE_BUSY", "Database file is locked"),
-  SQLITE_LOCKED: descriptor("6", "SQLITE_LOCKED", "Database table is locked"),
-  SQLITE_NOMEM: descriptor("7", "SQLITE_NOMEM", "Out of memory"),
-  SQLITE_READONLY: descriptor("8", "SQLITE_READONLY", "Attempt to write a readonly database"),
-  SQLITE_INTERRUPT: descriptor("9", "SQLITE_INTERRUPT", "Operation terminated by sqlite3_interrupt"),
-  SQLITE_IOERR: descriptor("10", "SQLITE_IOERR", "Disk I/O error"),
-  SQLITE_CORRUPT: descriptor("11", "SQLITE_CORRUPT", "Database disk image is malformed"),
-  SQLITE_NOTFOUND: descriptor("12", "SQLITE_NOTFOUND", "Unknown opcode"),
-  SQLITE_FULL: descriptor("13", "SQLITE_FULL", "Insertion failed because database is full"),
-  SQLITE_CANTOPEN: descriptor("14", "SQLITE_CANTOPEN", "Unable to open the database file"),
-  SQLITE_PROTOCOL: descriptor("15", "SQLITE_PROTOCOL", "Database lock protocol error"),
-  SQLITE_EMPTY: descriptor("16", "SQLITE_EMPTY", "Database is empty"),
-  SQLITE_SCHEMA: descriptor("17", "SQLITE_SCHEMA", "Database schema changed"),
-  SQLITE_TOOBIG: descriptor("18", "SQLITE_TOOBIG", "String or blob exceeds size limit"),
-  SQLITE_CONSTRAINT: descriptor("19", "SQLITE_CONSTRAINT", "Constraint violation"),
-  SQLITE_MISMATCH: descriptor("20", "SQLITE_MISMATCH", "Data type mismatch"),
-  SQLITE_MISUSE: descriptor("21", "SQLITE_MISUSE", "Library used incorrectly"),
-  SQLITE_NOLFS: descriptor("22", "SQLITE_NOLFS", "Uses OS features not supported on host"),
-  SQLITE_AUTH: descriptor("23", "SQLITE_AUTH", "Authorization denied"),
-  SQLITE_FORMAT: descriptor("24", "SQLITE_FORMAT", "Auxiliary database format error"),
-  SQLITE_RANGE: descriptor("25", "SQLITE_RANGE", "Bind parameter index out of range"),
-  SQLITE_NOTADB: descriptor("26", "SQLITE_NOTADB", "File is not a database"),
-  SQLITE_NOTICE: descriptor("27", "SQLITE_NOTICE", "Notifications from sqlite3_log"),
-  SQLITE_WARNING: descriptor("28", "SQLITE_WARNING", "Warnings from sqlite3_log"),
-  SQLITE_ROW: descriptor("100", "SQLITE_ROW", "sqlite3_step has another row ready"),
-  SQLITE_DONE: descriptor("101", "SQLITE_DONE", "sqlite3_step has finished executing"),
-  SQLITE_BUSY_RECOVERY: descriptor("261", "SQLITE_BUSY_RECOVERY", "Database is busy recovering"),
-  SQLITE_BUSY_SNAPSHOT: descriptor("517", "SQLITE_BUSY_SNAPSHOT", "Database snapshot is busy"),
-  SQLITE_BUSY_TIMEOUT: descriptor("773", "SQLITE_BUSY_TIMEOUT", "Blocking POSIX advisory lock timed out"),
-  SQLITE_LOCKED_SHAREDCACHE: descriptor("262", "SQLITE_LOCKED_SHAREDCACHE", "Database table is locked in a shared cache"),
-  SQLITE_LOCKED_VTAB: descriptor("518", "SQLITE_LOCKED_VTAB", "Virtual table is locked"),
-  SQLITE_CANTOPEN_NOTEMPDIR: descriptor("270", "SQLITE_CANTOPEN_NOTEMPDIR", "No temporary directory available"),
-  SQLITE_CANTOPEN_ISDIR: descriptor("526", "SQLITE_CANTOPEN_ISDIR", "Database path is a directory"),
-  SQLITE_CANTOPEN_FULLPATH: descriptor("782", "SQLITE_CANTOPEN_FULLPATH", "Unable to resolve the full database path"),
-  SQLITE_CANTOPEN_CONVPATH: descriptor("1038", "SQLITE_CANTOPEN_CONVPATH", "Unable to convert the database path"),
-  SQLITE_CANTOPEN_SYMLINK: descriptor("1550", "SQLITE_CANTOPEN_SYMLINK", "Database path is a symbolic link"),
-  SQLITE_CONSTRAINT_ROWID: descriptor("2579", "SQLITE_CONSTRAINT_ROWID", "ROWID constraint failed"),
-  SQLITE_CONSTRAINT_CHECK: descriptor("275", "SQLITE_CONSTRAINT_CHECK", "CHECK constraint failed"),
-  SQLITE_CONSTRAINT_FOREIGNKEY: descriptor("787", "SQLITE_CONSTRAINT_FOREIGNKEY", "FOREIGN KEY constraint failed"),
-  SQLITE_CONSTRAINT_NOTNULL: descriptor("1299", "SQLITE_CONSTRAINT_NOTNULL", "NOT NULL constraint failed"),
-  SQLITE_CONSTRAINT_PRIMARYKEY: descriptor("1555", "SQLITE_CONSTRAINT_PRIMARYKEY", "PRIMARY KEY constraint failed"),
-  SQLITE_CONSTRAINT_UNIQUE: descriptor("2067", "SQLITE_CONSTRAINT_UNIQUE", "UNIQUE constraint failed")
-} as const
+const indexBySymbol = () => Object.fromEntries<SqliteErrorDescriptorShape>(
+  Object.entries(rows).map(([symbol, [number, messageTemplate]]) => [symbol, {
+    category: "sqlite",
+    number,
+    symbol,
+    tag: `@sqlite/${symbol.toLowerCase()}` as SqliteErrorDescriptorShape["tag"],
+    messageTemplate
+  }])
+) as { readonly [S in keyof typeof rows]: SqliteErrorDescriptorShape<S> }
+
+export const sqliteErrorCatalogBySymbol = /*#__PURE__*/ indexBySymbol()
 
 export type SqliteErrorSymbol = keyof typeof sqliteErrorCatalogBySymbol
 
@@ -81,15 +81,16 @@ export type SqliteErrorNumber = SqliteErrorDescriptor["number"]
 
 export type SqliteErrorTag = SqliteErrorDescriptor["tag"]
 
-const sqliteErrorDescriptors = Object.values(sqliteErrorCatalogBySymbol)
+const indexByNumber = () => {
+  const grouped: Record<SqliteErrorNumber, SqliteErrorDescriptor[]> = {}
+  for (const entry of Object.values(sqliteErrorCatalogBySymbol)) {
+    const matches = grouped[entry.number] ??= []
+    matches.push(entry)
+  }
+  return grouped as Record<SqliteErrorNumber, readonly SqliteErrorDescriptor[]>
+}
 
-export const sqliteErrorCatalogByNumber = sqliteErrorDescriptors.reduce(
-  (acc, entry) => ({
-    ...acc,
-    [entry.number]: [...(acc[entry.number as SqliteErrorNumber] ?? []), entry]
-  }),
-  {} as Record<SqliteErrorNumber, readonly SqliteErrorDescriptor[]>
-)
+export const sqliteErrorCatalogByNumber = /*#__PURE__*/ indexByNumber()
 
 export const isSqliteErrorSymbol = (value: string): value is SqliteErrorSymbol =>
   Object.hasOwn(sqliteErrorCatalogBySymbol, value)

@@ -1,12 +1,12 @@
 import { markDriverError, unwrapDriverCause } from "../../internal/execution/driver-error.js"
 import type * as Renderer from "../../internal/renderer.js"
+import { isSqliteErrorLike } from "./guards.js"
 import {
   findSqliteErrorDescriptorsByNumberLoose,
   getSqliteErrorDescriptor,
   isSqliteErrorSymbol,
   type SqliteErrorDescriptor,
-  type SqliteErrorNumber,
-  type SqliteErrorSymbol,
+  type SqliteErrorSymbol
 } from "./catalog.js"
 import type {
   SqliteErrorFields,
@@ -16,9 +16,6 @@ import type {
   SqliteErrorLike,
   SqliteKnownErrorBase
 } from "./types.js"
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null
 
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined
@@ -82,19 +79,6 @@ export type SqliteDriverError =
   | KnownSqliteError
   | UnknownSqliteCodeError
   | UnknownSqliteDriverError
-
-/** Runtime guard for objects that look like SQLite driver errors. */
-export const isSqliteErrorLike = (value: unknown): value is SqliteErrorLike =>
-  isRecord(value) &&
-  (
-    typeof value.code === "string" ||
-    typeof value.errno === "string" ||
-    typeof value.errno === "number" ||
-    typeof value.sqlState === "string" ||
-    typeof value.sqlMessage === "string" ||
-    typeof value.message === "string" ||
-    typeof value.fatal === "boolean"
-  )
 
 const errorMessageOf = (error: SqliteErrorLike): string =>
   error.sqlMessage ?? error.message ?? "SQLite driver error"
@@ -191,32 +175,4 @@ export const normalizeSqliteDriverError = (
     query: context,
     cause
   } as UnknownSqliteDriverError)
-}
-
-/** Type guard for a SQLite catalog symbol. Raw errors narrow to their symbol. */
-export function hasSymbol<Symbol extends SqliteErrorSymbol>(
-  error: SqliteDriverError,
-  symbol: Symbol
-): error is KnownSqliteErrorBySymbol<Symbol>
-export function hasSymbol<Symbol extends SqliteErrorSymbol>(error: unknown, symbol: Symbol): error is { readonly symbol: Symbol }
-export function hasSymbol(error: unknown, symbol: SqliteErrorSymbol): boolean {
-  return isRecord(error) && error.symbol === symbol
-}
-
-type RawErrno<Number extends string> = Number | (Number extends `${infer Value extends number}` ? Value : never)
-
-/** Matches the catalog number of a normalized SQLite error or the number reported by a raw error. */
-export function hasNumber<Number extends SqliteErrorNumber>(
-  error: SqliteDriverError,
-  number: Number
-): error is KnownSqliteError & { readonly number: Number }
-export function hasNumber<Number extends SqliteErrorNumber>(
-  error: unknown,
-  number: Number
-): error is { readonly number: Number } | { readonly errno: RawErrno<Number> }
-export function hasNumber(error: unknown, number: SqliteErrorNumber): boolean {
-  if (!isRecord(error)) return false
-  if (typeof error.number === "string") return error.number === number
-  if (error._tag === "@sqlite/unknown/code" || error._tag === "@sqlite/unknown/driver") return false
-  return error.errno === number || (typeof error.errno === "number" && String(error.errno) === number)
 }

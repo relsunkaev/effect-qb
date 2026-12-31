@@ -16,3 +16,22 @@ export type Row = [
   messageTemplate: "%s" | (string & {}),
   sqlState?: Uppercase<string>
 ]
+
+// Only the packed JavaScript modules use this decoder. Every build checks
+// that it reproduces the original typed rows, including order and SQLSTATE.
+export const expandRows = (lines: string) => {
+  const rows: Record<string, [number, string, string, string?]> = {}
+  let symbol = ""
+  for (const line of lines.split("\n")) {
+    const [prefix, tail, code, message, state] = line.split("\t")
+    symbol = symbol.slice(0, Number(prefix)) + tail
+    const suffix = symbol.replace(/^(CR|EE|ER)_/, "").toLowerCase().replaceAll("_", "-")
+    const row: [number, string, string, string?] = [Number(code), suffix, message!]
+    if (state !== undefined) row.push(state)
+    rows[symbol] = row
+  }
+  return rows
+}
+
+export const expandInnodb = (pairs: readonly (readonly [id: number, code: number])[]) =>
+  Object.fromEntries(pairs.map(([id, code]) => [`ER_IB_MSG_${id}`, code]))

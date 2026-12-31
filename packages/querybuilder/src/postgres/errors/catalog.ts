@@ -506,7 +506,9 @@ export type PostgresErrorDescriptor<Code extends PostgresSqlStateCode = Postgres
   readonly primaryFields: readonly PostgresErrorSemanticField[]
 }
 
-export const postgresErrorCatalog = Object.freeze(Object.fromEntries(
+type Catalog = { readonly [Code in PostgresSqlStateCode]: PostgresErrorDescriptor<Code> }
+
+const indexCatalog = () => Object.freeze(Object.fromEntries(
   Object.entries(postgresErrorConditions).map(([code, condition]) => {
     const classCode = code.slice(0, 2) as PostgresErrorClassCode
     return [code, Object.freeze({
@@ -518,7 +520,9 @@ export const postgresErrorCatalog = Object.freeze(Object.fromEntries(
       primaryFields: Object.freeze(fieldsByCode[code as PostgresSqlStateCode] ?? [])
     })]
   })
-)) as unknown as { readonly [Code in PostgresSqlStateCode]: PostgresErrorDescriptor<Code> }
+)) as unknown as Catalog
+
+export const postgresErrorCatalog: Catalog = /*#__PURE__*/ indexCatalog()
 
 export const isPostgresSqlStateCode = (value: string): value is PostgresSqlStateCode => Object.hasOwn(postgresErrorCatalog, value)
 

@@ -1,5 +1,6 @@
 export * from "./catalog.js"
 export * from "./fields.js"
+export * from "./guards.js"
 export * from "./normalize.js"
 export * from "./requirements.js"
 export * from "./types.js"
@@ -13,7 +14,5 @@ export {
 
 export {
   hasNumber as hasErrorNumber,
-  hasSymbol as hasErrorSymbol,
-  isSqliteErrorLike as isSqliteErrorLike,
-  normalizeSqliteDriverError as normalizeSqliteDriverError
-} from "./normalize.js"
+  hasSymbol as hasErrorSymbol
+} from "./guards.js"

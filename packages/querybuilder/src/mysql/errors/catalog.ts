@@ -1,17 +1,7 @@
 import * as groups from "./catalog-data.js"
+import type { MysqlErrorCategory } from "./categories.js"
 
-export const mysqlErrorCategories = {
-  server: "server",
-  client: "client",
-  global: "global"
-} as const
-
-export type MysqlErrorCategory = keyof typeof mysqlErrorCategories
-export type MysqlCategoryOfSymbol<Symbol extends string> =
-  Symbol extends `ER_${string}` ? "server" :
-  Symbol extends `CR_${string}` ? "client" :
-  Symbol extends `EE_${string}` ? "global" :
-  MysqlErrorCategory
+export * from "./categories.js"
 
 const ambiguousNumbers = {
   "MY-011908": ["ER_IB_MSG_83", "ER_IB_ERR_PAGE_DIRTY_AT_SHUTDOWN"],
@@ -125,7 +115,7 @@ const indexCatalog = () => {
   return { bySymbol: ordered(bySymbol), byNumber: ordered(grouped) }
 }
 
-const { bySymbol, byNumber } = indexCatalog()
+const { bySymbol, byNumber } = /*#__PURE__*/ indexCatalog()
 export const mysqlErrorCatalogBySymbol = bySymbol as unknown as CatalogBySymbol
 export const mysqlErrorCatalogByNumber = byNumber as unknown as CatalogByNumber
 

@@ -1,4 +1,5 @@
 import { keepPublicDeclarations } from "../../../scripts/public-declarations.ts"
+import { compactMysqlCatalog } from "./mysql-catalog.ts"
 import { emitDialectDeclarations } from "./dialect-declarations.ts"
 import { mkdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
@@ -32,6 +33,7 @@ const main = async () => {
   if (!distStat.isDirectory()) {
     throw new Error("build did not produce a dist directory")
   }
+  await compactMysqlCatalog(distDir)
   await emitDialectDeclarations(distDir)
   await keepPublicDeclarations(tsrs)
 }

@@ -1,5 +1,6 @@
 export * from "./catalog.js"
 export * from "./fields.js"
+export * from "./guards.js"
 export * from "./normalize.js"
 export * from "./requirements.js"
 export * from "./types.js"
@@ -14,6 +15,6 @@ export {
 export {
   hasNumber as hasErrorNumber,
   hasSymbol as hasErrorSymbol,
-  isMysqlErrorLike as isMySqlErrorLike,
-  normalizeMysqlDriverError as normalizeMySqlDriverError
-} from "./normalize.js"
+  isMysqlErrorLike as isMySqlErrorLike
+} from "./guards.js"
+export { normalizeMysqlDriverError as normalizeMySqlDriverError } from "./normalize.js"
