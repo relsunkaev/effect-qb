@@ -541,3 +541,25 @@ export type UnconstrainedPresence<Ctx extends PredicateContext, Formula> =
       ? Ctx["contradiction"] extends false ? true : false
       : false
     : false
+
+// A column equality requires both sources and conflicts with a known NULL.
+// Distribute over pairs so one impossible alternative cannot rule out a row.
+type PairFacts<Ctx extends PredicateContext, A> =
+  A extends EqColumnAtom<infer Left, infer Right> ? {
+    readonly sourceNames: Ctx["sourceNames"] | SourceNameOfKey<Left> | SourceNameOfKey<Right>
+    readonly contradiction: [Extract<Left, Ctx["nullKeys"]> | Extract<Right, Ctx["nullKeys"]>] extends [never]
+      ? Ctx["contradiction"] : true
+  } : never
+
+// Join reachability uses only these two fields. Literal conflicts and
+// compound predicates still need the full predicate analysis.
+export type PresenceFacts<F extends PredicateFormula, Ctx extends PredicateContext = EmptyContext> =
+  Ctx["contradiction"] extends true ? Ctx
+  : [F] extends [TrueFormula] ? Ctx
+  : [F] extends [AtomFormula<infer A extends EqColumnAtom<string, string>>]
+    ? [LiteralKeys<Ctx["eqLiterals"]>] extends [never]
+      ? 0 extends (1 & A) ? AssumeFactsTrue<Ctx, F>
+        : [A] extends [never] ? AssumeFactsTrue<Ctx, F>
+        : PairFacts<Ctx, A>
+      : AssumeFactsTrue<Ctx, F>
+    : AssumeFactsTrue<Ctx, F>
