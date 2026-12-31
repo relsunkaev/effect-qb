@@ -298,19 +298,28 @@ export type FromApi<EngineDialect extends string, MutationTable extends Table.An
 
 // Check the entire input before distributing the result. A duplicate alias
 // on just one branch must reject the join.
+type JoinScope<
+  Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
+  Predicate extends CoreQuery.PredicateInput
+> = Input & (
+  CoreQuery.StatementOfPlan<Input> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
+    ? keyof CoreQuery.AvailableOfPlan<Input> extends never ? never
+      : Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<Input>> extends never
+        ? [JoinIssue<Predicate, JoinBindings<CoreQuery.AvailableOfPlan<Input>, Predicate>>] extends [never]
+          ? DistinctSource<Input, Source> : never
+        : never
+    : never
+)
+
 export type JoinInputPlan<
   Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
   Predicate extends CoreQuery.PredicateInput = never
-> = Input &
-  (CoreQuery.StatementOfPlan<Input> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
-    ? unknown : never) &
-  (keyof CoreQuery.AvailableOfPlan<Input> extends never ? never : unknown) &
-  (Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<Input>> extends never ? unknown : never) &
-  DistinctSource<Input, Source> &
+> = JoinScope<Input, Source, Dialect, Predicate> &
   SourceRequirementConstraint<Input, Source> &
   SourceDialectConstraint<Source, Dialect> &
-  CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<Input> | CoreQuery.SourceNameOf<Source>> &
-  ([JoinIssue<Predicate, JoinBindings<CoreQuery.AvailableOfPlan<Input>, Predicate>>] extends [never] ? unknown : never)
+  // Avoid collecting local names when neither operand can contain an aggregate.
+  ([Predicate] extends [CoreQuery.SimpleExpression] ? unknown
+    : CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<Input> | CoreQuery.SourceNameOf<Source>>)
 
 // A predicate can refer to the new source and correlated outer columns. Only
 // validate dependencies bound here. Missing names remain outstanding.
@@ -384,7 +393,7 @@ interface JoinBranch<
     CoreQuery.SelectionOfPlan<PlanValue>,
     CoreQuery.AddJoinRequired<CoreQuery.RequiredOfPlan<PlanValue>, this["available"], this["name"], Predicate, this["required"]>,
     CoreQuery.AvailableAfterJoin<
-      this["available"] & {},
+      this["available"],
       this["name"],
       Kind,
       Kind extends "inner" | "left"
