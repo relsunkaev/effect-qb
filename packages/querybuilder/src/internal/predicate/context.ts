@@ -196,18 +196,21 @@ type MarkUnknown<Ctx extends AnyContext> = Context<
   true
 >
 
+// Equality guarantees both keys in one step. Keep them separate while
+// testing known NULLs so a widened key cannot absorb a literal key.
 type AddNonNull<
   Ctx extends AnyContext,
-  Key extends string
+  Key extends string,
+  Other extends string = never
 > = Context<
-  Ctx["nonNullKeys"] | Key,
+  Ctx["nonNullKeys"] | Key | Other,
   Ctx["nullKeys"],
   Ctx["eqLiterals"],
   Ctx["neqLiterals"],
   Ctx["literalSets"],
   Ctx["jsonLiteralSets"],
-  Ctx["sourceNames"] | SourceNameOfKey<Key>,
-  [Extract<Key, Ctx["nullKeys"]>] extends [never] ? Ctx["contradiction"] : true,
+  Ctx["sourceNames"] | SourceNameOfKey<Key> | SourceNameOfKey<Other>,
+  [Extract<Key, Ctx["nullKeys"]> | Extract<Other, Ctx["nullKeys"]>] extends [never] ? Ctx["contradiction"] : true,
   Ctx["unknown"]
 >
 
@@ -302,14 +305,6 @@ type AddNeqLiteral<
 // each alternative because a union of nonempty maps can have no shared keys.
 type LiteralKeys<Map> = Map extends unknown ? keyof Map : never
 
-type ApplyEqColumn<
-  Ctx extends AnyContext,
-  Left extends string,
-  Right extends string
-> = [LiteralKeys<Ctx["eqLiterals"]>] extends [never]
-  ? AddNonNull<AddNonNull<Ctx, Left>, Right>
-  : ApplyEqColumnWithLiterals<Ctx, Left, Right>
-
 type ApplyEqColumnWithLiterals<
   Ctx extends AnyContext,
   Left extends string,
@@ -319,18 +314,18 @@ type ApplyEqColumnWithLiterals<
     ? EqLiteralValueOf<Ctx["eqLiterals"], Right> extends infer RightValue
       ? [LeftValue] extends [never]
         ? [RightValue] extends [never]
-          ? AddNonNull<AddNonNull<Ctx, Left>, Right>
+          ? AddNonNull<Ctx, Left, Right>
           : RightValue extends string
-            ? AddEqLiteral<AddNonNull<AddNonNull<Ctx, Left>, Right>, Left, RightValue>
+            ? AddEqLiteral<AddNonNull<Ctx, Left, Right>, Left, RightValue>
             : MarkContradiction<Ctx>
         : [RightValue] extends [never]
           ? LeftValue extends string
-            ? AddEqLiteral<AddNonNull<AddNonNull<Ctx, Left>, Right>, Right, LeftValue>
+            ? AddEqLiteral<AddNonNull<Ctx, Left, Right>, Right, LeftValue>
             : MarkContradiction<Ctx>
           : LeftValue extends RightValue
             ? LeftValue extends string
               ? RightValue extends string
-                ? AddEqLiteral<AddEqLiteral<AddNonNull<AddNonNull<Ctx, Left>, Right>, Left, LeftValue>, Right, RightValue>
+                ? AddEqLiteral<AddEqLiteral<AddNonNull<Ctx, Left, Right>, Left, LeftValue>, Right, RightValue>
                 : MarkContradiction<Ctx>
               : MarkContradiction<Ctx>
             : MarkContradiction<Ctx>
@@ -341,18 +336,20 @@ type ApplyAtom<
   Ctx extends AnyContext,
   Atom extends PredicateAtom
 > =
-  Atom extends NullAtom<infer Key extends string>
-    ? AddNull<Ctx, Key>
-    : Atom extends NonNullAtom<infer Key extends string>
-      ? AddNonNull<Ctx, Key>
-      : Atom extends EqLiteralAtom<infer Key extends string, infer Value extends string>
-        ? AddEqLiteral<Ctx, Key, Value>
-        : Atom extends NeqLiteralAtom<infer Key extends string, infer Value extends string>
-          ? AddNeqLiteral<Ctx, Key, Value>
-          : Atom extends LiteralSetAtom<infer Key extends string, infer Values extends string>
-            ? AddLiteralSet<Ctx, Key, Values>
-            : Atom extends EqColumnAtom<infer Left extends string, infer Right extends string>
-              ? ApplyEqColumn<Ctx, Left, Right>
+  Atom extends EqColumnAtom<infer Left extends string, infer Right extends string>
+    ? [LiteralKeys<Ctx["eqLiterals"]>] extends [never]
+      ? AddNonNull<Ctx, Left, Right>
+      : ApplyEqColumnWithLiterals<Ctx, Left, Right>
+    : Atom extends NullAtom<infer Key extends string>
+      ? AddNull<Ctx, Key>
+      : Atom extends NonNullAtom<infer Key extends string>
+        ? AddNonNull<Ctx, Key>
+        : Atom extends EqLiteralAtom<infer Key extends string, infer Value extends string>
+          ? AddEqLiteral<Ctx, Key, Value>
+          : Atom extends NeqLiteralAtom<infer Key extends string, infer Value extends string>
+            ? AddNeqLiteral<Ctx, Key, Value>
+            : Atom extends LiteralSetAtom<infer Key extends string, infer Values extends string>
+              ? AddLiteralSet<Ctx, Key, Values>
               : Atom extends StrictComparisonAtom<infer Keys extends string>
                 ? AddNonNull<Ctx, Keys>
                 : Atom extends UnknownAtom<any>
@@ -374,7 +371,7 @@ type ApplyNegativeAtom<
           : Atom extends LiteralSetAtom<infer Key extends string, any>
             ? AddNonNull<Ctx, Key>
             : Atom extends EqColumnAtom<infer Left extends string, infer Right extends string>
-              ? AddNonNull<AddNonNull<Ctx, Left>, Right>
+              ? AddNonNull<Ctx, Left, Right>
               : Atom extends StrictComparisonAtom<infer Keys extends string>
                 ? AddNonNull<Ctx, Keys>
                 : Atom extends UnknownAtom<any>

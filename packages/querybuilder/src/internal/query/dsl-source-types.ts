@@ -956,21 +956,31 @@ export type ForeignColumn<S, Source> = Source extends SourceBinding
 // Subsets and wrapped columns still use the full physical/codec checks.
 type ColumnOperand = { readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode }
 type ColumnPair = { readonly [ExpressionAst.TypeId]: { readonly left: ColumnOperand; readonly right: ColumnOperand } }
+type SameOperand<A, B> = [A, B] extends [B, A] ? true : false
+
+// Distribute over the operands first. Read each node once and check it as
+// a whole so alternative table identities cannot match independently.
 type Matches<Input extends ColumnOperand, Columns, S extends SourceBinding> = Input extends unknown
-  ? Input[typeof ExpressionAst.TypeId]["tableName"] extends S["name"]
-    ? [Columns] extends [readonly unknown[]]
-      ? Input extends Expression.Any
-        ? Input[typeof ExpressionAst.TypeId] extends ExpressionAst.ColumnNode<S["name"], infer Key, S["schemaName"] & (string | undefined), S["baseName"] & string>
-          ? Input[typeof ExpressionAst.TypeId] extends { readonly owner: symbol } ? false
-            : Extract<Columns, readonly [Key, ...unknown[]]> extends Signature<Key, Input>
-              ? Signature<Key, Input> extends Columns ? true : false
-            : false
+  ? MatchesColumn<Input, Columns, S, Input[typeof ExpressionAst.TypeId]>
+  : never
+
+type MatchesColumn<
+  Input extends ColumnOperand,
+  Columns,
+  S extends SourceBinding,
+  Node extends ExpressionAst.ColumnNode
+> = Node["tableName"] extends S["name"]
+  ? [Columns] extends [readonly unknown[]]
+    ? Input extends Expression.Any
+      ? [Node] extends [ExpressionAst.ColumnNode<S["name"], infer Key, S["schemaName"] & (string | undefined), S["baseName"] & string>]
+        ? [Node] extends [{ readonly owner: symbol }] ? false
+          : Extract<Columns, readonly [Key, ...unknown[]]> extends Signature<Key, Input>
+            ? Signature<Key, Input> extends Columns ? true : false
           : false
         : false
-      : [Input, Columns[keyof Columns & Input[typeof ExpressionAst.TypeId]["columnName"]]] extends
-        [Columns[keyof Columns & Input[typeof ExpressionAst.TypeId]["columnName"]], Input] ? true : false
-    : true
-  : never
+      : false
+    : SameOperand<Input, Columns[keyof Columns & Node["columnName"]]>
+  : true
 
 export type JoinIssue<P, S> = S extends SourceBinding
   ? S extends { readonly columns: unknown }

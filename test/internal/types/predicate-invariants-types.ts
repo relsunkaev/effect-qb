@@ -5,7 +5,9 @@ import * as Schema from "effect/Schema"
 import { Function as F, Query as Q } from "effect-qb"
 import { Type } from "effect-qb/postgres"
 import type { EmptyFacts, FactsOfFormula, GuaranteedLiteralSetInFacts, GuaranteedNeqLiteralInFacts } from "#internal/predicate/analysis.js"
-import type { TrueFormula } from "#internal/predicate/formula.js"
+import type { EqColumnAtom } from "#internal/predicate/atom.js"
+import type { AssumeFactsTrue, Context, PredicateContext } from "#internal/predicate/context.js"
+import type { AtomFormula, TrueFormula } from "#internal/predicate/formula.js"
 import type { PredicateKeyOfExpression } from "#internal/predicate/key.js"
 import type { FormulaOfPredicate } from "#internal/predicate/normalize.js"
 import type { RuntimeOf } from "#internal/scalar.js"
@@ -195,3 +197,23 @@ const badWideInNullTitle: WideInRow["title"] = null
 void wideInTitle
 void outsideWideInTitle
 void badWideInNullTitle
+
+// Equality implies both operands are present. An unknown key must not
+// hide a contradiction on the other side of the comparison.
+type Same<A, B> = [A, B] extends [B, A] ? true : false
+type Assert<T extends true> = T
+type First = EqColumnAtom<"a.id", "b.a">
+type Second = EqColumnAtom<"b.id", "c.b">
+type Missing = Context<never, "a.id">
+type Conflicting = Context<never, never, { "a.id": "1"; "b.a": "2" }>
+type Pair<Atom extends EqColumnAtom<string, string>, C extends PredicateContext = EmptyFacts> =
+  AssumeFactsTrue<C, AtomFormula<Atom>>
+type PairChecks = [
+  Assert<Same<Pair<First>["sourceNames"], "a" | "b">>,
+  Assert<Same<Pair<First>["nonNullKeys"], "a.id" | "b.a">>,
+  Assert<Same<Pair<First, Missing>["contradiction"], true>>,
+  Assert<Same<Pair<EqColumnAtom<string, "a.id">, Missing>["contradiction"], true>>,
+  Assert<Same<Pair<EqColumnAtom<"a.id", string>, Missing>["contradiction"], true>>,
+  Assert<Same<Pair<First | Second, Missing>["contradiction"], boolean>>,
+  Assert<Same<Pair<First, Conflicting>["contradiction"], true>>
+]
