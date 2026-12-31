@@ -34,7 +34,7 @@ import type {
   GuaranteedSourceNamesInFacts,
   PredicateState
 } from "../predicate/analysis.js"
-import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext, PresenceFacts, UnconstrainedPresence } from "../predicate/context.js"
+import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext, UnconstrainedPresence } from "../predicate/context.js"
 import type { FormulaOfPredicate } from "../predicate/normalize.js"
 import type { ColumnKey, ColumnKeyOfAst, PredicateKeyOfAst } from "../predicate/key.js"
 import type { PredicateFormula, TrueFormula } from "../predicate/formula.js"
@@ -1953,7 +1953,7 @@ type PresenceWitnessesOfSource<Source extends RowSet.AnySource> =
 // Each ON clause implies a set of required sources. Walk those edges in
 // reverse when a missing source rules out the rows that depend on it.
 type ImpliedNames<Source extends RowSet.AnySource> =
-  PreciseFactSet<PresenceFacts<PresentFormulaOfSource<Source>>["sourceNames"]>
+  PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Source>>>>
 
 type JoinDependencies<Available extends Record<string, RowSet.AnySource>> = {
   [K in AvailableNames<Available>]: ImpliedNames<Available[K]>
@@ -1987,7 +1987,7 @@ type DirectlyAbsentSourceNames<
     Available[K]["mode"] extends "required"
       ? never
       // Analyze the shared assumptions once, then apply each source's ON condition.
-      : PresenceFacts<PresentFormulaOfSource<Available[K]>, FactsOfFormula<Assumptions>>["contradiction"] extends true
+      : AssumeFactsTrue<FactsOfFormula<Assumptions>, PresentFormulaOfSource<Available[K]>>["contradiction"] extends true
         ? K
         : [KnownGuaranteedNullKeys<Facts>] extends [never] ? never
         : Extract<PresenceWitnessesOfSource<Available[K]>, KnownGuaranteedNullKeys<Facts>> extends never ? never : K

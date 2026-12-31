@@ -6,8 +6,8 @@ import { Function as F, Query as Q } from "effect-qb"
 import { Type } from "effect-qb/postgres"
 import type { EmptyFacts, FactsOfFormula, GuaranteedLiteralSetInFacts, GuaranteedNeqLiteralInFacts } from "#internal/predicate/analysis.js"
 import type { EqColumnAtom } from "#internal/predicate/atom.js"
-import type { AssumeFactsTrue, Context, PredicateContext, PresenceFacts } from "#internal/predicate/context.js"
-import type { AtomFormula, PredicateFormula, TrueFormula } from "#internal/predicate/formula.js"
+import type { AssumeFactsTrue, Context, PredicateContext } from "#internal/predicate/context.js"
+import type { AtomFormula, TrueFormula } from "#internal/predicate/formula.js"
 import type { PredicateKeyOfExpression } from "#internal/predicate/key.js"
 import type { FormulaOfPredicate } from "#internal/predicate/normalize.js"
 import type { RuntimeOf } from "#internal/scalar.js"
@@ -198,26 +198,22 @@ void wideInTitle
 void outsideWideInTitle
 void badWideInNullTitle
 
-// Join presence must agree with complete analysis, including a known NULL
-// on just one branch and conflicts between known literal values.
+// Equality implies both operands are present. An unknown key must not
+// hide a contradiction on the other side of the comparison.
 type Same<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
-type PresenceMatches<F extends PredicateFormula, C extends PredicateContext = EmptyFacts> =
-  Same<PresenceFacts<F, C>["sourceNames"], AssumeFactsTrue<C, F>["sourceNames"]> extends true
-    ? Same<PresenceFacts<F, C>["contradiction"], AssumeFactsTrue<C, F>["contradiction"]> : false
-
 type First = EqColumnAtom<"a.id", "b.a">
 type Second = EqColumnAtom<"b.id", "c.b">
-type Either = AtomFormula<First> | AtomFormula<Second>
 type Missing = Context<never, "a.id">
 type Conflicting = Context<never, never, { "a.id": "1"; "b.a": "2" }>
-type Impossible = Context<never, never, {}, {}, {}, {}, never, true>
-type PresenceChecks = [
-  Assert<PresenceMatches<AtomFormula<First>>>,
-  Assert<PresenceMatches<AtomFormula<First>, Missing>>,
-  Assert<PresenceMatches<Either, Missing>>,
-  Assert<PresenceMatches<AtomFormula<First | Second>, Missing>>,
-  Assert<PresenceMatches<AtomFormula<First>, Conflicting>>,
-  Assert<PresenceMatches<AtomFormula<First>, Impossible>>,
-  Assert<PresenceMatches<AtomFormula<First> | TrueFormula, Missing>>
+type Pair<Atom extends EqColumnAtom<string, string>, C extends PredicateContext = EmptyFacts> =
+  AssumeFactsTrue<C, AtomFormula<Atom>>
+type PairChecks = [
+  Assert<Same<Pair<First>["sourceNames"], "a" | "b">>,
+  Assert<Same<Pair<First>["nonNullKeys"], "a.id" | "b.a">>,
+  Assert<Same<Pair<First, Missing>["contradiction"], true>>,
+  Assert<Same<Pair<EqColumnAtom<string, "a.id">, Missing>["contradiction"], true>>,
+  Assert<Same<Pair<EqColumnAtom<"a.id", string>, Missing>["contradiction"], true>>,
+  Assert<Same<Pair<First | Second, Missing>["contradiction"], boolean>>,
+  Assert<Same<Pair<First, Conflicting>["contradiction"], true>>
 ]
