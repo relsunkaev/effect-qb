@@ -419,3 +419,24 @@ test("frozen plans and their refinements keep independent row checks", () => {
     expect(Schema.is(narrowed.projection.schema)(row)).toBe(false)
   }
 })
+
+test("one equality narrows every matching alias without changing later reads", () => {
+  const select = Query.select({
+    key: users.id, nested: { copy: users.id }, label: users.name
+  }).pipe(Query.from(users))
+  const byId = select.pipe(Query.where(Query.eq(users.id, 7)))
+  const bound = Pg.Compiler.compile(byId).bind()
+  const { projection } = bound
+  const valid = { key: 7, nested__copy: 7, label: "Ada" }
+  expect(projection.decode(bound, valid)).toEqual({ key: 7, nested: { copy: 7 }, label: "Ada" })
+  for (const key of ["key", "nested__copy"]) {
+    expect(() => projection.decode(bound, { ...valid, [key]: 9 })).toThrow()
+  }
+  for (const column of projection.columns.slice(0, 2)) {
+    expect(Schema.is(column.resultSchema)(7)).toBe(true)
+    expect(Schema.is(column.resultSchema)(9)).toBe(false)
+  }
+  const other = { key: 9, nested: { copy: 9 }, label: "Ada" }
+  expect(Schema.is(projection.schema)(other)).toBe(false)
+  expect(Schema.is(Query.resultSchema(select))(other)).toBe(true)
+})
