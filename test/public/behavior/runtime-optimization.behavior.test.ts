@@ -361,3 +361,61 @@ test("sparse updates read each declared field once, including hidden getters", (
   expect(bound.sql).toContain('set "name" = $1, "active" = true')
   expect(bound.params).toEqual(["new", 1])
 })
+
+test("first-row decoding and public schemas enforce the same literal filters after mapping", () => {
+  const read = Query.select({ key: users.id, label: users.name, active: users.active }).pipe(
+    Query.from(users),
+    Query.where(Query.in(users.id, 1, 2, 3)),
+    Query.where(Query.neq(users.id, 2)),
+    Query.where(Query.eq(users.name, "Ada")),
+    Query.where(Query.eq(users.active, true))
+  )
+  const query = Pg.Compiler.compile(read).bind()
+  const { projection } = query
+  const good = { key: 3, label: "Ada", active: true }
+  expect(projection.decode(query, { ...good, key: "3", active: 1 })).toEqual(good)
+  const columns = projection.columns
+  const key = columns[0]!.resultSchema
+  expect(key).toBe(columns[0]!.resultSchema)
+  expect(projection.schema).toBe(Query.resultSchema(read))
+  for (const id of [0, 1, 2, 3, 4]) {
+    const row = { ...good, key: id }
+    const allowed = id === 1 || id === 3
+    expect(Schema.is(key)(id)).toBe(allowed)
+    expect(Schema.is(projection.schema)(row)).toBe(allowed)
+    if (allowed) expect(projection.decode(query, row)).toEqual(row)
+    else expect(() => projection.decode(query, row)).toThrow()
+  }
+  expect(() => projection.decode(query, { ...good, active: false })).toThrow()
+  expect(() => projection.decode(query, { ...good, label: "ADA" })).toThrow()
+  try {
+    projection.decodeRows(query, [good], {
+      rowOffset: 17, valueMappings: { text: { fromDriver: () => "other" } }
+    })
+    throw new Error("Expected a rejected driver mapping")
+  } catch (error) {
+    expect(error).toMatchObject({
+      _tag: "RowDecodeError", stage: "schema", rowIndex: 17, projection: { alias: "label", path: ["label"] },
+      query: { sql: query.sql, params: query.params }
+    })
+  }
+})
+
+test("frozen plans and their refinements keep independent row checks", () => {
+  for (const compileFirst of [false, true]) {
+    const plan = Query.select({ id: users.id, label: users.name }).pipe(
+      Query.from(users), Query.where(Query.in(users.id, 1, 2))
+    )
+    const before = compileFirst ? Projection.compile(plan) : undefined
+    for (const key of Object.getOwnPropertySymbols(plan)) Object.freeze(Reflect.get(plan, key))
+    Object.freeze(plan)
+    const query = Pg.Compiler.compile(plan).bind()
+    const narrowed = Pg.Compiler.compile(plan.pipe(Query.where(Query.eq(users.id, 1)))).bind()
+    const row = { id: 2, label: "two" }
+    expect(query.projection).toBe(before ?? Projection.compile(plan))
+    expect(query.projection.decode(query, row)).toEqual(row)
+    expect(() => narrowed.projection.decode(narrowed, row)).toThrow()
+    expect(Schema.is(query.projection.schema)(row)).toBe(true)
+    expect(Schema.is(narrowed.projection.schema)(row)).toBe(false)
+  }
+})
