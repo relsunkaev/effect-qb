@@ -15,6 +15,9 @@ export interface Projection {
   readonly presence?: true
 }
 
+export const sameProjection = ({ path, alias }: Projection, field: Projection) =>
+  alias === field.alias && path.length === field.path.length && path.every((key, i) => key === field.path[i])
+
 /** Selection leaf paired with its resolved projection alias. */
 export interface FlattenedProjection extends Projection {
   readonly expression: Expression.Any

@@ -8,9 +8,9 @@ import * as SchemaIssue from "effect/SchemaIssue"
 import type * as Expression from "./scalar.js"
 import {
   applicationProjection, emptyProjection, planProjection, projectionMetadata, resultOperands,
-  type ProjectionColumn, type ProjectionMetadata
+  type PlanProjection, type ProjectionColumn, type ProjectionMetadata
 } from "./projection-model.js"
-import { pathKeyOf, setProjectionPath, validateProjections, type Projection } from "./projections.js"
+import { pathKeyOf, sameProjection, setProjectionPath, validateProjections, type Projection } from "./projections.js"
 import { applicationType, nullableType } from "./result-schema.js"
 import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
@@ -64,47 +64,45 @@ const assign = (row: Record<string, unknown>, column: Projection, value: unknown
   else setProjectionPath(row, column.path, value)
 }
 
-const sameLayout = (layout: readonly Projection[], columns: readonly Projection[]) =>
-  layout.length === columns.length && columns.every(({ path, alias }, i) => {
-    const field = layout[i]!
-    return alias === field.alias && path.length === field.path.length && path.every((key, j) => key === field.path[j])
-  })
-
 /** Compile an immutable plan once. Rendering and driver policy remain invocation-local. */
 export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledProjection<Query.ResultRow<P>> => {
   const projection = planProjection(plan)
   // A shared empty decoder must never retain the first write or its values.
-  projection.compiled ??= compileColumns(projection.columns, projection === emptyProjection ? undefined : plan)
+  projection.compiled ??= compileColumns(projection, projection === emptyProjection ? undefined : plan)
   return projection.compiled as CompiledProjection<Query.ResultRow<P>>
 }
 
 const compileColumns = <P extends Query.Plan.Any>(
-  columns: readonly ProjectionColumn[],
+  { columns, checks }: PlanProjection,
   plan: P | undefined
 ): CompiledProjection<Query.ResultRow<P>> => {
   const grouped = columns.some(column => column.presence)
   const application = grouped ? applicationProjection(plan) : undefined
-  const decoders = (application?.columns ?? columns).map(compileColumn)
-  let byPath: Map<string, ReturnType<typeof compileColumn>> | undefined
-  const layouts = new WeakMap<readonly Projection[], readonly BoundColumn[]>()
+  let decoders: readonly BoundColumn[] | undefined
+  let byPath: Map<string, BoundColumn> | undefined
+  let ordered: readonly Projection[] | undefined
+  let layouts: WeakMap<readonly Projection[], readonly BoundColumn[]> | undefined
   const bind = (layout: readonly Projection[]): readonly BoundColumn[] => {
-    if (!plan && !layout.length) return []
-    const existing = layouts.get(layout)
+    if (decoders && layout === ordered) return decoders
+    const existing = layouts?.get(layout)
     if (existing) return existing
-    // Built-in renderers preserve the validated selection order. Custom layouts
-    // can reorder columns and rename aliases, so resolve those by path.
-    const ordered = sameLayout(layout, columns)
-    if (!ordered) {
-      validateProjections(layout)
-      if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
-      byPath ??= new Map(decoders.map(decoder => [pathKeyOf(decoder.column.path), decoder]))
+    decoders ??= (application?.columns ?? columns).map((column, i) =>
+      compileColumn(column, grouped ? undefined : checks?.[i]))
+    // Reuse the validated selection order. Optional groups need their presence bits first.
+    if (!grouped && columns.length === layout.length && columns.every((column, i) => sameProjection(column, layout[i]!))) {
+      if (plan) ordered = layout
+      return decoders
     }
-    const bound = layout.map((projection, i) => {
-      const decoder = ordered ? decoders[i] : byPath!.get(pathKeyOf(projection.path))
+    validateProjections(layout)
+    if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
+    const paths = byPath ??= new Map(decoders.map(decoder => [pathKeyOf(decoder.path), decoder]))
+    const bound = layout.map(projection => {
+      const decoder = paths.get(pathKeyOf(projection.path))
       if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
-      return { projection, decoder }
+      return { ...decoder, alias: projection.alias, path: projection.path }
     })
-    if (grouped) bound.sort((a, b) => presenceOrder(a.decoder.column) - presenceOrder(b.decoder.column))
+    if (grouped) bound.sort((a, b) => presenceOrder(a.column) - presenceOrder(b.column))
+    layouts ??= new WeakMap()
     layouts.set(layout, bound)
     return bound
   }
@@ -240,8 +238,8 @@ const prepareCodec = (codec: Schema.Top) => ({
 })
 const codecs = new WeakMap<Schema.Top, ReturnType<typeof prepareCodec>>()
 
-const compileColumn = (column: ProjectionColumn) => {
-  const { dbType, codec } = column
+const compileColumn = (column: ProjectionColumn, check?: (value: unknown) => boolean) => {
+  const { dbType, codec, path, alias } = column
   const application = applicationType(codec)
   let parser = codecs.get(codec)
   if (!parser) {
@@ -257,22 +255,23 @@ const compileColumn = (column: ProjectionColumn) => {
     tag !== undefined && tag === runtimeTag(dbType)
   return {
     direct,
+    codec,
+    path,
+    alias,
     column,
     json,
     transformed: application.ast !== column.codec.ast,
     parser,
     // An SQL collation can equate different strings. Never return a value
     // outside the narrower application type promised by the query.
-    narrowed: column.resultSchema.ast === application.ast ||
+    narrowed: direct && check ? check :
+      column.resultSchema.ast === application.ast ||
       (direct && column.nullability === "maybe" && column.resultSchema === nullableType(application))
-      ? undefined : Schema.is(column.resultSchema)
+        ? undefined : Schema.is(column.resultSchema)
   }
 }
 
-interface BoundColumn {
-  readonly projection: Projection
-  readonly decoder: ReturnType<typeof compileColumn>
-}
+type BoundColumn = ReturnType<typeof compileColumn>
 
 const decodeRow = <Row>(
   rendered: Renderer.RenderedQuery<Row, string>,
@@ -284,27 +283,27 @@ const decodeRow = <Row>(
 ): Row => {
   const decoded: Record<string, unknown> = {}
   for (const column of columns) {
-    const { path, alias } = column.projection
+    const { path, alias } = column
     if (!Object.hasOwn(row, alias)) {
       throw makeRowDecodeError(rendered, column, rowIndex, undefined, "schema",
         new Error(`Missing required projection alias '${alias}'`))
     }
     if (grouped && isAbsent(decoded, path)) continue
     const value = decodeValue(rendered, column, rowIndex, row[alias], options)
-    if (column.decoder.narrowed && !column.decoder.narrowed(value)) {
+    if (column.narrowed && !column.narrowed(value)) {
       throw makeRowDecodeError(rendered, column, rowIndex, row[alias], "schema",
         new Error("Decoded value does not match the query result schema"), value)
     }
     const key = path[0]!
-    if (path.length === 1 && key !== "__proto__" && !column.decoder.column.presence) decoded[key] = value
-    else assign(decoded, column.decoder.column, value)
+    if (path.length === 1 && key !== "__proto__" && !grouped) decoded[key] = value
+    else assign(decoded, column.column, value)
   }
   return decoded as Row
 }
 
 const makeRowDecodeError = (
   rendered: Renderer.RenderedQuery<unknown, string>,
-  { projection, decoder }: BoundColumn,
+  { path, alias, column }: BoundColumn,
   rowIndex: number,
   raw: unknown,
   stage: RowDecodeError["stage"],
@@ -316,19 +315,19 @@ const makeRowDecodeError = (
         message: cause.message,
         issue: cause.issue,
         paths: SchemaIssue.makeFormatterStandardSchemaV1()(cause.issue).issues.map((issue) =>
-          [...projection.path, ...(issue.path ?? []).map((key) => typeof key === "object" ? key.key : key)]
+          [...path, ...(issue.path ?? []).map((key) => typeof key === "object" ? key.key : key)]
         )
       }
     : undefined
   return {
     _tag: "RowDecodeError",
     message: stage === "normalize"
-      ? `Failed to normalize projection '${projection.alias}'`
-      : `Failed to decode projection '${projection.alias}' against its runtime schema`,
+      ? `Failed to normalize projection '${alias}'`
+      : `Failed to decode projection '${alias}' against its runtime schema`,
     dialect: rendered.dialect,
     query: { sql: rendered.sql, params: rendered.params },
-    projection: { alias: projection.alias, path: projection.path },
-    dbType: decoder.column.dbType,
+    projection: { alias, path },
+    dbType: column.dbType,
     rowIndex,
     raw,
     normalized,
@@ -345,8 +344,8 @@ const decodeValue = (
   raw: unknown,
   options: DecodeOptions
 ): unknown => {
-  const { column, direct, json, transformed, parser } = bound.decoder
-  if (direct && isPrimitiveValue(column.codec, raw) &&
+  const { column, direct, json, transformed, parser } = bound
+  if (direct && isPrimitiveValue(bound.codec, raw) &&
       (options.driverMode === "normalized" || !(options.valueMappings ?? rendered.valueMappings))) {
     return raw
   }

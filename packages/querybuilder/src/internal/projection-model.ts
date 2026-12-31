@@ -9,14 +9,15 @@ import type { StoredOf } from "./json/storage.js"
 import type { PredicateFormula } from "./predicate/formula.js"
 import { assumeFormulaTrue, caseResults, formulaOfExpression, hideBindings, predicateKeyOfExpression, trueFormula } from "./predicate/runtime.js"
 import { hasPresence } from "./presence.js"
-import { columnResultSchema } from "./result-schema.js"
-import { flattenSelection, validateProjections, type Projection } from "./projections.js"
+import { applicationType, columnResultSchema, literalCheck } from "./result-schema.js"
+import { flattenSelection, sameProjection, validateProjections, type Projection } from "./projections.js"
 import { inspectExpression } from "./query/inspect-expression.js"
 import * as Query from "./query/plan.js"
 import type { CompiledProjection } from "./row-decoder.js"
 import type { SqlFeature } from "./query/requirements.js"
 import * as RowSet from "./row-set.js"
 import { resultTypes, setOperands } from "./runtime/branch-type.js"
+import { isJsonDbType } from "./runtime/driver-value-mapping.js"
 import { primitiveTag } from "./runtime/value.js"
 import { expressionRuntimeSchema, runtimeSchemaForDbType } from "./runtime/schema.js"
 
@@ -305,13 +306,17 @@ export const inheritProjection = <A extends Expression.Any>(value: A, plan: Quer
   return value
 }
 
-interface PlanProjection {
+export interface PlanProjection {
+  checks?: Array<ReturnType<typeof literalCheck>>
   readonly columns: readonly ProjectionColumn[]
   compiled?: CompiledProjection<unknown>
   application?: ApplicationProjection
 }
 
-const projections = new WeakMap<Query.Plan.Any, PlanProjection>()
+// Keep the projection with the private state created for each immutable plan.
+// A frozen state cannot take a cache entry.
+const projectionKey = Symbol()
+const frozenProjections = new WeakMap<Query.Plan.Any, PlanProjection>()
 
 // Statements without a result have no scope, codecs or query-specific filters
 // to resolve. A SELECT can still describe nested empty objects.
@@ -425,12 +430,16 @@ export function describeExpression(expression: Expression.Any): ExpressionMetada
   return metadata
 }
 
-const scalarColumns = new WeakMap<Expression.Any, ExpressionMetadata>()
+const scalarColumns = new WeakMap<Expression.Any, ProjectionColumn>()
 
-const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly ProjectionColumn[] => {
+const describeColumns = (
+  plan: Query.Plan.Any,
+  scope: ProjectionScope,
+  filters?: Pick<PlanProjection, "checks">
+): readonly ProjectionColumn[] => {
   const projections = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
   validateProjections(projections, true)
-  return Object.freeze(projections.map(({ path, expression, alias, presence }) => {
+  return Object.freeze(projections.map(({ path, expression, alias, presence }, index) => {
     const binding = { path: Object.freeze(path), alias, ...(presence && { presence }) }
     const state = expression[Expression.TypeId]
     // Ordinary table columns share their codec and origin across queries.
@@ -438,11 +447,26 @@ const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly
     if (astOf(expression)?.kind === "column" && !inherited.has(state) && primitiveTag(state.runtimeSchema)) {
       let base = scalarColumns.get(expression)
       if (!base) {
-        base = { ...describeExpression(expression) }
+        base = Object.freeze({ ...describeExpression(expression), path: binding.path, alias })
         scalarColumns.set(expression, base)
       }
       const nullability = scope.nullabilityOf(expression)
-      const resultSchema = columnResultSchema(base, predicateKeyOfExpression(expression), scope.facts, nullability)
+      const key = predicateKeyOfExpression(expression)
+      // After a non-null primitive passes its codec only the predicate remains.
+      // Build the public schema on demand with that same check.
+      if (filters && key && nullability === "never" && !isJsonDbType(base.dbType)) {
+        const check = literalCheck(scope.facts, key)
+        if (check) {
+          (filters.checks ??= [])[index] = check
+          let schema: Schema.Top | undefined
+          return Object.freeze({
+            ...base, ...binding, nullability,
+            get resultSchema() { return schema ??= applicationType(base.codec).check(Schema.makeFilter(check)) }
+          })
+        }
+        if (!presence && base.nullability === nullability && sameProjection(base, binding)) return base
+      }
+      const resultSchema = columnResultSchema(base, key, scope.facts, nullability)
       return Object.freeze({ ...base, ...binding, nullability, resultSchema })
     }
     return describe(expression, scope, binding)
@@ -452,14 +476,18 @@ const describeColumns = (plan: Query.Plan.Any, scope: ProjectionScope): readonly
 // Derived sources and executors share these facts. Keep SQL and parameters local to each call.
 export const planProjection = (plan: Query.Plan.Any): PlanProjection => {
   if (hasNoResult(plan)) return emptyProjection
-  const cached = projections.get(plan)
+  const state = Query.getQueryState(plan)
+  const local = Object.isExtensible(state)
+  const cached = (state as { [projectionKey]?: PlanProjection })[projectionKey] ?? (!local && frozenProjections.get(plan))
   if (cached) return cached
   const operands = resultOperands(plan)
+  const filters: Pick<PlanProjection, "checks"> = {}
   const columns = operands
     ? setColumns(plan, operands.map(projectionColumns))
-    : describeColumns(plan, projectionScope(plan[RowSet.TypeId].available, Query.getQueryState(plan).assumptions))
-  const result = { columns }
-  projections.set(plan, result)
+    : describeColumns(plan, projectionScope(plan[RowSet.TypeId].available, state.assumptions), filters)
+  const result = { columns, checks: filters.checks }
+  if (local) Object.defineProperty(state, projectionKey, { value: result })
+  else frozenProjections.set(plan, result)
   return result
 }
 

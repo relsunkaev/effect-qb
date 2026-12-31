@@ -53,6 +53,15 @@ export const nullableType = (value: Schema.Top) => {
   return schema
 }
 
+export const literalCheck = (facts: RuntimeContext, key: string) => {
+  const allowed = facts.literalSets.get(key)
+  const excluded = facts.neqLiterals.get(key)
+  if (allowed || excluded) return (value: unknown) => {
+    const literal = valueKeyOfLiteral(value)
+    return literal === "unknown" || ((!allowed || allowed.has(literal)) && !excluded?.has(literal))
+  }
+}
+
 export const columnResultSchema = (
   column: ExpressionMetadata,
   key: string | undefined,
@@ -71,14 +80,8 @@ export const columnResultSchema = (
   }
   if (key === undefined) return schema
 
-  const allowed = facts.literalSets.get(key)
-  const excluded = facts.neqLiterals.get(key)
-  if (allowed || excluded) {
-    schema = schema.check(Schema.makeFilter((value) => {
-      const literal = valueKeyOfLiteral(value)
-      return literal === "unknown" || ((!allowed || allowed.has(literal)) && !excluded?.has(literal))
-    }))
-  }
+  const check = literalCheck(facts, key)
+  if (check) schema = schema.check(Schema.makeFilter(check))
   if (json) {
     const prefix = key + "#json:"
     for (const [fact, values] of facts.literalSets) {
