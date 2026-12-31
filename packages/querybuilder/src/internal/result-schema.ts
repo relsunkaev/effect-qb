@@ -32,30 +32,22 @@ const jsonMatches = (value: unknown, path: readonly string[], allowed: ReadonlyS
 
 // The same codec can back many columns and queries. Keep parameter-specific
 // filters local to the projection, outside these identity caches.
-const types = new WeakMap<Schema.Top, Schema.Top>()
-const nullable = new WeakMap<Schema.Top, Schema.Top>()
-
-export const applicationType = (codec: Schema.Top) => {
-  let value = types.get(codec)
-  if (!value) {
-    value = Schema.toType(codec)
-    types.set(codec, value)
+const cachedSchema = (derive: (codec: Schema.Top) => Schema.Top) => {
+  const cache = new WeakMap<Schema.Top, Schema.Top>()
+  return (codec: Schema.Top) => {
+    let schema = cache.get(codec)
+    if (!schema) {
+      schema = derive(codec)
+      cache.set(codec, schema)
+    }
+    return schema
   }
-  return value
 }
 
-export const nullableType = (value: Schema.Top) => {
-  let schema = nullable.get(value)
-  if (!schema) {
-    schema = Schema.NullOr(value)
-    nullable.set(value, schema)
-  }
-  return schema
-}
+export const applicationType = /*#__PURE__*/ cachedSchema(Schema.toType)
+export const nullableType = /*#__PURE__*/ cachedSchema(Schema.NullOr)
 
-export const literalCheck = (facts: RuntimeContext, key: string) => {
-  const allowed = facts.literalSets.get(key)
-  const excluded = facts.neqLiterals.get(key)
+export const literalCheck = (allowed?: ReadonlySet<string>, excluded?: ReadonlySet<string>) => {
   if (allowed || excluded) return (value: unknown) => {
     const literal = valueKeyOfLiteral(value)
     return literal === "unknown" || ((!allowed || allowed.has(literal)) && !excluded?.has(literal))
@@ -80,7 +72,7 @@ export const columnResultSchema = (
   }
   if (key === undefined) return schema
 
-  const check = literalCheck(facts, key)
+  const check = literalCheck(facts.literalSets.get(key), facts.neqLiterals.get(key))
   if (check) schema = schema.check(Schema.makeFilter(check))
   if (json) {
     const prefix = key + "#json:"
