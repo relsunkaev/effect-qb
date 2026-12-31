@@ -1351,34 +1351,36 @@ export type AvailableNames<Available extends Record<string, RowSet.AnySource>> =
 
 export type TrueAssumptions = TrueFormula
 
+type PlanShape = QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+
 /** Extracts the public plan state carried under `RowSet.TypeId`. */
 type QueryPlanParts<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = PlanValue[typeof RowSet.TypeId]
 
 /** Extracts the internal phantom query state carried under `QueryTypeId`. */
 type QueryPlanState<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = PlanValue[typeof QueryTypeId]
 
 /** Extracts the selection carried by a query plan. */
 export type SelectionOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanParts<PlanValue>["selection"]
 
 /** Extracts the public required-source state carried by a query plan. */
 export type RequiredOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanParts<PlanValue>["required"]
 
 /** Extracts the available-source scope carried by a query plan. */
 export type AvailableOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanParts<PlanValue>["available"]
 
 /** Extracts the effective dialect carried by a query plan. */
 export type PlanDialectOf<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = NormalizeDialect<QueryPlanParts<PlanValue>["dialect"]>
 
 /** After distributing a modifier over the plan, the branch already has its exact keys. */
@@ -1400,22 +1402,22 @@ export type GroupedOfPlan<P extends Plan.Any> = [GroupedOfBranch<P>] extends [ne
 
 /** Extracts the available-name phantom carried by a query plan. */
 export type ScopedNamesOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["availableNames"]
 
 /** Extracts the outstanding-required-source phantom carried by a query plan. */
 export type OutstandingOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["required"]
 
 export type AssumptionsOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["assumptions"]
 
 export type CheckPhysicalNamesOfPlan<Input extends Plan.Any> = QueryPlanState<Input>["checkPhysicalNames"] & boolean
 
 export type FactsOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["facts"]
 
 export type CommonSetFacts<
@@ -1426,7 +1428,7 @@ export type CommonSetFacts<
   : EmptyFacts
 
 export type PredicateStateOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = PredicateState<AssumptionsOfPlan<PlanValue>, FactsOfPlan<PlanValue>>
 
 /** Share one phantom slot across plan composition, independently exposing behavior and SQL syntax. */
@@ -1508,7 +1510,7 @@ type NodeRequirements<Node> =
 
 type LeafNode = { readonly kind: "column" | "literal"; readonly free?: never }
 type Leaf = { readonly [ExpressionAst.TypeId]: LeafNode }
-type SimpleExpression<Dialect extends string = string> = {
+export type SimpleExpression<Dialect extends string = string> = {
   readonly [Expression.TypeId]: { readonly dialect: Dialect }
   readonly [ExpressionAst.TypeId]:
     | LeafNode
@@ -1525,7 +1527,10 @@ export type ExpressionRequirements<Value> = Value extends SimpleExpression<"stan
   : Value extends { readonly [ExpressionAst.TypeId]: infer Node extends { readonly kind: string } }
     ? ExpressionAst.Any["kind"] extends Node["kind"] ? never
       : Node extends ExpressionAst.ExcludedNode ? { readonly excluded: Value }
-      : NodeRequirements<Node> | ExpressionExtensions<Value>
+      : ExpressionExtensions<Value> | (Node extends ExpressionAst.JsonAccessNode
+          ? Exclude<keyof Node, keyof ExpressionAst.JsonAccessNode> extends never
+            ? JsonRequirements<Node> | ExpressionRequirements<Node["base"]> : NodeRequirements<Node>
+          : NodeRequirements<Node>)
     : never
 
 export type SelectionRequirements<Value> = 0 extends (1 & Value) ? never
@@ -1579,17 +1584,17 @@ export type SourceCapabilitiesOf<Source extends SourceLike> = Extract<SourceRequ
 
 /** Extracts the statement kind carried by a query plan. */
 export type StatementOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["statement"]
 
 /** Extracts the mutation target phantom carried by a query plan. */
 export type MutationTargetOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["target"]
 
 /** Extracts whether an insert plan still needs a source attached. */
 export type InsertSourceStateOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["insertSource"]
 
 type PresenceWitnessKeysOfSelection<Selection> = Selection extends Expression.Any
@@ -2024,17 +2029,27 @@ type RequiredSourceNamesInScope<
   AbsentSourceNamesInScope<Available, Assumptions, Facts>
 >
 
+// Reading a join's condition must not resolve the entire dependency graph.
+// Compute the mode only when a consumer actually needs the source's presence.
+interface EffectiveSource<
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext,
+  K extends keyof Available
+> extends RowSet.Source<
+  Available[K]["name"], RowSet.SourceMode,
+  PresentFormulaOfSource<Available[K]>, PresenceWitnessesOfSource<Available[K]>
+> {
+  readonly mode: K extends RequiredSourceNamesInScope<Available, Assumptions, Facts> ? "required" : Available[K]["mode"]
+  readonly baseName?: Available[K]["baseName"] & string
+}
+
 export type EffectiveAvailable<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = {
-  readonly [K in keyof Available]: RowSet.Source<
-    Available[K]["name"],
-    K extends RequiredSourceNamesInScope<Available, Assumptions, Facts> ? "required" : Available[K]["mode"],
-    PresentFormulaOfSource<Available[K]>,
-    PresenceWitnessesOfSource<Available[K]>
-  > & { readonly baseName?: Available[K]["baseName"] }
+  readonly [K in keyof Available]: EffectiveSource<Available, Assumptions, Facts, K>
 }
 
 type HasAbsentSource<

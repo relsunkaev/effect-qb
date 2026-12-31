@@ -773,29 +773,38 @@ export type ClauseSource<Source extends FromInput> =
     Source extends CoreQuery.TableLike<any, any>
       ? Source extends { readonly kind: "values" | "unnest" } ? Source
         : Source[typeof Table.TypeId] extends { readonly kind: "view" } ? Source
-        : ClauseTable<
-          Source[typeof Table.TypeId]["name"],
-          Source[typeof Plan.TypeId]["dialect"],
-          CoreQuery.PresenceWitnessKeysOfSource<Source>,
-          Source[typeof Table.TypeId]["schemaName"],
-          keyof Source[typeof Plan.TypeId]["selection"] & string,
-          Source[typeof Table.TypeId]["baseName"],
-          Source[typeof Table.TypeId] extends { readonly primaryKey: readonly (infer K extends string)[]; readonly conflictArbiters: readonly (infer A)[] }
-            // A second DEFERRABLE UNIQUE on the same columns does not defer the primary key.
-            ? Extract<A, { readonly scope: "deferrable" }> extends never ? K
-              : Source extends Table.AnyTable ? "deferrablePrimaryKey" extends Table.CheckFeaturesOf<Source> ? never : K : never
-            : never,
-          Source[typeof Table.TypeId] extends { readonly kind: "alias"; readonly fields: infer F }
-            ? Source extends { readonly __effect_qb_owner__: symbol } ? Source[typeof Plan.TypeId]["selection"]
-              : AliasColumns<F, true extends NeedsBoundColumn<F[keyof F]> ? Source[typeof Plan.TypeId]["selection"] : never>
-            : Source[typeof Plan.TypeId]["selection"],
-          Source[typeof Table.TypeId] extends { readonly kind: "alias" } ? Source[typeof Table.TypeId]["name"]
-            : Casing.Name<Casing.Of<Source>, "tables", Source[typeof Table.TypeId]["baseName"]>,
-          Source extends { readonly [Table.options]: unknown } ? Source :
-            Source[typeof Table.TypeId] extends { readonly conflictArbiters: readonly (infer A)[] } ? A : never,
-          Casing.Name<Casing.Of<Source>, "tables", Source[typeof Table.TypeId]["baseName"]>
-        >
+        : BoundSource<Source>
       : Source
+
+// Keep metadata lookups indexed. Testing a bare type parameter here
+// would split a union of definitions and change inference for erased tables.
+type Binding<S extends CoreQuery.TableLike<any, any>> = S[typeof Table.TypeId]
+
+type BoundSource<
+  Source extends CoreQuery.TableLike<any, any>,
+  Selection = Source[typeof Plan.TypeId]["selection"]
+> = ClauseTable<
+  Binding<Source>["name"],
+  Source[typeof Plan.TypeId]["dialect"],
+  CoreQuery.PresenceWitnessKeysOfSource<Source>,
+  Binding<Source>["schemaName"],
+  keyof Selection & string,
+  Binding<Source>["baseName"],
+  Binding<Source> extends { readonly primaryKey: readonly (infer K extends string)[]; readonly conflictArbiters: readonly (infer A)[] }
+    // A second DEFERRABLE UNIQUE on the same columns does not defer the primary key.
+    ? Extract<A, { readonly scope: "deferrable" }> extends never ? K
+      : Source extends Table.AnyTable ? "deferrablePrimaryKey" extends Table.CheckFeaturesOf<Source> ? never : K : never
+    : never,
+  Binding<Source> extends { readonly kind: "alias"; readonly fields: infer F }
+    ? Source extends { readonly __effect_qb_owner__: symbol } ? Selection
+      : AliasColumns<F, true extends NeedsBoundColumn<F[keyof F]> ? Selection : never>
+    : Selection,
+  Binding<Source> extends { readonly kind: "alias" } ? Binding<Source>["name"]
+    : Casing.Name<Casing.Of<Source>, "tables", Binding<Source>["baseName"]>,
+  Source extends { readonly [Table.options]: unknown } ? Source :
+    Binding<Source> extends { readonly conflictArbiters: readonly (infer A)[] } ? A : never,
+  Casing.Name<Casing.Of<Source>, "tables", Binding<Source>["baseName"]>
+>
 
 // Class selectors require extra inference. Resolve them only for writes.
 // A keyless table cannot be proved by any ON predicate.
@@ -985,7 +994,10 @@ type MatchesColumn<
 export type JoinIssue<P, S> = S extends SourceBinding
   ? S extends { readonly columns: unknown }
     ? P extends ColumnPair
-      ? false extends Matches<P[typeof ExpressionAst.TypeId]["left" | "right"], S["columns"], S>
+      ? false extends (
+          Matches<P[typeof ExpressionAst.TypeId]["left"], S["columns"], S>
+          | Matches<P[typeof ExpressionAst.TypeId]["right"], S["columns"], S>
+        )
         ? ForeignColumn<P, S> : never
       : ForeignColumn<P, S>
     : ForeignColumn<P, S>

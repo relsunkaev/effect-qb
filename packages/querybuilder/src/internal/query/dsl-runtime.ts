@@ -461,7 +461,7 @@ export interface Comparison<D extends Profile, K extends OrdinaryComparison, Mod
   <Operand extends NumericColumn, L extends Operand, R extends Operand>(
     left: L, right: R
   ): AstBackedExpression<
-    boolean, D["boolDb"], Mode, "standard", "scalar", Expression.ColumnDependencies<L | R>,
+    boolean, D["boolDb"], Mode, "standard", "scalar", Expression.ColumnDependencies<L> | Expression.ColumnDependencies<R>,
     { readonly kind: K; readonly left: L; readonly right: R }
   >
   <L extends CoreQuery.ExpressionInput, R extends CoreQuery.ExpressionInput>(
