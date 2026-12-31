@@ -287,14 +287,14 @@ const effectiveNullability = (
   if (nullability === "always") return "always"
   const key = predicateKeyOfExpression(expression)
   if (key !== undefined) {
-    if (scope.nullKeys.has(key)) return "always"
-    if (scope.nonNullKeys.has(key)) return "never"
+    if (scope.facts.nullKeys.has(key)) return "always"
+    if (scope.facts.nonNullKeys.has(key)) return "never"
   }
   const sources = Object.keys(dependencies)
   // Dependencies track SQL scope. Only direct references are necessarily
   // NULL when a source is missing. Wrappers need their own propagation rule.
   if (sources.some((name) => scope.absentSourceNames.has(name))) return ast.kind === "column" ? "always" : "maybe"
-  return sources.some((name) => scope.sourceModes.get(name) === "optional") ? "maybe" : nullability
+  return sources.some(scope.optional) ? "maybe" : nullability
 }
 
 // Rebinding preserves the wire codec and the type-side constraints independently.

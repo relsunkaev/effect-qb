@@ -82,23 +82,18 @@ const makeContext = (from?: MutableContext): MutableContext => ({
 export const columnPredicateKey = (tableName: string, columnName: string): string =>
   JSON.stringify([tableName, columnName])
 
-const columnPredicateKeyParts = (key: string): readonly [string, string] | undefined => {
-  const jsonSeparator = key.indexOf("#json:")
-  const columnKey = jsonSeparator === -1 ? key : key.slice(0, jsonSeparator)
+const sourceNameOfKey = (key: string): string => {
+  const separator = key.indexOf("#json:")
   try {
-    const parsed = JSON.parse(columnKey) as unknown
-    return Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      typeof parsed[0] === "string" &&
-      typeof parsed[1] === "string"
-      ? [parsed[0], parsed[1]]
-      : undefined
+    const parts: unknown = JSON.parse(separator === -1 ? key : key.slice(0, separator))
+    if (Array.isArray(parts) && parts.length === 2 && typeof parts[0] === "string" && typeof parts[1] === "string") {
+      return parts[0]
+    }
   } catch {
-    return undefined
+    // Also accept dotted keys.
   }
+  return key.split(".", 1)[0] ?? key
 }
-
-const sourceNameOfKey = (key: string): string => columnPredicateKeyParts(key)?.[0] ?? key.split(".", 1)[0] ?? key
 
 // A correlated SELECT can reuse an outer alias. Replace facts about that
 // binding with unknown (including under NOT), leaving other aliases intact.
@@ -111,12 +106,8 @@ export const hideBindings = (formula: PredicateFormula, local: object): Predicat
   return keys.some(key => Object.hasOwn(local, sourceNameOfKey(key))) ? unknownTag("shadow") : formula
 }
 
-const addSourceName = (context: MutableContext, key: string): void => {
-  context.sourceNames.add(sourceNameOfKey(key))
-}
-
 const addNonNull = (context: MutableContext, key: string): void => {
-  addSourceName(context, key)
+  context.sourceNames.add(sourceNameOfKey(key))
   if (context.nullKeys.has(key)) {
     context.contradiction = true
   }
@@ -133,15 +124,9 @@ const addNull = (context: MutableContext, key: string): void => {
 const addEqLiteral = (context: MutableContext, key: string, value: string): void => {
   addNonNull(context, key)
   const existing = context.eqLiterals.get(key)
-  if (existing !== undefined && existing !== value) {
-    context.contradiction = true
-  }
-  const neqValues = context.neqLiterals.get(key)
-  if (neqValues?.has(value)) {
-    context.contradiction = true
-  }
-  const existingSet = context.literalSets.get(key)
-  if (existingSet !== undefined && !existingSet.has(value)) {
+  if ((existing !== undefined && existing !== value) ||
+      context.neqLiterals.get(key)?.has(value) ||
+      context.literalSets.get(key)?.has(value) === false) {
     context.contradiction = true
   }
   context.eqLiterals.set(key, value)
@@ -158,46 +143,33 @@ const addNeqLiteral = (context: MutableContext, key: string, value: string): voi
   context.neqLiterals.set(key, values)
 }
 
-const addLiteralSet = (context: MutableContext, key: string, values: ReadonlySet<string>): void => {
+const addLiteralSet = (context: MutableContext, key: string, values: Set<string>): void => {
   addNonNull(context, key)
   const existingEq = context.eqLiterals.get(key)
   if (existingEq !== undefined && !values.has(existingEq)) {
     context.contradiction = true
   }
   const existing = context.literalSets.get(key)
-  context.literalSets.set(
-    key,
-    existing === undefined
-      ? new Set(values)
-      : intersect(existing, values)
-  )
-  if (context.literalSets.get(key)?.size === 0) {
-    context.contradiction = true
-  }
+  const allowed = existing ? intersect(existing, values) : values
+  context.literalSets.set(key, allowed)
+  if (!allowed.size) context.contradiction = true
 }
 
 const applyEqColumn = (context: MutableContext, left: string, right: string): void => {
-  const leftValue = context.eqLiterals.get(left)
-  const rightValue = context.eqLiterals.get(right)
-  if (leftValue === undefined && rightValue === undefined) {
+  const a = context.eqLiterals.get(left)
+  const b = context.eqLiterals.get(right)
+  if (a === undefined) {
+    if (b !== undefined) return addEqLiteral(context, left, b)
     addNonNull(context, left)
     addNonNull(context, right)
-    return
+  } else if (b === undefined) {
+    addEqLiteral(context, right, a)
+  } else if (a === b) {
+    addEqLiteral(context, left, a)
+    addEqLiteral(context, right, b)
+  } else {
+    context.contradiction = true
   }
-  if (leftValue === undefined && rightValue !== undefined) {
-    addEqLiteral(context, left, rightValue)
-    return
-  }
-  if (leftValue !== undefined && rightValue === undefined) {
-    addEqLiteral(context, right, leftValue)
-    return
-  }
-  if (leftValue === rightValue) {
-    addEqLiteral(context, left, leftValue!)
-    addEqLiteral(context, right, rightValue!)
-    return
-  }
-  context.contradiction = true
 }
 
 const applyAtom = (context: MutableContext, atom: PredicateAtom, negated: boolean): void => {

@@ -18,22 +18,16 @@ import type { projectionScope, ProjectionScope } from "./projection-model.js"
 export interface ImplicationScope {
   readonly assumptions: PredicateFormula
   readonly facts: RuntimeContext
-  readonly nonNullKeys: ReadonlySet<string>
-  readonly nullKeys: ReadonlySet<string>
-  readonly requiredSourceNames: ReadonlySet<string>
   readonly absentSourceNames: ReadonlySet<string>
-  readonly sourceModes: ReadonlyMap<string, Plan.SourceMode>
+  readonly optional: (name: string) => boolean
 }
 
 type AstBackedExpression = Expression.Any & {
   readonly [ExpressionAst.TypeId]: ExpressionAst.Any
 }
 
-export const presentFormulaOfSource = (source: Plan.Source): PredicateFormula =>
+const presentFormulaOfSource = (source: Plan.Source): PredicateFormula =>
   source._presentFormula ?? trueFormula()
-
-export const presenceWitnessesOfSource = (source: Plan.Source): ReadonlySet<string> =>
-  new Set(source._presenceWitnesses ?? [])
 
 // Only the lateral source needs to bring in projection decoding. Its
 // dependencies become known when it is joined, not when it is declared.
@@ -87,7 +81,7 @@ export const presenceWitnessesOfSourceLike = (
   return [...output]
 }
 
-const directAbsentSourceNames = (
+const absentSourceNames = (
   sources: readonly [string, Plan.Source][],
   assumptions: PredicateFormula,
   nullKeys: ReadonlySet<string>
@@ -95,33 +89,23 @@ const directAbsentSourceNames = (
   const absent = new Set<string>()
   for (const [name, source] of sources) {
     if (source.mode === "required") continue
-    if (source._presenceWitnesses?.some((key) => nullKeys.has(key))) {
-      absent.add(name)
-      continue
-    }
-    if (contradictsFormula(assumptions, presentFormulaOfSource(source))) {
+    if (source._presenceWitnesses?.some((key) => nullKeys.has(key)) ||
+        contradictsFormula(assumptions, presentFormulaOfSource(source))) {
       absent.add(name)
     }
   }
-  return absent
-}
-
-const propagateAbsentSourceNames = (
-  sources: readonly [string, Plan.Source][],
-  absent: Set<string>
-): Set<string> => {
-  if (!absent.size) return absent
-  let changed = true
-  while (changed) {
-    changed = false
+  let previous = 0
+  while (previous !== absent.size) {
+    previous = absent.size
     for (const [name, source] of sources) {
       if (absent.has(name)) {
         continue
       }
-      const required = guaranteedSourceNames(presentFormulaOfSource(source))
-      if (Array.from(required).some((dependency) => absent.has(dependency))) {
-        absent.add(name)
-        changed = true
+      for (const dependency of guaranteedSourceNames(presentFormulaOfSource(source))) {
+        if (absent.has(dependency)) {
+          absent.add(name)
+          break
+        }
       }
     }
   }
@@ -156,26 +140,14 @@ export const resolveImplicationScope = (
       }
     }
     if (previous !== assumptions) facts = analyzeFormula(assumptions)
-    absent = propagateAbsentSourceNames(sources, directAbsentSourceNames(sources, assumptions, facts.nullKeys))
+    absent = absentSourceNames(sources, assumptions, facts.nullKeys)
     if (previous === assumptions) break
-  }
-
-  for (const name of absent) {
-    required.delete(name)
-  }
-
-  const sourceModes = new Map<string, Plan.SourceMode>()
-  for (const [name, source] of sources) {
-    sourceModes.set(name, required.has(name) ? "required" : source.mode)
   }
 
   return {
     assumptions,
     facts,
-    nonNullKeys: facts.nonNullKeys,
-    nullKeys: facts.nullKeys,
-    requiredSourceNames: required,
     absentSourceNames: absent,
-    sourceModes
+    optional: name => !required.has(name) && Object.hasOwn(available, name) && available[name]?.mode === "optional"
   }
 }
