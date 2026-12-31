@@ -137,6 +137,16 @@ for (const { Compiler, Renderer, Executor } of [Pg, My, Sq]) {
   bench("compile-update", 1500, i => Compiler.compile(
     Query.update(users, { name: "Jane" }).pipe(Query.where(Query.eq(users.id, i)))
   ).bind().params[1])
+  bench("compile-update-many", 1500, i => Compiler.compile(
+    Query.update(users, { name: "user-" + i, active: i % 2 === 0 }).pipe(Query.where(Query.eq(users.id, i)))
+  ).bind().params.at(-1))
+  if (dialect !== "mysql") {
+    bench("compile-update-returning", 1500, i => Compiler.compile(
+      Query.update(users, { name: "user-" + i }).pipe(
+        Query.where(Query.eq(users.id, i)), Query.returning({ id: users.id, name: users.name })
+      )
+    ).bind().params[1])
+  }
   bench("first-row", 1000, i => {
     const row = rows[i % rows.length]
     const bound = Compiler.compile(read(row.id)).bind()

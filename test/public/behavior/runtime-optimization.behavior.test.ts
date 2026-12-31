@@ -299,3 +299,65 @@ test("compiled reads retain complete immutable analysis across dialects and scop
   const scoped = Query.select({ id: pg.id }).pipe(Query.from(pg))
   expect(Pg.Compiler.compile(scoped).analysis).toEqual(Query.analyze(scoped))
 })
+
+test("compiled updates preserve write scope, filter policy and binding order", () => {
+  const target = Table.alias(users, "u")
+  const update = Query.update(target, { active: false, name: target.name })
+  const filtered = update.pipe(Query.where(Query.between(target.id, 2, 7)), Query.where(Query.neq(target.name, "x")))
+  const all = update.pipe(Query.where(Query.or(Query.eq(target.id, 1), Query.neq(target.id, 1))))
+  for (const plan of [filtered, update, all, all.pipe(Query.allowAllRows)]) {
+    const expected = Query.analyze(plan)
+    for (const engine of [Pg, My, Sq]) {
+      const bound = engine.Compiler.compile(plan).bind()
+      const reference = engine.Renderer.make({ valueMappings: {} }).render(plan)
+      expect(bound.analysis).toEqual(expected)
+      expect(bound.sql).toBe(reference.sql)
+      expect(bound.params).toEqual(reference.params)
+      expect(bound.analysis.writes).toEqual(["users"])
+      expect(bound.analysis.capabilities).toEqual(["write"])
+      expect(Object.isFrozen(bound.analysis.writes)).toBe(true)
+      for (const mutation of bound.analysis.unboundedMutations) {
+        expect(Object.isFrozen(mutation)).toBe(true)
+        expect(Object.isFrozen(mutation.tables)).toBe(true)
+      }
+    }
+  }
+  expect(Pg.Compiler.compile(filtered).analysis.dependencies.map(d => d.column)).toEqual(["name", "id", "name"])
+  expect(Pg.Compiler.compile(filtered).bind().params).toEqual([2, 7, "x"])
+  expect(Sq.Compiler.compile(filtered).bind().params).toEqual([0, 2, 7, "x"])
+  expect(Pg.Compiler.compile(all).analysis.unboundedMutations).toEqual([{ statement: "update", tables: ["users"] }])
+})
+
+test("returning columns preserve dependency order and the current update's predicate", () => {
+  const byId = (id: number) => Query.update(users, { name: users.name }).pipe(
+    Query.where(Query.eq(users.id, id)), Query.returning({ row: { key: users.id, label: users.name } })
+  )
+  for (const engine of [Pg, Sq]) {
+    const first = engine.Compiler.compile(byId(1)).bind()
+    const plan = byId(2)
+    const next = engine.Compiler.compile(plan).bind()
+    expect(next.analysis).toEqual(Query.analyze(plan))
+    expect(next.analysis.dependencies.map(d => d.column)).toEqual(["id", "name", "name", "id"])
+    expect(next.analysis.requirements).toEqual(["returning"])
+    expect(next.analysis.dialects).toEqual(["postgres", "sqlite"])
+    const row = { row__key: 2, row__label: "other" }
+    expect(next.projection.decode(next, row)).toEqual({ row: { key: 2, label: "other" } })
+    expect(() => first.projection.decode(first, row)).toThrow()
+  }
+  expect(() => My.Compiler.compile(byId(1) as never)).toThrow(/returning/i)
+})
+
+test("sparse updates read each declared field once, including hidden getters", () => {
+  const reads: string[] = []
+  const values = new Proxy(Object.defineProperty({ name: "new" }, "active", { get: () => true }), {
+    get(target, name, receiver) {
+      if (typeof name === "string") reads.push(name)
+      return Reflect.get(target, name, receiver)
+    }
+  })
+  const update = Query.update(users, values).pipe(Query.where(Query.eq(users.id, 1)))
+  const bound = Pg.Compiler.compile(update).bind()
+  expect(reads).toEqual(["name", "id", "active", "code"])
+  expect(bound.sql).toContain('set "name" = $1, "active" = true')
+  expect(bound.params).toEqual(["new", 1])
+})

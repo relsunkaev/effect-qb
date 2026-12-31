@@ -79,9 +79,12 @@ test("mutation filtering covers dynamic empty conditions, nested deletes and pre
     policy: "requireMutationFilter"
   })
   expect(fail(executor.execute(Q.update(users, { id: 1 })))).toMatchObject({ policy: "requireMutationFilter" })
+  const all = Q.update(users, { id: 1 }).pipe(Q.where(Q.eq(users.id, users.id)))
+  expect(fail(executor.execute(Pg.Compiler.compile(all).bind()))).toMatchObject({ policy: "requireMutationFilter" })
   expect(calls).toBe(0)
+  Effect.runSync(executor.execute(Pg.Compiler.compile(all.pipe(Q.allowAllRows)).bind()))
   Effect.runSync(executor.execute(write.pipe(Q.where(Q.eq(users.id, 1)))))
-  expect(calls).toBe(1)
+  expect(calls).toBe(2)
 })
 
 test("allowAllRows preserves SQL and inspection and only satisfies the mutation filter", () => {
