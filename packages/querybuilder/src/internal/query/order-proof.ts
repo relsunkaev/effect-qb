@@ -1,5 +1,5 @@
 import { boundColumnName, hasImmediateKey } from "../key-proof.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import type { SupportedDialect } from "./requirements.js"
 import type { QueryScope } from "./visitor.js"
 

@@ -1,5 +1,5 @@
 import * as Expression from "../scalar.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import type { ConflictArbitersOf, IsUnion } from "./dsl-source-types.js"
 import type { PredicateInput } from "./plan.js"
 import type { ColumnList } from "../table-options.js"

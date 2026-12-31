@@ -6,11 +6,11 @@ import { unboundedTargets } from "./query/mutation-filter.js"
 import { invalidAssignment } from "./query/target-assignment.js"
 import { validateDdlExpression, validateDdlFields, type ValidCheckSpec, type ValidDdlExpression, type ValidGeneratedFields } from "./ddl-validation.js"
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
-import * as Schema from "effect/Schema"
+import type * as Schema from "effect/Schema"
 
 import * as Plan from "./row-set.js"
-import * as Expression from "./scalar.js"
-import * as ExpressionAst from "./expression-ast.js"
+import type * as Expression from "./scalar.js"
+import type * as ExpressionAst from "./expression-ast.js"
 import type { Any as AnyExpression } from "./scalar.js"
 import type { ExpressionRequirements } from "./query/plan-types.js"
 import type { SqlFeature } from "./query/requirements.js"
@@ -50,13 +50,9 @@ import {
   type UpdateRow
 } from "./schema-derivation.js"
 import * as Casing from "./casing.js"
+import { TypeId, OptionsSymbol, options } from "./table-state.js"
 
-/** Symbol used to attach table-definition metadata. */
-export const TypeId: unique symbol = Symbol.for("effect-qb/Table")
-/** Symbol for the normalized table option list. */
-export const OptionsSymbol: unique symbol = Symbol.for("effect-qb/Table/normalizedOptions")
-/** Symbol used by `Table.Class` to declare table-level options. */
-export const options: unique symbol = Symbol.for("effect-qb/Table/declaredOptions")
+export { TypeId, OptionsSymbol, options } from "./table-state.js"
 
 const CacheSymbol: unique symbol = Symbol.for("effect-qb/Table/cache")
 const SchemaCacheSymbol: unique symbol = Symbol.for("effect-qb/Table/schemaCache")
@@ -700,37 +696,6 @@ type CheckRequirementsOf<Table extends AnyTable> =
 export type CheckDialectsOf<Table extends AnyTable> = Exclude<CheckRequirementsOf<Table>, SqlFeature>
 export type CheckFeaturesOf<Table extends AnyTable> = Extract<CheckRequirementsOf<Table>, SqlFeature>
 
-const checkDialectsOf = (options: TableOptionSpec | readonly TableOptionSpec[]): readonly string[] =>
-  (Array.isArray(options) ? options : [options]).flatMap((option) => {
-    if (option?.kind !== "check") return []
-    const dialect = typeof option.predicate === "object" && option.predicate !== null && Expression.TypeId in option.predicate
-      ? option.predicate[Expression.TypeId].dialect
-      : "standard"
-    return [option.noInherit ? "postgres" : "standard", dialect]
-  }).filter((dialect) => dialect !== "standard")
-
-export const createTableDialect = (table: AnyTable): string => {
-  const dialects = new Set([table[Plan.TypeId].dialect, ...checkDialectsOf(table[OptionsSymbol])])
-  dialects.delete("standard")
-  if (dialects.size > 1) {
-    throw new Error(`Conflicting SQL dialects in CREATE TABLE: ${[...dialects].join(", ")}`)
-  }
-  return dialects.values().next().value ?? "standard"
-}
-
-export const assertWritable = (source: unknown): void => {
-  if (typeof source === "object" && source !== null && TypeId in source &&
-    (source[TypeId] as { readonly kind?: string }).kind === "view") {
-    throw new Error("Cannot mutate a read-only view")
-  }
-}
-
-// Views expose table-shaped read metadata, but never own write checks.
-export const writableChecks = (table: AnyTable) => {
-  assertWritable(table)
-  return table[TypeId].checks
-}
-
 /** Minimal structural table-like contract used across helper APIs. */
 export interface AnyTable<Dialect extends string = string>
   extends Plan.RowSet<any, any, Record<string, Plan.AnySource>, Dialect> {
@@ -741,17 +706,6 @@ export interface AnyTable<Dialect extends string = string>
 type CheckExpression = Extract<TableOptionSpec, { readonly kind: "check" }>["predicate"]
 
 export type CheckSubqueryGuard<Value> = ValidDdlExpression<Value, TableFieldMap, string, "check">
-
-export const containsCheckSubquery = (value: unknown): boolean => {
-  if (typeof value !== "object" || value === null) return false
-  if (ExpressionAst.TypeId in value) {
-    const ast = value[ExpressionAst.TypeId] as ExpressionAst.Any
-    if ("plan" in ast) return true
-    if (ast.kind === "literal") return false
-    return containsCheckSubquery(ast)
-  }
-  return Object.values(value).some(containsCheckSubquery)
-}
 
 type CheckSpec<Name extends string, Predicate extends CheckExpression> = {
   readonly kind: "check"

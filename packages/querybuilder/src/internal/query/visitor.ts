@@ -1,6 +1,6 @@
 import * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import * as Ast from "./ast.js"
 import type { Plan, SourceLike } from "./plan.js"
 

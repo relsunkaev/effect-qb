@@ -5,7 +5,7 @@ import { type CoversKey, type EqualityColumns, type HasImmediateKey, equalityCol
 import { flattenSelection } from "../projections.js"
 import * as RowSet from "../row-set.js"
 import * as Scalar from "../scalar.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import type * as Ast from "./ast.js"
 import type { JoinInputPlan, JoinResult } from "./dsl-selection-types.js"
 import type { ClauseSource, ClauseTableTypeId, JoinIssue, TableBinding } from "./dsl-source-types.js"

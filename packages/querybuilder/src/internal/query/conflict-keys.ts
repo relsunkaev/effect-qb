@@ -1,5 +1,5 @@
 import type * as Ast from "../expression-ast.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import type { ConflictTargetClause, InsertSourceClause } from "./ast.js"
 import type { ConflictArbitersOf, DdlColumnInput, IsUnion, NormalizeDdlColumns, SameColumnSet } from "./dsl-source-types.js"
 import type * as Query from "./plan.js"

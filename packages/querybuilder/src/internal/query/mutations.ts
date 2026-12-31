@@ -8,7 +8,7 @@ import { makeRuntimePlan, getAst, getQueryState, currentRequiredList, sourceInpu
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import { normalizeStatementFlag } from "./statements.js"
 
 type DslMutationRuntimeContext = {

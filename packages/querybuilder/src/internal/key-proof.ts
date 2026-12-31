@@ -5,7 +5,7 @@ import type * as Ast from "./expression-ast.js"
 import type { ConflictArbitersOf, IsUnion } from "./query/dsl-source-types.js"
 import { expressionNode } from "./query/visitor.js"
 import * as Scalar from "./scalar.js"
-import * as Table from "./table.js"
+import * as Table from "./table-state.js"
 import { compatibleForeignKeyTypes, type ReferenceStorage } from "./table-options.js"
 
 type State<T extends Table.AnyTable> = T[typeof Table.TypeId]

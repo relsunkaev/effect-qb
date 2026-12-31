@@ -108,7 +108,7 @@ import { groupBy as groupByRuntime, makeGenerateSeries, returning as returningRu
 import * as Plan from "../../internal/row-set.js"
 import * as Expression from "../../internal/scalar.js"
 import type { LiteralStringInput, NonEmptyStringInput } from "../../internal/table-options.js"
-import * as Table from "../../internal/table.js"
+import * as Table from "../../internal/table-state.js"
 import { validateWindowFrame, type WindowFrameConstraint, type WindowFrameFeature } from "../../internal/window-frame.js"
 
 type MutationTargetLike = Table.AnyTable<Dialect | "standard">

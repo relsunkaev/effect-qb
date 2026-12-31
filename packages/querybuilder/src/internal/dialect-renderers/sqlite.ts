@@ -10,7 +10,7 @@ import { isArray } from "../datatypes/guards.js"
 
 import type * as Query from "../query/plan.js"
 import * as Expression from "../scalar.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import * as QueryAst from "../query/ast.js"
 import { isParameter } from "../parameter.js"
 import { sqlText, renderDbTypeName, type RenderState, type RenderValueContext, type SqlDialect } from "../dialect.js"

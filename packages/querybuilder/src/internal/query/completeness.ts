@@ -1,4 +1,4 @@
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import type { QueryAnalysis } from "./analysis.js"
 import type { QueryScope } from "./visitor.js"
 

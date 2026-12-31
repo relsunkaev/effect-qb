@@ -1,5 +1,5 @@
 import type * as Expression from "../scalar.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import { normalizeColumnList } from "../table-options.js"
 import type { ConflictTargetClause } from "./ast.js"
 import { referenceOf } from "./conflict-reference.js"

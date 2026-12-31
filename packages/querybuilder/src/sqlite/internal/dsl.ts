@@ -73,7 +73,7 @@ import * as CoreQuery from "../../internal/query/plan.js"
 import { groupBy as groupByRuntime, returning as returningRuntime } from "../../internal/query/selection.js"
 import * as Plan from "../../internal/row-set.js"
 import * as Expression from "../../internal/scalar.js"
-import * as Table from "../../internal/table.js"
+import * as Table from "../../internal/table-state.js"
 import { validateWindowFrame, type WindowFrameConstraint, type WindowFrameFeature } from "../../internal/window-frame.js"
 
 type MutationTargetLike = Table.AnyTable<Dialect | "standard">

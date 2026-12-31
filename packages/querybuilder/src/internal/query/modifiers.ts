@@ -1,4 +1,4 @@
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import { assumeFormulaTrue, columnPredicateKey, hidePredicateKeys, formulaOfExpression as formulaOfExpressionRuntime, trueFormula } from "../predicate/runtime.js"
 import type * as Query from "./plan.js"
 import type * as QueryAst from "./ast.js"

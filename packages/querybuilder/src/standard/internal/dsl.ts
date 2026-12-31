@@ -216,7 +216,7 @@ import type {
   NonEmptyStringInput
 } from "../../internal/table-options.js"
 import { normalizeColumnList } from "../../internal/table-options.js"
-import * as Table from "../../internal/table.js"
+import * as Table from "../../internal/table-state.js"
 import { validateWindowFrame } from "../../internal/window-frame.js"
 
 type MutationTargetLike = Table.AnyTable<string>

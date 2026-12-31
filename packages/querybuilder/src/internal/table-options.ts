@@ -7,7 +7,7 @@ import {
   type IsNullable
 } from "./column-state.js"
 import * as Casing from "./casing.js"
-import * as Expression from "./scalar.js"
+import type * as Expression from "./scalar.js"
 import type { Any as AnyExpression } from "./scalar.js"
 import { IndexCheck, type ValidIndexShape } from "./index-validation.js"
 import type { Any as AnySchemaExpression } from "./schema-expression-value.js"

@@ -2,7 +2,7 @@ import type { RenderedAst, RenderState, SqlDialect } from "../dialect.js"
 import * as Query from "../query/plan.js"
 import { RecursiveRestrictions } from "../query/ast.js"
 import { directCtes, isRecursiveReference, registerCtes } from "../query/visitor.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import { registerQuerySources } from "./source-context.js"
 
 type RenderBody = SqlDialect["renderQueryAst"]

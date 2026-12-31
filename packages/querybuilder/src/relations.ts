@@ -4,7 +4,7 @@ import type { PredicateResult } from "./internal/query/dsl-selection-types.js"
 import type { ClauseSource, ForeignColumn, SelectFromResult, TableBinding } from "./internal/query/dsl-source-types.js"
 import type { Plan } from "./internal/query/plan.js"
 import * as Scalar from "./internal/scalar.js"
-import * as Table from "./internal/table.js"
+import * as Table from "./internal/table-state.js"
 import * as Query from "./standard/query.js"
 
 type Predicate = Scalar.BooleanExpression<"scalar">

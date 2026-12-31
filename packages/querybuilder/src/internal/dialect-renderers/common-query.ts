@@ -1,5 +1,5 @@
 import * as Expression from "../scalar.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 import { columnPredicateKey } from "../predicate/runtime.js"
 import * as Query from "../query/plan.js"
 import { isAggregateCall, type Any as ExpressionNode, type Subquery } from "../expression-ast.js"

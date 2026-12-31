@@ -22,7 +22,7 @@ import type { UnsupportedFeatures } from "../internal/query/requirements.js"
 import { visitQuery } from "../internal/query/visitor.js"
 import { decodeRows, type RowDecodeError } from "../internal/row-decoder.js"
 import type * as Scalar from "../internal/scalar.js"
-import * as Table from "../internal/table.js"
+import * as Table from "../internal/table-state.js"
 import * as Query from "../standard/query.js"
 import {
   parameterLimit, writeRows, type BulkColumnConstraint, type BulkInsertError, type BulkRows, type InsertManyOptions,

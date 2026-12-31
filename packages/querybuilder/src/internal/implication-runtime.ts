@@ -1,7 +1,7 @@
 import * as Expression from "./scalar.js"
 import * as ExpressionAst from "./expression-ast.js"
 import * as Plan from "./row-set.js"
-import * as Table from "./table.js"
+import * as Table from "./table-state.js"
 import type { PredicateFormula } from "./predicate/formula.js"
 import {
   assumeFormulaTrue,

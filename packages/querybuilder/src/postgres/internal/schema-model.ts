@@ -3,7 +3,7 @@ import { isSequenceDefinition, SequenceTypeId, toSequenceModel, type SequenceMod
 import { isViewDefinition, toViewModel, type ViewModel, ViewTypeId } from "./view-model.js"
 import { postgresColumnType } from "../../internal/datatypes/postgres-type.js"
 import { isArray } from "../../internal/datatypes/guards.js"
-import * as Table from "../../internal/table.js"
+import * as Table from "../../internal/table-state.js"
 import type * as RowSet from "../../internal/row-set.js"
 import type { AnyColumnDefinition } from "../../internal/column-state.js"
 import { quoteDoubleQuotedIdentifier as quote, type RenderState } from "../../internal/dialect.js"

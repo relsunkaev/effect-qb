@@ -1,15 +1,15 @@
 import * as Schema from "effect/Schema"
 
-import {
-  type AnyColumnDefinition,
-  type BrandedValue,
-  type IdentityOf,
-  type HasDefault,
-  type InsertType,
-  type IsGenerated,
-  type IsNullable,
-  type SelectType,
-  type UpdateType
+import type {
+  AnyColumnDefinition,
+  BrandedValue,
+  IdentityOf,
+  HasDefault,
+  InsertType,
+  IsGenerated,
+  IsNullable,
+  SelectType,
+  UpdateType
 } from "./column-state.js"
 
 export type TableSchemaVariant = "select" | "insert" | "update"

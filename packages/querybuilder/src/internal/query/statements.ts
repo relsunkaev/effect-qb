@@ -1,7 +1,7 @@
 import type { DdlClause, TransactionClause } from "./ast.js"
 import { makeRuntimePlan } from "./plan.js"
 import * as Plan from "../row-set.js"
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 
 type DslTransactionDdlRuntimeContext = {
   readonly profile: {

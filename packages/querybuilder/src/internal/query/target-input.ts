@@ -1,4 +1,4 @@
-import * as Table from "../table.js"
+import * as Table from "../table-state.js"
 
 type MutationRow = Record<string, unknown>
 

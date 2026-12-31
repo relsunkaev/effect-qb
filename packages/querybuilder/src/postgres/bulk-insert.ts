@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as Query from "../standard/query.js"
-import * as Table from "../internal/table.js"
+import * as Table from "../internal/table-state.js"
 import type { CheckBatchInput } from "../internal/field-input.js"
 import type { IntegerInRange } from "../internal/literal-number.js"
 import type { FamilyOfDbType } from "../internal/datatypes/lookup.js"
