@@ -12,6 +12,7 @@ import { hasPresence } from "./presence.js"
 import { columnResultSchema } from "./result-schema.js"
 import { flattenSelection, validateProjections, type Projection } from "./projections.js"
 import { inspectExpression } from "./query/inspect-expression.js"
+import { expressionNode } from "./query/visitor.js"
 import * as Query from "./query/plan.js"
 import type { rowBounds } from "./query/row-count.js"
 import type { SqlFeature } from "./query/requirements.js"
@@ -52,9 +53,6 @@ export interface ExpressionMetadata<Value extends Expression.Any = Expression.An
 /** A bound selection leaf after resolving this plan's join and predicate facts. */
 export interface ProjectionColumn extends Projection, ExpressionMetadata {}
 
-const astOf = (expression: Expression.Any): ExpressionAst.Any =>
-  (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
-
 export interface ProjectionScope extends ImplicationScope {
   readonly window?: ProjectionScope | undefined
   readonly parent?: {
@@ -90,7 +88,7 @@ export const projectionScope = (
     get facts() { return facts ??= analyzeFormula(scope.assumptions) },
     nullabilityOf: (value) => effectiveNullability(value, scope),
     source: (value, operand) => {
-      const ast = astOf(value)
+      const ast = expressionNode(value)
       const source = operand ? { plan: operand, index: 0 }
         : ast?.kind === "scalarSubquery" ? { plan: ast.plan, index: 0 } : inherited.get(value[Expression.TypeId])
       if (!source) return
@@ -165,7 +163,7 @@ const effectiveNullability = (
   scope: ProjectionScope
 ): Expression.Nullability => {
   const { nullability: base, dialect, dependencies, dbType } = expression[Expression.TypeId]
-  const ast = astOf(expression)
+  const ast = expressionNode(expression)
   let nullability = ast.kind === "column" ? scope.source(expression)?.nullability ?? base : base
   const resolve = scope.nullabilityOf
   if (ast.kind === "customSql" && "resultNullability" in ast && "arguments" in ast && Array.isArray(ast.arguments)) {
@@ -215,7 +213,7 @@ const effectiveNullability = (
     }
     case "jsonTypeOf": {
       // A native inspector fixes the engine even for a portable conversion.
-      const input = astOf(ast.value!)
+      const input = expressionNode(ast.value!)
       if ((dbType.dialect === "mysql" || dbType.dialect === "sqlite") &&
         (input.kind === "jsonToJson" || input.kind === "jsonToJsonb")) return "never"
       return resolve(ast.value!)
@@ -264,7 +262,7 @@ const effectiveNullability = (
     }
     case "window":
       if ((ast.function === "lag" || ast.function === "lead") && ast.value) {
-        const offset = ast.offset && astOf(ast.offset)
+        const offset = ast.offset && expressionNode(ast.offset)
         if (offset?.kind === "literal" && offset.value === 0) return resolve(ast.value)
         return ast.defaultValue && ast.defaultValue[Expression.TypeId].runtime != null &&
           (scope.window ?? scope).nullabilityOf(ast.value) === "never" ? "never" : "maybe"
@@ -317,16 +315,16 @@ const effectiveNullability = (
 
 // Rebinding preserves the wire codec and the type-side constraints independently.
 // A projection alias reuses its expression state, so look up the state rather than the wrapper.
-const inherited = new WeakMap<object, { plan: Query.Plan.Any; index: number }>()
+const inherited = /*#__PURE__*/ new WeakMap<object, { plan: Query.Plan.Any; index: number }>()
 export const inheritProjection = <A extends Expression.Any>(value: A, plan: Query.Plan.Any, index: number): A => {
   inherited.set(value[Expression.TypeId], { plan, index })
   return value
 }
 
-const columnsByPlan = new WeakMap<Query.Plan.Any, readonly ProjectionColumn[]>()
+const columnsByPlan = /*#__PURE__*/ new WeakMap<Query.Plan.Any, readonly ProjectionColumn[]>()
 // Mark compound origins once when binding columns. A chain of wide derived
 // tables must not re-walk the complete parent plan for every selected field.
-const compound = new WeakSet<Query.Plan.Any>()
+const compound = /*#__PURE__*/ new WeakSet<Query.Plan.Any>()
 export const hasSetColumns = (plan: Query.Plan.Any) => compound.has(plan)
 
 export const resultOperands = (plan: Query.Plan.Any) => setOperands(Query.getAst(plan))
@@ -394,7 +392,7 @@ const describe = <Binding extends object>(
 ): Binding & ExpressionMetadata => {
   const state = expression[Expression.TypeId]
   // Unbound column definitions carry scalar state, but have no SQL reference yet.
-  const ast = astOf(expression)
+  const ast = expressionNode(expression)
   let schema: Schema.Top | undefined
   let inspection: ReturnType<typeof inspectExpression> | undefined
   const codec = ast ? expressionRuntimeSchema(expression, scope) : state.runtimeSchema ?? runtimeSchemaForDbType(state.dbType)
@@ -403,7 +401,7 @@ const describe = <Binding extends object>(
     codec: codec ?? Schema.Unknown,
     get resultSchema(): Schema.Top {
       if (ast?.kind === "window" && ast.value && (ast.function === "lag" || ast.function === "lead")) {
-        const offset = ast.offset && astOf(ast.offset)
+        const offset = ast.offset && expressionNode(ast.offset)
         if (offset?.kind === "literal" && offset.value === 0) return schema ??= describe(ast.value, scope, {}).resultSchema
       }
       if (ast?.kind === "case" && !state.runtimeSchema) {
@@ -435,7 +433,7 @@ const describe = <Binding extends object>(
   return Object.freeze(column)
 }
 
-const descriptions = new WeakMap<Expression.Any, ExpressionMetadata>()
+const descriptions = /*#__PURE__*/ new WeakMap<Expression.Any, ExpressionMetadata>()
 
 /** Describe a scalar on its own. Use compile(plan).columns for context-sensitive facts. */
 export function describeExpression<Value extends Expression.Any>(expression: Value): ExpressionMetadata<Value>

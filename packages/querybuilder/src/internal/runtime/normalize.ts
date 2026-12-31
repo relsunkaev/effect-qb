@@ -11,15 +11,8 @@ import {
   isValidLocalDateTimeString,
   isValidLocalTimeString,
   isValidOffsetTimeString
-} from "./value.js"
-
-const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
-  if (!isRecord(value)) {
-    return false
-  }
-  const prototype = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
-}
+} from "./value-validation.js"
+import { isJsonValue } from "./json-value.js"
 
 const pad = (value: number, width = 2): string => value.toString().padStart(width, "0")
 
@@ -176,28 +169,6 @@ const normalizeBytes = (value: unknown): Uint8Array => {
     return new Uint8Array(value)
   }
   throw new Error("Expected a byte array value")
-}
-
-export const isJsonValue = (value: unknown): boolean => {
-  if (value === null) {
-    return true
-  }
-  switch (typeof value) {
-    case "string":
-    case "boolean":
-      return true
-    case "number":
-      return Number.isFinite(value)
-    case "object":
-      if (Array.isArray(value)) {
-        // Array.every skips holes, which JSON.stringify replaces with null.
-        for (const item of value) if (!isJsonValue(item)) return false
-        return true
-      }
-      return isPlainRecord(value) && Object.values(value).every(isJsonValue)
-    default:
-      return false
-  }
 }
 
 const normalizeJson = (value: unknown): unknown => {

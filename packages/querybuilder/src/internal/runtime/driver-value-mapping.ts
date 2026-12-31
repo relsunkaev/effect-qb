@@ -3,7 +3,8 @@ import { isDomain, isArray, isComposite } from "../datatypes/guards.js"
 import * as Schema from "effect/Schema"
 
 import type * as Expression from "../scalar.js"
-import { isJsonValue, normalizeDbValue } from "./normalize.js"
+import { encodeJson } from "./json-value.js"
+import { normalizeDbValue } from "./normalize.js"
 
 export type DriverValueMapping = Expression.DriverValueMapping
 export type DriverValueMappings = Expression.DriverValueMappings
@@ -58,13 +59,6 @@ const familyOfDbType = (
     return familyOfDbType(dbType.base)
   }
   return dbType.family
-}
-
-// JSON.stringify silently rewrites non-finite numbers to null and omits
-// undefined properties. Validate both fixed literals and bound inputs.
-export const encodeJson = (value: unknown): string => {
-  if (!isJsonValue(value)) throw new TypeError("Expected a JSON value")
-  return JSON.stringify(value)
 }
 
 export const findMapping = <Key extends MappingKey>(

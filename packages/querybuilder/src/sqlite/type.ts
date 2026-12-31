@@ -33,8 +33,8 @@ const driverValueMapping = <Db extends Expression.DbType.Any>(
 })
 
 /** SQLite-only database-type constructors for casts and typed column references. */
-export const type: SqliteTypeNamespace = {
+export const type: SqliteTypeNamespace = /*#__PURE__*/ (() => ({
   ...pickDatatypeConstructors(sqliteDatatypes, sqliteSpecificDatatypeKeys),
   custom,
   driverValueMapping
-}
+}))()

@@ -1,9 +1,9 @@
 import { makeDatatypeModule } from "../../internal/datatypes/define.js"
-import { encodeJson } from "../../internal/runtime/driver-value-mapping.js"
+import { encodeJson } from "../../internal/runtime/json-value.js"
 import type * as Expression from "../../internal/scalar.js"
 import { standardDatatypeFamilies, standardDatatypeKinds } from "./spec.js"
 
-const baseDatatypes = makeDatatypeModule("standard", standardDatatypeKinds, standardDatatypeFamilies)
+const baseDatatypes = /*#__PURE__*/ makeDatatypeModule("standard", standardDatatypeKinds, standardDatatypeFamilies)
 
 // Keep the named type visible when query results are exported from a consumer.
 type StandardConstructors = Pick<typeof baseDatatypes, "custom"> & {

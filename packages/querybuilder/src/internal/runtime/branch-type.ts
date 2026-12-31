@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema"
 import { isArray, isDomain } from "../datatypes/guards.js"
-import { runtimeTag } from "./value.js"
+import { runtimeTag } from "./value-validation.js"
 import { flattenSelection } from "../projections.js"
 import type * as QueryAst from "../query/ast.js"
 import { getAst, type Plan } from "../query/plan.js"

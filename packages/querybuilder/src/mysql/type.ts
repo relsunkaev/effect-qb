@@ -51,10 +51,10 @@ const driverValueMapping = <Db extends Expression.DbType.Any>(
 })
 
 /** MySQL-only database-type constructors for casts and typed column references. */
-export const type: MysqlTypeNamespace = {
+export const type: MysqlTypeNamespace = /*#__PURE__*/ (() => ({
   ...pickDatatypeConstructors(mysqlDatatypes, mysqlSpecificDatatypeKeys),
   enum: enum_,
   set,
   custom,
   driverValueMapping
-}
+}))()

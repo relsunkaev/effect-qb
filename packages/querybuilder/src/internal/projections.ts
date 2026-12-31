@@ -1,6 +1,7 @@
-import * as Expression from "./scalar.js"
+import type * as Expression from "./scalar.js"
 import * as ProjectionAlias from "./projection-alias.js"
 import { PresenceId } from "./presence.js"
+import { isExpressionValue } from "./query/is-expression.js"
 
 /**
  * Flat projection metadata shared by renderers and executors.
@@ -19,9 +20,6 @@ export interface Projection {
 export interface FlattenedProjection extends Projection {
   readonly expression: Expression.Any
 }
-
-const isExpression = (value: unknown): value is Expression.Any =>
-  typeof value === "object" && value !== null && Expression.TypeId in value
 
 const projectionAliasOf = (expression: Expression.Any): string | undefined =>
   ProjectionAlias.TypeId in expression
@@ -46,7 +44,7 @@ export const flattenSelection = (
   for (const key of Object.keys(selection)) {
     const value = selection[key]
     const nextPath = path.length === 0 ? [key] : [...path, key]
-    if (isExpression(value)) {
+    if (isExpressionValue(value)) {
       fields.push({
         path: nextPath,
         expression: value,

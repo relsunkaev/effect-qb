@@ -4,13 +4,12 @@ import * as SchemaAST from "effect/SchemaAST"
 
 import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
-import * as JsonPath from "../json/path.js"
+import type * as JsonPath from "../json/path.js"
 import { indexMatches, memberAst, storedAstAtPath, unionAst } from "../json/schema-path.js"
 import type { ProjectionScope } from "../projection-model.js"
 import { isJsonDbType } from "./driver-value-mapping.js"
+import { isRecord, runtimeTag } from "./value-validation.js"
 import {
-  isRecord,
-  runtimeTag,
   BigIntStringSchema,
   DecimalStringSchema,
   InstantStringSchema,
@@ -27,7 +26,7 @@ export type RuntimeSchema = Schema.Top
 
 const schemaCache = new WeakMap<Expression.Any, RuntimeSchema | undefined>()
 
-const FiniteNumberSchema = Schema.Number.check(Schema.isFinite())
+const FiniteNumberSchema = /*#__PURE__*/ Schema.Number.check(/*#__PURE__*/ Schema.isFinite())
 
 const runtimeSchemas: Readonly<Record<RuntimeTag, RuntimeSchema | undefined>> = {
   string: Schema.String,

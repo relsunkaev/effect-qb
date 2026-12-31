@@ -3,7 +3,6 @@ import { isArray } from "../datatypes/guards.js"
 import * as Casing from "../casing.js"
 import { makeRequirements, statementCapability } from "./inspect-expression.js"
 import type * as ExpressionAst from "../expression-ast.js"
-import { projectionColumns, type ProjectionOrigin } from "../projection-model.js"
 import * as Expression from "../scalar.js"
 import * as RowSet from "../row-set.js"
 import * as Table from "../table-state.js"
@@ -287,19 +286,6 @@ export const requirements = <P extends Plan.Any>(plan: P): QueryAnalysis<P>["req
 export const dialects = <P extends Plan.Any>(plan: P): QueryAnalysis<P>["dialects"] => analyze(plan).dialects
 export const dependencies = (plan: Plan.Any) => analyze(plan).dependencies
 export const parameters = (plan: Plan.Any) => analyze(plan).parameters
-
-/** Result shape without retaining expressions, values or codecs in tooling output. */
-export interface Projection {
-  readonly alias: string
-  readonly path: readonly string[]
-  readonly databaseType: string
-  readonly nullability: Expression.Nullability
-  readonly origin: ProjectionOrigin
-}
-
-export const projections = (plan: Plan.Any): readonly Projection[] =>
-  projectionColumns(plan).map(({ alias, path, dbType, nullability, origin }) =>
-    ({ alias, path: [...path], databaseType: dbType.kind, nullability, origin: { ...origin } }))
 
 /** Reuse an existing inspection when checking stream or explain eligibility. */
 export const hasWriteCapability = (input: Plan.Any | QueryAnalysis): boolean => {

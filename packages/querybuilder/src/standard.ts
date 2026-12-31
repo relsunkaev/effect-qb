@@ -72,7 +72,7 @@ export type {
   EqColumnAtom, EqLiteralAtom, StrictComparisonAtom, LiteralSetAtom, NeqLiteralAtom, NonNullAtom, NullAtom, UnknownAtom
 } from "./internal/predicate/atom.js"
 /** Inspect scopes, dependencies and requirements without rendering SQL. */
-export * as Analysis from "./internal/query/analysis.js"
+export * as Analysis from "./standard/analysis.js"
 /** Reusable projection metadata, result schemas and row decoding. */
 export * as Projection from "./standard/projection.js"
 /** Opt into nullable groups in decoded rows. */

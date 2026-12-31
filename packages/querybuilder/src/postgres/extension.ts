@@ -4,7 +4,7 @@ import { checkInstallation, type CompatibleInstallation, type PgType } from "./i
 import {
   type IdentifierInput, type RenderIdentifier, type TypeNameInput, renderIdentifier, validateIdentifier
 } from "./internal/schema-identifier.js"
-import { type as PgTypeBuilder, type DefinedType } from "./type.js"
+import { define as defineType, type DefinedType } from "./type.js"
 
 type Qualified<S extends string, Name extends string> = `${RenderIdentifier<S>}.${RenderIdentifier<Name>}`
 
@@ -69,7 +69,7 @@ export const install = <const Name extends string, const S extends string, const
     type<const K extends string, Codec extends Schema.Codec<unknown, unknown>>(
       spec: TypeOptions<K, Codec>
     ): InstalledType<K, Codec, Name, S, Version> {
-      return Object.assign(PgTypeBuilder.define<Qualified<S, K>, Codec, Name>({
+      return Object.assign(defineType<Qualified<S, K>, Codec, Name>({
         ...spec, name: qualify<K>(spec.name), extension: name
       }), { extensionSchema: schema, extensionVersion: declaration.extensionVersion })
     },

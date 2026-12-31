@@ -8,7 +8,8 @@ import { type IdentifierInput, qualify, type Qualified } from "./internal/schema
 import { define, type Inputs, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
 import { binary } from "./operator.js"
-import { type as Pg, type DefinedType } from "./type.js"
+import { type as Pg } from "./type-namespace.js"
+import type { DefinedType } from "./type.js"
 
 export interface Embedding<S extends string, N extends number | undefined = number | undefined>
   extends DefinedType<Qualified<S, "vector">, Schema.Codec<readonly number[], string>, "vector"> {

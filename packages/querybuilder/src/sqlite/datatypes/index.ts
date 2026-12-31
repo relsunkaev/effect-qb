@@ -1,9 +1,9 @@
 import { makeDatatypeModule, type DatatypeModule } from "../../internal/datatypes/define.js"
-import { encodeJson } from "../../internal/runtime/driver-value-mapping.js"
+import { encodeJson } from "../../internal/runtime/json-value.js"
 import type * as Expression from "../../internal/scalar.js"
 import { sqliteDatatypeFamilies, sqliteDatatypeKinds } from "./spec.js"
 
-const baseDatatypes = makeDatatypeModule("sqlite", sqliteDatatypeKinds, sqliteDatatypeFamilies)
+const baseDatatypes = /*#__PURE__*/ makeDatatypeModule("sqlite", sqliteDatatypeKinds, sqliteDatatypeFamilies)
 
 const sqliteDatatypeModule = {
   ...baseDatatypes,

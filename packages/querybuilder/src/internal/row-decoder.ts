@@ -8,14 +8,15 @@ import * as SchemaIssue from "effect/SchemaIssue"
 
 import type * as Expression from "./scalar.js"
 import {
-  applicationProjection, hasSetColumns, projectionColumns, projectionKey, projectionMetadata,
+  hasSetColumns, projectionColumns, projectionKey, projectionMetadata,
   type ProjectionColumn, type ProjectionMetadata
 } from "./projection-model.js"
+import { applicationOf, resultSchema } from "./projection-schema.js"
 import { setProjectionPath, validateProjections, type Projection } from "./projections.js"
 import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
 import { type DriverValueContext, fromDriverValue, hasDriverDecoder, isJsonDbType } from "./runtime/driver-value-mapping.js"
-import { isJsonValue } from "./runtime/normalize.js"
+import { isJsonValue } from "./runtime/json-value.js"
 
 export type { ProjectionColumn, ProjectionOrigin } from "./projection-model.js"
 
@@ -44,18 +45,7 @@ export interface CompiledProjection<Row> {
   decodeRows(rendered: Renderer.RenderedQuery<Row, string>, rows: readonly FlatRow[], options?: DecodeOptions): readonly Row[]
 }
 
-const projections = new WeakMap<Query.Plan.Any, CompiledProjection<unknown>>()
-const applications = new WeakMap<Query.Plan.Any, ReturnType<typeof applicationProjection>>()
-
-// Asking for a result schema never needs the driver layout, decoder or its
-// error paths. Reuse the same application schema if the row is later decoded.
-const applicationOf = (plan: Query.Plan.Any) => {
-  const cached = applications.get(plan)
-  if (cached) return cached
-  const application = applicationProjection(plan)
-  applications.set(plan, application)
-  return application
-}
+const projections = /*#__PURE__*/ new WeakMap<Query.Plan.Any, CompiledProjection<unknown>>()
 
 // Resolve parent presence bits first, even when a driver changes column order.
 // Missing groups have no application values to normalize or decode.
@@ -168,10 +158,6 @@ export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledPr
   projections.set(plan, Object.freeze(compiled))
   return compiled
 }
-
-/** Schema of an application's decoded query result row. No driver or renderer needed. */
-export const resultSchema = <P extends Query.Plan.Any>(plan: P): Schema.Codec<Query.ResultRow<P>> =>
-  applicationOf(plan).schema as Schema.Codec<Query.ResultRow<P>>
 
 export const makeRowDecoder = <P extends Query.Plan.Any>(
   rendered: Renderer.RenderedQuery<Query.ResultRow<P>, string>,

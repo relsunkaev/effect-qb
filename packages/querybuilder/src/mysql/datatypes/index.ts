@@ -1,9 +1,9 @@
 import { makeDatatypeModule, type DatatypeModule } from "../../internal/datatypes/define.js"
-import { encodeJson } from "../../internal/runtime/driver-value-mapping.js"
+import { encodeJson } from "../../internal/runtime/json-value.js"
 import type * as Expression from "../../internal/scalar.js"
 import { mysqlDatatypeFamilies, mysqlDatatypeKinds } from "./spec.js"
 
-const baseDatatypes = makeDatatypeModule("mysql", mysqlDatatypeKinds, mysqlDatatypeFamilies)
+const baseDatatypes = /*#__PURE__*/ makeDatatypeModule("mysql", mysqlDatatypeKinds, mysqlDatatypeFamilies)
 
 const mysqlDatatypeModule = {
   ...baseDatatypes,

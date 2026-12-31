@@ -2,7 +2,8 @@ import * as Schema from "effect/Schema"
 import { type IdentifierInput, qualify, type Qualified } from "./internal/schema-identifier.js"
 import type { Routine } from "./internal/routine.js"
 import { binary } from "./operator.js"
-import { type as PgType, type DefinedType } from "./type.js"
+import { type as PgType } from "./type-namespace.js"
+import type { DefinedType } from "./type.js"
 
 type Text<S extends string> = DefinedType<
   Qualified<S, "citext">, typeof Schema.String, "citext"

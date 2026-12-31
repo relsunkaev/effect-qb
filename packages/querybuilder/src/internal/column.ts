@@ -8,22 +8,6 @@ import * as Schema from "effect/Schema"
 import * as Expression from "./scalar.js"
 import type { AssignableExpression, AssignmentFeature } from "./coercion/assignment.js"
 import {
-  BigIntStringSchema,
-  InstantStringSchema,
-  LocalDateStringSchema,
-  DecimalStringSchema,
-  LocalDateTimeStringSchema,
-  LocalTimeStringSchema,
-  OffsetTimeStringSchema,
-  type LocalDateString,
-  type LocalTimeString,
-  type OffsetTimeString,
-  type InstantString,
-  type DecimalString,
-  type LocalDateTimeString,
-  type BigIntString
-} from "./runtime/value.js"
-import {
   type AnyBoundColumn,
   type AnyColumnDefinition,
   type BaseSelectType,
@@ -44,7 +28,6 @@ import {
   type IsGenerated,
   type IsNullable,
   type IsPrimaryKey,
-  makeColumnDefinition,
   type PreserveChecks,
   type ReferencesOf,
   remapColumnDefinition,
@@ -432,72 +415,6 @@ const mapColumn = <
 const isColumnDefinitionValue = (value: unknown): value is AnyColumnDefinition =>
   typeof value === "object" && value !== null && ColumnTypeId in value
 
-const primitive = <Type, Db extends Expression.DbType.Any>(
-  schema: Schema.Schema<Type>,
-  dbType: Db
-): ColumnDefinition<Type, Type, Type, Db, false, false, false, false, false, undefined> =>
-  makeColumnDefinition(schema as Schema.Schema<NonNullable<Type>>, {
-    dbType,
-    nullable: false,
-    hasDefault: false,
-    generated: false,
-    primaryKey: false,
-    unique: false,
-    references: undefined
-  })
-
-type ColumnModule<
-  Dialect extends string,
-  UuidKind extends string,
-  TextKind extends string,
-  IntKind extends string,
-  NumberKind extends string,
-  BooleanKind extends string,
-  DateKind extends string,
-  TimestampKind extends string,
-  JsonKind extends string
-> = {
-  readonly custom: <
-    SchemaType extends Schema.Top,
-    Db extends Expression.DbType.Any
-  >(
-    schema: SchemaType,
-    dbType: Db
-  ) => ColumnDefinition<
-    Schema.Schema.Type<SchemaType>,
-    Schema.Schema.Type<SchemaType>,
-    Schema.Schema.Type<SchemaType>,
-    Db,
-    false,
-    false,
-    false,
-    false,
-    false,
-    undefined
-  >
-  readonly uuid: () => ColumnDefinition<string, string, string, Expression.DbType.Base<Dialect, UuidKind>, false, false, false, false, false, undefined>
-  readonly text: () => ColumnDefinition<string, string, string, Expression.DbType.Base<Dialect, TextKind>, false, false, false, false, false, undefined>
-  readonly int: () => ColumnDefinition<number, number, number, Expression.DbType.Base<Dialect, IntKind>, false, false, false, false, false, undefined>
-  readonly number: (options?: NumericOptions) => ColumnDefinition<DecimalString, DecimalString, DecimalString, Expression.DbType.Base<Dialect, NumberKind>, false, false, false, false, false, undefined>
-  readonly boolean: () => ColumnDefinition<boolean, boolean, boolean, Expression.DbType.Base<Dialect, BooleanKind>, false, false, false, false, false, undefined>
-  readonly date: () => ColumnDefinition<LocalDateString, LocalDateString, LocalDateString, Expression.DbType.Base<Dialect, DateKind>, false, false, false, false, false, undefined>
-  readonly timestamp: () => ColumnDefinition<LocalDateTimeString, LocalDateTimeString, LocalDateTimeString, Expression.DbType.Base<Dialect, TimestampKind>, false, false, false, false, false, undefined>
-  readonly json: <SchemaType extends Schema.Top>(
-    schema: SchemaType
-  ) => ColumnDefinition<
-    Schema.Schema.Type<SchemaType>,
-    Schema.Schema.Type<SchemaType>,
-    Schema.Schema.Type<SchemaType>,
-    Expression.DbType.Json<Dialect, JsonKind>,
-    false,
-    false,
-    false,
-    false,
-    false,
-    undefined
-  >
-}
-
 /** Replaces a column's runtime schema while preserving its SQL type metadata. */
 export const schema = <SchemaType extends Schema.Top>(nextSchema: SchemaType) =>
   <Column extends AnyColumnDefinition>(
@@ -526,9 +443,9 @@ export interface BrandModifier {
 }
 
 /** Brand by query name, by qualified source, or by a caller-owned identity. */
-export const brand: BrandModifier = Object.assign(markBrand(true), {
+export const brand: BrandModifier = /*#__PURE__*/ Object.assign(/*#__PURE__*/ markBrand(true), {
   /** Use schema, original table and column so aliases and referencing fields keep the key. */
-  qualified: markBrand("qualified"),
+  qualified: /*#__PURE__*/ markBrand("qualified"),
   /** Reuse a literal name or a unique symbol for a key across declarations. */
   as: <const Id extends string | symbol>(identity: Id) => markBrand({ as: identity })
 })
@@ -584,7 +501,7 @@ type UniqueModifier = {
 }
 
 /** Marks a column as unique. */
-export const unique: UniqueModifier = Object.assign(
+export const unique: UniqueModifier = /*#__PURE__*/ Object.assign(
   <Column extends AnyColumnDefinition>(column: Column): UniqueColumn<Column> =>
     mapColumn(column, {
       ...column.metadata,
@@ -762,10 +679,10 @@ const identity = <Generation extends "always" | "byDefault">(generation: Generat
   }
 
 /** Marks a column as `generated by default as identity`. */
-export const identityByDefault = identity("byDefault")
+export const identityByDefault = /*#__PURE__*/ identity("byDefault")
 
 /** Marks a column as `generated always as identity`. */
-export const identityAlways = identity("always")
+export const identityAlways = /*#__PURE__*/ identity("always")
 
 /**
  * Attaches a lazy foreign-key reference to another bound column.

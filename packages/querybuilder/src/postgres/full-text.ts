@@ -7,7 +7,7 @@ import { custom } from "./column.js"
 import { define, type Inputs, type PgType, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
 import { binary } from "./operator.js"
-import { type as Pg } from "./type.js"
+import { type as Pg } from "./type-namespace.js"
 
 // Consumers can export inferred calls from this entry point alone.
 export type { DbType } from "../internal/scalar.js"

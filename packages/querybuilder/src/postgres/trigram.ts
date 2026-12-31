@@ -3,7 +3,7 @@ import { type as Type } from "../standard/type.js"
 import { define } from "./function/index.js"
 import type { Routine } from "./internal/routine.js"
 import { binary } from "./operator.js"
-import { type as PgType } from "./type.js"
+import { type as PgType } from "./type-namespace.js"
 
 type Text = ReturnType<typeof Type.text>
 type Score<Name extends string, SqlSchema extends string> = Routine<readonly [Text, Text], ReturnType<typeof PgType.float4>, "propagate", false, true, Name, SqlSchema, "pg_trgm", string, "immutable">

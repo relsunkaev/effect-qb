@@ -28,7 +28,7 @@ export type { BulkInsertError } from "./postgres/bulk-insert.js"
 /** Postgres-only query extensions. For portable builders, import { Query } from "effect-qb". */
 export * as Query from "./postgres/query-extension.js"
 /** Postgres database-type constructors for casts and typed references. */
-export { type as Type } from "./postgres/type.js"
+export { type as Type } from "./postgres/type-namespace.js"
 export type { DefinedType, DefinedTypeBase, CheckedType } from "./postgres/type.js"
 /** Postgres normalized table/enum metadata helpers. */
 export * as Metadata from "./postgres/metadata.js"

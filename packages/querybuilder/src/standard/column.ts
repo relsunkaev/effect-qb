@@ -43,7 +43,7 @@ const boundedString = (length?: number): Schema.Schema<string> =>
     ? Schema.String
     : Schema.String.check(Schema.isMaxLength(length))
 
-const finiteNumber = Schema.Number.check(Schema.isFinite())
+const finiteNumber = /*#__PURE__*/ Schema.Number.check(/*#__PURE__*/ Schema.isFinite())
 
 export const custom = <SchemaType extends Schema.Top, Db extends Expression.DbType.Any>(
   schema: SchemaType,

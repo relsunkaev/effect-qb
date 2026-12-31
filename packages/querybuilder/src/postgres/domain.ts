@@ -20,7 +20,7 @@ import * as Expression from "../internal/scalar.js"
 import { isSchemaExpression, type SchemaExpression } from "../internal/schema-expression-value.js"
 import type { CheckSubqueryGuard } from "../internal/table.js"
 import { containsCheckSubquery } from "../internal/table-state.js"
-import { type as postgresType } from "./type.js"
+import { domain as domainType } from "./type.js"
 import type { PgType } from "./internal/routine.js"
 import { type IdentifierInput, type LogicalIdentifier, validateIdentifier } from "./internal/schema-identifier.js"
 
@@ -167,7 +167,7 @@ const DomainProto = {
     const kind = `${quoteDoubleQuotedIdentifier(this.schemaName)}.${quoteDoubleQuotedIdentifier(this.name)}`
     const base = this.base.metadata.dbType
     return {
-      ...postgresType.domain(kind, base as PgType),
+      ...domainType(kind, base as PgType),
       codec: this.schema,
       ...(this.base.metadata.enum ? { baseEnum: this.base.metadata.enum } : {}),
       driverValueMapping: this.base.metadata.driverValueMapping ?? base.driverValueMapping,

@@ -6,40 +6,17 @@ import type { ColumnDefinition } from "../internal/column-state.js"
 import type { StoredJson } from "../internal/json/storage.js"
 import { custom as customColumn } from "./column.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
-import {
-  pickDatatypeConstructors,
-  postgresSpecificDatatypeKeys,
-  type PostgresSpecificDatatypeKey
-} from "../internal/datatypes/matrix.js"
-import { postgresDatatypes, postgresDatatypeFamilies, postgresDatatypeKinds } from "./datatypes/index.js"
+import { postgresDatatypeFamilies, postgresDatatypeKinds } from "./datatypes/index.js"
 import type { PgType } from "./internal/routine.js"
 import { typeIdentifier } from "../internal/datatypes/postgres-type.js"
 import { type IdentifierInput, type TypeNameInput, validateIdentifier } from "./internal/schema-identifier.js"
-
-type PostgresSpecificDatatypes = Pick<typeof postgresDatatypes, PostgresSpecificDatatypeKey>
-
-type PostgresTypeNamespace = PostgresSpecificDatatypes & {
-  readonly define: typeof define
-  readonly checked: typeof checked
-  readonly array: typeof array
-  readonly range: typeof range
-  readonly multirange: typeof multirange
-  readonly record: typeof record
-  readonly domain: typeof domain
-  readonly enum: <Kind extends string>(kind: NonEmptyStringInput<Kind>) => Expression.DbType.Enum<"postgres", Kind>
-  readonly custom: <Kind extends string>(kind: NonEmptyStringInput<Kind>) => Expression.DbType.Base<"postgres", Kind>
-  readonly driverValueMapping: <Db extends Expression.DbType.Any>(
-    dbType: Db,
-    mapping: Expression.DriverValueMapping
-  ) => Db
-}
 
 const compatible = <Db extends PgType>(db: Db): Db => {
   if (db.dialect !== "postgres" && db.dialect !== "standard") throw new TypeError("Expected a PostgreSQL type")
   return db
 }
 
-const array = <Element extends PgType>(
+export const array = <Element extends PgType>(
   element: Element
 ): Expression.DbType.Array<"postgres", Element, `${Element["kind"]}[]`> => ({
   dialect: "postgres",
@@ -47,7 +24,7 @@ const array = <Element extends PgType>(
   element: compatible(element)
 })
 
-const range = <Kind extends string, Subtype extends PgType>(
+export const range = <Kind extends string, Subtype extends PgType>(
   kind: NonEmptyStringInput<Kind>,
   subtype: Subtype
 ): Expression.DbType.Range<"postgres", Subtype, Kind> => ({
@@ -56,7 +33,7 @@ const range = <Kind extends string, Subtype extends PgType>(
   subtype: compatible(subtype)
 })
 
-const multirange = <Kind extends string, Subtype extends PgType>(
+export const multirange = <Kind extends string, Subtype extends PgType>(
   kind: NonEmptyStringInput<Kind>,
   subtype: Subtype
 ): Expression.DbType.Multirange<"postgres", Subtype, Kind> => ({
@@ -65,7 +42,7 @@ const multirange = <Kind extends string, Subtype extends PgType>(
   subtype: compatible(subtype)
 })
 
-const record = <Kind extends string, Fields extends Record<string, PgType>>(
+export const record = <Kind extends string, Fields extends Record<string, PgType>>(
   kind: NonEmptyStringInput<Kind>,
   fields: Fields
 ): Expression.DbType.Composite<"postgres", Fields, Kind> => {
@@ -73,7 +50,7 @@ const record = <Kind extends string, Fields extends Record<string, PgType>>(
   return { dialect: "postgres", kind: kind as Kind, fields }
 }
 
-const domain = <Kind extends string, Base extends PgType>(
+export const domain = <Kind extends string, Base extends PgType>(
   kind: NonEmptyStringInput<Kind>,
   base: Base
 ): Expression.DbType.Domain<"postgres", Base, Kind> => ({
@@ -82,7 +59,7 @@ const domain = <Kind extends string, Base extends PgType>(
   base: compatible(base)
 })
 
-const enum_ = <Kind extends string>(
+export const enum_ = <Kind extends string>(
   kind: NonEmptyStringInput<Kind>
 ): Expression.DbType.Enum<"postgres", Kind> => ({
   dialect: "postgres",
@@ -90,7 +67,7 @@ const enum_ = <Kind extends string>(
   variant: "enum"
 })
 
-const custom = <Kind extends string>(
+export const custom = <Kind extends string>(
   kind: NonEmptyStringInput<Kind>
 ): Expression.DbType.Base<"postgres", Kind> => ({
   dialect: "postgres",
@@ -113,7 +90,7 @@ export interface DefinedTypeBase<Name extends string, Codec extends Schema.Codec
 const typeName = new RegExp(String.raw`^(${typeIdentifier})(?:\.(${typeIdentifier}))?$`)
 
 /** Use a PostgreSQL type name, optionally schema-qualified, with SQL quoting as needed. */
-const define = <const Name extends string, Codec extends Schema.Codec<unknown, unknown>, const Extension extends string = string>(options: {
+export const define = <const Name extends string, Codec extends Schema.Codec<unknown, unknown>, const Extension extends string = string>(options: {
   readonly name: TypeNameInput<Name>
   readonly schema: Codec
   readonly extension?: IdentifierInput<Extension>
@@ -184,7 +161,7 @@ const wireMapping = (wire: Schema.Codec<unknown, unknown>, storedSchema?: Schema
 
 /** Carry declared SQL operations through casts, predicates and column selection.
  * A built-in witness such as Type.text() is also a valid storage contract. */
-const checked = <
+export const checked = <
   const Name extends string, Codec extends Schema.Codec<unknown, unknown>, const Descriptor extends Storage,
   const Extension extends string = string, Wire extends Schema.Codec<unknown, unknown> | undefined = undefined
 >(options: {
@@ -209,25 +186,10 @@ const checked = <
   }) as CheckedType<Name, Codec, Descriptor, Extension, Wire>
 }
 
-const driverValueMapping = <Db extends Expression.DbType.Any>(
+export const driverValueMapping = <Db extends Expression.DbType.Any>(
   dbType: Db,
   mapping: Expression.DriverValueMapping
 ): Db => ({
   ...dbType,
   driverValueMapping: mapping
 })
-
-/** Postgres database-type constructors for casts and typed column references. */
-export const type: PostgresTypeNamespace = {
-  ...pickDatatypeConstructors(postgresDatatypes, postgresSpecificDatatypeKeys),
-  array,
-  range,
-  multirange,
-  record,
-  domain,
-  enum: enum_,
-  custom,
-  define,
-  checked,
-  driverValueMapping
-}

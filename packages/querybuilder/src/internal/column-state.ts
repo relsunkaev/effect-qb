@@ -1,13 +1,13 @@
 import type * as Brand from "effect/Brand"
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
-import * as Schema from "effect/Schema"
+import type * as Schema from "effect/Schema"
 
 import * as Expression from "./scalar.js"
 import * as ExpressionAst from "./expression-ast.js"
 import { withJsonPathAccess, type WithJsonPathAccess } from "./json/path-access.js"
 import type { WithStoredJson } from "./json/storage.js"
 import type * as Casing from "./casing.js"
-import type * as SchemaExpression from "./schema-expression.js"
+import type * as SchemaExpression from "./schema-expression-value.js"
 
 /** Symbol used to attach column-definition metadata. */
 export const ColumnTypeId: unique symbol = Symbol.for("effect-qb/Column")

@@ -2,6 +2,7 @@ import * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
 import * as Table from "../table-state.js"
 import * as Ast from "./ast.js"
+import { isExpressionValue } from "./is-expression.js"
 import type { Plan, SourceLike } from "./plan.js"
 
 type QueryAst = Ast.Ast<Record<string, unknown>, string, Ast.QueryStatement>
@@ -85,9 +86,6 @@ export interface QueryVisitor {
 export const expressionNode = (value: Expression.Any): ExpressionAst.Any =>
   (value as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
 
-const isExpression = (value: unknown): value is Expression.Any =>
-  typeof value === "object" && value !== null && Expression.TypeId in value
-
 /** Traverse expressions by their grammar. Literal payloads, codecs and driver metadata are opaque. */
 export const expressionChildren = (
   node: ExpressionAst.Any,
@@ -102,9 +100,9 @@ export const expressionChildren = (
   // The same expression may also be used in PARTITION BY or ORDER BY.
   if ("value" in node) expression(node.value, node.kind === "window" && node.function === "over")
   if ("values" in node && node.values) {
-    for (const value of node.values) if (isExpression(value)) expression(value)
+    for (const value of node.values) if (isExpressionValue(value)) expression(value)
   }
-  if ("query" in node && isExpression(node.query)) expression(node.query)
+  if ("query" in node && isExpressionValue(node.query)) expression(node.query)
   if ("newValue" in node) expression(node.newValue)
   if ("insert" in node) expression(node.insert)
   if ("entries" in node && node.entries) {
@@ -196,7 +194,7 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor, recursiveOwner
     }, (query) => nested(query.plan))
     const selection = (fields: Record<string, unknown>): void => {
       for (const field of Object.values(fields)) {
-        if (isExpression(field)) expression(field)
+        if (isExpressionValue(field)) expression(field)
         else if (field && typeof field === "object") selection(field as Record<string, unknown>)
       }
     }
@@ -243,7 +241,7 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor, recursiveOwner
       (ast.target.source as Table.AnyTable)[Table.TypeId]?.kind === "schema") {
       const table = ast.target.source as Table.AnyTable
       const ddlExpression = (value: unknown) => {
-        if (isExpression(value)) expression(value)
+        if (isExpressionValue(value)) expression(value)
         else if (value !== undefined) visitor.opaque?.(scope)
       }
       for (const field of Object.values(table[Table.TypeId].fields)) {
@@ -274,7 +272,7 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor, recursiveOwner
       case "unnest":
         for (const column of ast.insertSource.values) {
           for (const item of column.values) {
-            if (isExpression(item)) expression(item)
+            if (isExpressionValue(item)) expression(item)
             else visitor.parameter?.(scope)
           }
         }

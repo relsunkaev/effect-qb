@@ -2,7 +2,7 @@ import { makeDatatypeModule, type DatatypeModule } from "../../internal/datatype
 import type * as Expression from "../../internal/scalar.js"
 import { postgresDatatypeFamilies, postgresDatatypeKinds } from "./spec.js"
 
-const baseDatatypes = makeDatatypeModule("postgres", postgresDatatypeKinds, postgresDatatypeFamilies)
+const baseDatatypes = /*#__PURE__*/ makeDatatypeModule("postgres", postgresDatatypeKinds, postgresDatatypeFamilies)
 
 const postgresDatatypeModule = {
   ...baseDatatypes,

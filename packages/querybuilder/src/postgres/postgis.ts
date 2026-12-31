@@ -9,7 +9,8 @@ import { type IdentifierInput, qualify, type Qualified } from "./internal/schema
 import { type as Type } from "../standard/type.js"
 import { define, type Inputs, type PgType, type Routine, type RoutineExpression } from "./internal/routine.js"
 import { projectText } from "./internal/text-projection.js"
-import { type as Pg, type DefinedType } from "./type.js"
+import { type as Pg } from "./type-namespace.js"
+import type { DefinedType } from "./type.js"
 
 // Consumers can export inferred calls from this entry point alone.
 export type { DbType } from "../internal/scalar.js"
