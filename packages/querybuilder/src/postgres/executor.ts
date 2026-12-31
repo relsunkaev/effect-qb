@@ -3,11 +3,14 @@ import type * as SqlClient from "effect/sql/SqlClient"
 
 import type { Builtin, DriverTransport, Transport } from "../internal/execution/outcome.js"
 import { checkedMappings, type CheckedMappings, type ValidatedMappings as CheckedValueMappings } from "../internal/execution/value-mappings.js"
+import { postgresTransport } from "../internal/execution/postgres-stream.js"
 import { dialectClient, sqlClientDriver, type ClientLayer as CheckedLayer, type DialectClient } from "../internal/execution/sql-client.js"
-import * as CoreExecutor from "../internal/executor.js"
+import { make as makeCustom } from "../internal/execution/custom.js"
+import type * as CoreExecutor from "../internal/executor.js"
 import type { ErrorFor } from "../internal/execution/contract.js"
-import { checkRendererOptions, driverExecutor, driverFor, type DialectDriver, type RendererOptions, type StreamDriver } from "../internal/execution/driver.js"
-import * as RowDecoder from "../internal/row-decoder.js"
+import type { StreamDriver } from "../internal/execution/driver.js"
+import { checkRendererOptions, driverExecutor, type RendererOptions } from "../internal/execution/driver-executor.js"
+import type * as RowDecoder from "../internal/row-decoder.js"
 import type * as CoreQuery from "../internal/query/plan.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import type * as Expression from "../internal/scalar.js"
@@ -25,7 +28,7 @@ export type FlatRow = RowDecoder.FlatRow
 /** Runtime decode failure raised after SQL execution but before row remapping. */
 export type RowDecodeError = RowDecoder.RowDecodeError
 /** Safe by default; input reporting is an explicit debugging opt-in. */
-export const formatRowDecodeError = RowDecoder.formatRowDecodeError
+export { formatRowDecodeError } from "../internal/row-decoder.js"
 /** Postgres-specialized rendered-query driver. */
 export type Driver<Error = never, Context = never> = StreamDriver<"postgres", Error, Context>
 /** Postgres-specialized executor contract. */
@@ -65,14 +68,13 @@ export type PostgresQueryError<PlanValue extends CoreQuery.Plan.Any> =
 
 export {
   readOnly, requireMutationFilter, withObserver, withPolicy, withTracing,
-  ParameterEncodingError, QueryRenderError, UnsupportedCapabilityError,
   type ExecutionEvent, type ExecutionObserver, type ExecutionPolicy, type QueryPolicyError
-} from "../internal/executor.js"
+} from "../internal/execution/options.js"
+export { ParameterEncodingError, QueryRenderError } from "../internal/compiler.js"
+export { UnsupportedCapabilityError } from "../internal/query/requirements.js"
 
 /** Pipeable execution cardinality helpers. */
-export const atMostOne = CoreExecutor.atMostOne
-export const exactlyOne = CoreExecutor.exactlyOne
-export const nonEmpty = CoreExecutor.nonEmpty
+export { atMostOne, exactlyOne, nonEmpty } from "../internal/execution/cardinality.js"
 
 /** Runs an effect within the ambient Postgres SQL transaction service. */
 export { withTransaction, withNormalizedTransaction, type TransactionIsolationError, type TransactionIsolationLevel, type TransactionOptions } from "./transaction.js"
@@ -85,7 +87,7 @@ export interface QueryExecutor<Context = never, T extends Transport = Transport>
 > {}
 
 /** Constructs a Postgres-specialized SQL driver. */
-export const driver: DialectDriver<"postgres"> = driverFor("postgres")
+export { postgresDriver as driver } from "../internal/execution/driver.js"
 
 const fromDriver = <Error, Context, T extends Transport = Transport>(
   renderer: Renderer,
@@ -119,7 +121,7 @@ const rendererFor = (options: Options) => {
   )
 }
 
-const checked = /* @__PURE__ */ dialectClient("postgres")
+const checked = /* @__PURE__ */ dialectClient("postgres", postgresTransport)
 export interface ClientLayer extends CheckedLayer<"postgres"> {}
 /** Validate a matching Effect SQL client when the layer is built. */
 export const clientLayer = (): ClientLayer => checked.layer
@@ -148,7 +150,7 @@ export function make<Error = never, Context = never>(
 ): QueryExecutor<SqlClient.SqlClient | Context> {
   const renderer = rendererFor(options)
   if (options.driver) return fromDriver(renderer, options.driver, options)
-  return fromDriver(renderer, sqlClientDriver("postgres", toResult), options)
+  return fromDriver(renderer, sqlClientDriver("postgres", toResult, postgresTransport), options)
 }
 
 /** Creates a Postgres-specialized executor from a typed implementation callback. */
@@ -160,4 +162,4 @@ export const custom = <
     plan: CoreQuery.DialectCompatiblePlan<PlanValue, "postgres">
   ) => Effect.Effect<CoreQuery.ResultRows<PlanValue>, Error, Context>
 ): CoreExecutor.Executor<"postgres", Error, Context, Error, never, CoreExecutor.Buffered<Error>> =>
-  CoreExecutor.make("postgres", execute)
+  makeCustom("postgres", execute)

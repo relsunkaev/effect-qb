@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect"
 import * as SqlClient from "effect/sql/SqlClient"
-import * as Query from "../standard/query.js"
+import { values } from "../standard/internal/dsl.js"
 import * as Table from "../internal/table-state.js"
 import type { CheckBatchInput } from "../internal/field-input.js"
 import type { IntegerInRange } from "../internal/literal-number.js"
@@ -8,7 +8,7 @@ import type { FamilyOfDbType } from "../internal/datatypes/lookup.js"
 import type * as Scalar from "../internal/scalar.js"
 import type { TableFieldMap } from "../internal/schema-derivation.js"
 import type * as Plan from "../internal/query/plan.js"
-import { readMutationRow } from "../internal/query/mutations.js"
+import { attachInsertSource, insert, readMutationRow } from "../internal/query/mutations.js"
 import type { IsUnion, RequiredKeys } from "../internal/query/dsl-source-types.js"
 import type { FlatRow } from "../internal/row-decoder.js"
 import { normalizePostgresDriverError, type PostgresDriverError } from "./errors/index.js"
@@ -133,14 +133,14 @@ interface BatchOptions<E> {
 }
 
 const renderInsert = postgres.render as (plan: Plan.Plan.Any) => RenderedQuery<unknown>
-const insertSource = Query.values as (rows: Rows) => Plan.AnyValuesInput
+const insertSource = values as (rows: Rows) => Plan.AnyValuesInput
 
 const buildInsert = (table: TargetTable, rows: Rows): Plan.Plan.Any => {
-  if (Object.keys(rows[0]).length === 0) return Query.insert(table, {})
+  if (Object.keys(rows[0]).length === 0) return insert(table, {})
   // Each batch has one column set. The normal insert builder retargets every
   // value to its destination column so its encoder still runs.
   const source = insertSource(rows)
-  return (Query.from(source) as (plan: Plan.Plan.Any) => Plan.Plan.Any)(Query.insert(table))
+  return attachInsertSource(insert(table), source)
 }
 
 const bulkError = (reason: BulkInsertError["reason"], maxParameters: number, rowIndex?: number, cause?: unknown): BulkInsertError =>

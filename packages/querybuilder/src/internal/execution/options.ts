@@ -63,7 +63,7 @@ export const readOnly = <E extends Configurable>(executor: E): NoInfer<Guarded<E
     "readOnly"
   )(executor) as Guarded<E, true>
 
-const filterMutations = withPolicy(
+const filterMutations = /* @__PURE__ */ withPolicy(
   (query) => query.unboundedMutations.every(mutation => mutation.allowAllRows === true),
   "requireMutationFilter"
 )

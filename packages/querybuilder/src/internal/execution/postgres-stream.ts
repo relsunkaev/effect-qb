@@ -423,3 +423,6 @@ export const postgresTransactionStream = (connection: Connection, query: Rendere
     return Stream.paginate(undefined, () => Effect.map(fetch, rows =>
       [rows, rows.length === pageSize ? Option.some(undefined) : Option.none()] as const))
   }))
+
+/** Only the Postgres and dialect-agnostic clients need the cursor transport. */
+export const postgresTransport = { statement: inProducerStatement, stream: postgresTransactionStream }

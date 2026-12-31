@@ -44,3 +44,16 @@ export const normalizedTransaction = <D>(normalize: (error: SqlError.SqlError) =
       return Effect.failCause(Cause.fromReasons(reasons))
     }))
   })
+
+/**
+ * Runs an effect within the ambient `effect/sql` transaction service.
+ *
+ * Nested calls rely on the underlying client transaction implementation for
+ * savepoint behavior.
+ */
+export const withTransaction = <A, E, R>(
+  effect: Effect.Effect<A, E, R>
+): Effect.Effect<A, E | SqlError.SqlError, R | SqlClient.SqlClient> =>
+  SqlClient.SqlClient.pipe(
+    Effect.flatMap((sql) => sql.withTransaction(effect))
+  )

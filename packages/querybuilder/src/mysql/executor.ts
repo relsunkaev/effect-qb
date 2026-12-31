@@ -5,10 +5,12 @@ import { normalizedTransaction } from "../internal/execution/transaction.js"
 import type { Builtin, DriverTransport, Transport } from "../internal/execution/outcome.js"
 import { checkedMappings, type CheckedMappings, type ValidatedMappings as CheckedValueMappings } from "../internal/execution/value-mappings.js"
 import { dialectClient, sqlClientDriver, type ClientLayer as CheckedLayer, type DialectClient } from "../internal/execution/sql-client.js"
-import * as CoreExecutor from "../internal/executor.js"
+import { make as makeCustom } from "../internal/execution/custom.js"
+import type * as CoreExecutor from "../internal/executor.js"
 import type { ErrorFor } from "../internal/execution/contract.js"
-import { checkRendererOptions, driverExecutor, driverFor, type DialectDriver, type RendererOptions, type StreamDriver } from "../internal/execution/driver.js"
-import * as RowDecoder from "../internal/row-decoder.js"
+import type { StreamDriver } from "../internal/execution/driver.js"
+import { checkRendererOptions, driverExecutor, type RendererOptions } from "../internal/execution/driver-executor.js"
+import type * as RowDecoder from "../internal/row-decoder.js"
 import type * as CoreQuery from "../internal/query/plan.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import type * as Expression from "../internal/scalar.js"
@@ -26,7 +28,7 @@ export type FlatRow = RowDecoder.FlatRow
 /** Runtime decode failure raised after SQL execution but before row remapping. */
 export type RowDecodeError = RowDecoder.RowDecodeError
 /** Safe by default; input reporting is an explicit debugging opt-in. */
-export const formatRowDecodeError = RowDecoder.formatRowDecodeError
+export { formatRowDecodeError } from "../internal/row-decoder.js"
 /** MySQL-specialized rendered-query driver. */
 export type Driver<Error = never, Context = never> = StreamDriver<"mysql", Error, Context>
 /** MySQL-specialized executor contract. */
@@ -66,17 +68,16 @@ export type MysqlQueryError<PlanValue extends CoreQuery.Plan.Any> =
 
 export {
   readOnly, requireMutationFilter, withObserver, withPolicy, withTracing,
-  ParameterEncodingError, QueryRenderError, UnsupportedCapabilityError,
   type ExecutionEvent, type ExecutionObserver, type ExecutionPolicy, type QueryPolicyError
-} from "../internal/executor.js"
+} from "../internal/execution/options.js"
+export { ParameterEncodingError, QueryRenderError } from "../internal/compiler.js"
+export { UnsupportedCapabilityError } from "../internal/query/requirements.js"
 
 /** Pipeable execution cardinality helpers. */
-export const atMostOne = CoreExecutor.atMostOne
-export const exactlyOne = CoreExecutor.exactlyOne
-export const nonEmpty = CoreExecutor.nonEmpty
+export { atMostOne, exactlyOne, nonEmpty } from "../internal/execution/cardinality.js"
 
 /** Runs an effect within the ambient MySQL SQL transaction service. */
-export const withTransaction = CoreExecutor.withTransaction
+export { withTransaction } from "../internal/execution/transaction.js"
 
 /** Normalize SqlError failures across the body and transaction controls. */
 export const withNormalizedTransaction = /*#__PURE__*/ normalizedTransaction(normalizeMysqlDriverError)
@@ -88,7 +89,7 @@ export interface QueryExecutor<Context = never, T extends Transport = Transport>
 > {}
 
 /** Constructs a MySQL-specialized SQL driver. */
-export const driver: DialectDriver<"mysql"> = driverFor("mysql")
+export { mysqlDriver as driver } from "../internal/execution/driver.js"
 
 const fromDriver = <Error, Context, T extends Transport = Transport>(
   renderer: Renderer,
@@ -167,4 +168,4 @@ export const custom = <
     plan: CoreQuery.DialectCompatiblePlan<PlanValue, "mysql">
   ) => Effect.Effect<CoreQuery.ResultRows<PlanValue>, Error, Context>
 ): CoreExecutor.Executor<"mysql", Error, Context, Error, never, CoreExecutor.Buffered<Error>> =>
-  CoreExecutor.make("mysql", execute)
+  makeCustom("mysql", execute)
