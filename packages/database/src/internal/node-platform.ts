@@ -1,7 +1,7 @@
-import { NodePath, NodeServices } from "@effect/platform-node"
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as Effect from "effect/Effect"
-import * as FileSystem from "effect/FileSystem"
-import * as Path from "effect/Path"
+import type * as FileSystem from "effect/FileSystem"
+import type * as Path from "effect/Path"
 
 export type PlatformServices =
   | FileSystem.FileSystem
@@ -11,8 +11,3 @@ export const runNodePlatform = <A, E>(
   effect: Effect.Effect<A, E, PlatformServices>
 ): Promise<A> =>
   Effect.runPromise(Effect.provide(effect, NodeServices.layer))
-
-export const runNodePath = <A, E>(
-  effect: Effect.Effect<A, E, Path.Path>
-): A =>
-  Effect.runSync(Effect.provide(effect, NodePath.layer))

@@ -17,7 +17,9 @@ import {
   tableKey,
   type SchemaModel
 } from "effect-qb/postgres/metadata"
-import { objectKey as sourceIdentityKey } from "./postgres-catalog-refs.js"
+import { objectKey as sourceIdentityKey } from "./postgres-identifier.js"
+import { filterDiscoveredSourceSchema } from "./postgres-source-filter.js"
+import type { EffectDbConfig, LoadedPostgresConfig } from "./postgres-config.js"
 import { runNodePlatform } from "./node-platform.js"
 
 type DiscoveryImportInfo = {
@@ -415,3 +417,10 @@ export const discoverSourceSchema = (
   }
 ): Promise<DiscoveredSourceSchema> =>
   runNodePlatform(discoverSourceSchemaEffect(cwd, source))
+
+export const discoverConfiguredSource = (cwd: string, config: EffectDbConfig) =>
+  Effect.map(discoverSourceSchemaEffect(cwd, config.source), (discovered) =>
+    filterDiscoveredSourceSchema(discovered, config.filter))
+
+export const sourceModel = ({ cwd, config }: LoadedPostgresConfig) =>
+  Effect.map(discoverConfiguredSource(cwd, config), (discovered) => discovered.model)

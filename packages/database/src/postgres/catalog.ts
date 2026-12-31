@@ -5,8 +5,11 @@ export {
   type Catalog, type ColumnSnapshot, type TableSnapshot, type OptionSnapshot
 } from "../internal/postgres-catalog-snapshot.js"
 export {
-  dependencies, graph, cyclicForeignKeys, identity, schemasOf,
-  type CatalogModel, type Extension, type ObjectId, type CatalogId, type Dependency, type EdgeKind
+  dependencies, graph, cyclicForeignKeys
 } from "../internal/postgres-catalog-graph.js"
-export { objectKey } from "../internal/postgres-catalog-refs.js"
+export {
+  identity, schemasOf,
+  type CatalogModel, type Extension, type ObjectId, type CatalogId, type Dependency, type EdgeKind
+} from "../internal/postgres-catalog-model.js"
+export { objectKey } from "../internal/postgres-identifier.js"
 export { decodeEffect } from "../internal/postgres-catalog-sql.js"

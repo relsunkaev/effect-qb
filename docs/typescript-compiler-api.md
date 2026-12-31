@@ -11,7 +11,7 @@ and declaration output. Only optional query benchmark traces use `tsgo`.
   declarations and records the full statement, including any export prefix.
   Node imports a temporary copy of each matching module to read the actual
   schema values, including local bindings. Module side effects still run.
-- [Pull](../packages/database/src/postgres/pull.ts) uses those positions to
+- [Pull](../packages/database/src/internal/postgres-pull.ts) uses those positions to
   replace declarations, reserve existing names, merge imports and exports,
   and update generated foreign keys. It edits the original string so unrelated
   code and comments survive.

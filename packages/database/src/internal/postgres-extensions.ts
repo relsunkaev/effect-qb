@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema"
 import type * as SqlClient from "effect/sql/SqlClient"
 import * as SqlSchema from "effect/sql/SqlSchema"
 import type { DomainModel, TableModel, ViewModel } from "effect-qb/postgres/metadata"
-import { identity, type CatalogModel, type Extension } from "./postgres-catalog-graph.js"
+import { identity, type CatalogModel, type Extension } from "./postgres-catalog-model.js"
 import type { PendingChange } from "./postgres-operation.js"
 
 /** PostgreSQL records direct dependencies on extension members, including functions used in checks. */

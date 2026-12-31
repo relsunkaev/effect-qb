@@ -6,7 +6,7 @@ import * as SqlClient from "effect/sql/SqlClient"
 import * as SqlSchema from "effect/sql/SqlSchema"
 import type { SchemaModel, ViewModel } from "effect-qb/postgres/metadata"
 import { astMapper, locationOf, parse, type PGNode } from "pgsql-ast-parser"
-import { objectKey } from "./postgres-catalog-refs.js"
+import { objectKey } from "./postgres-identifier.js"
 import type { FilterConfig } from "./postgres-config.js"
 import type { PendingChange } from "./postgres-operation.js"
 

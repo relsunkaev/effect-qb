@@ -26,3 +26,15 @@ export const executePostgresScript = (script: string): Effect.Effect<void, unkno
     const sql = yield* SqlClient.SqlClient
     yield* Effect.forEach(statements, (statement) => sql.unsafe(statement), { discard: true })
   })
+
+export const applyStatements = (
+  statements: readonly string[]
+): Effect.Effect<void, unknown, SqlClient.SqlClient> =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.withTransaction(
+      Effect.forEach(
+        statements,
+        (statement) => executePostgresScript(statement),
+        { discard: true }
+      )
+    ))

@@ -3,7 +3,7 @@ import type { SchemaModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import {
   dependencies, identity, objectKey, type ObjectId, type OptionSnapshot
 } from "../postgres/catalog.js"
-import { optionName } from "./postgres-catalog-graph.js"
+import { optionName } from "./postgres-schema-sql.js"
 import { countTableReferences, generatedColumnInputs } from "./postgres-catalog-refs.js"
 import {
   assessChange, operationId, type PendingChange, type ScheduledChange

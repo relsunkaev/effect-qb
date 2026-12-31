@@ -11,6 +11,7 @@
     "types": ["node"]
   },
   "files": [
+    "src/cli.ts",
     "src/index.ts",
     "src/postgres/catalog.ts",
     "src/postgres/migrate.ts",

@@ -342,3 +342,8 @@ export const renderDropIndex = (
   )
   return `drop index ${qualify(table.schemaName, name)}`
 }
+
+export const optionName = (table: TableModel, option: TableOptionSpec): string =>
+  option.name ?? (option.kind === "index"
+    ? defaultIndexName(table.name, option.keys?.map((key) => key.kind === "column" ? key.column : "expr") ?? option.columns ?? [], option.unique ?? false)
+    : defaultConstraintName(table, option))

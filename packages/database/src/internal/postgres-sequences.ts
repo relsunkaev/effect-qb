@@ -7,7 +7,7 @@ import * as SqlSchema from "effect/sql/SqlSchema"
 import { normalizeSequenceOptions, type DomainModel, type SchemaModel, type SequenceModel, type ViewModel } from "effect-qb/postgres/metadata"
 
 import { dependencies } from "./postgres-catalog-graph.js"
-import { objectKey } from "./postgres-catalog-refs.js"
+import { objectKey } from "./postgres-identifier.js"
 import type { FilterConfig } from "./postgres-config.js"
 import type { PendingChange } from "./postgres-operation.js"
 

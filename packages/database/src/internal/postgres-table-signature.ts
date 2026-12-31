@@ -1,9 +1,8 @@
 import type { ColumnModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { canonicalizePostgresTypeName, comparableTypeName } from "./postgres-type-utils.js"
 import { indexKeysOf, isKnownConstraintOption, qualify, tryRenderDdlExpressionSql } from "./postgres-schema-sql.js"
-import { parseQualifiedIdentifier } from "./postgres-identifier.js"
-import { parseQualifiedNameLiteral } from "./postgres-catalog-refs.js"
-import type { CatalogModel } from "./postgres-catalog-graph.js"
+import { parseQualifiedIdentifier, parseQualifiedNameLiteral } from "./postgres-identifier.js"
+import type { CatalogModel } from "./postgres-catalog-model.js"
 import { comparableDefault, tableExpressions, type TableExpressions } from "./postgres-default.js"
 
 // Declarations identify the enum or domain element; PostgreSQL identifies

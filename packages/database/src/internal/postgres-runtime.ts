@@ -1,5 +1,5 @@
 import * as SqlClient from "effect/sql/SqlClient"
-import { PgClient } from "@effect/sql-pg"
+import * as PgClient from "@effect/sql-pg/PgClient"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import { parseQualifiedIdentifier, quote } from "./postgres-identifier.js"

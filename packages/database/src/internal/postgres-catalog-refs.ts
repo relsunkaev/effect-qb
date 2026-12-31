@@ -1,30 +1,7 @@
 import { renderDdlExpressionSql, type TableModel, type ColumnModel } from "effect-qb/postgres/metadata"
 import { astVisitor, parse, type Expr as PgSqlExpr } from "pgsql-ast-parser"
-import { parseIdentifierPart, quote } from "./postgres-identifier.js"
+import { objectKey, parseIdentifierPart, parseQualifiedNameLiteral, quote } from "./postgres-identifier.js"
 import { inferPostgresTypeKind } from "./postgres-type-utils.js"
-
-export const objectKey = (
-  schemaName: string | undefined,
-  name: string
-): string =>
-  JSON.stringify([schemaName ?? "public", name])
-
-export const parseQualifiedNameLiteral = (
-  value: string
-): {
-  readonly schemaName?: string
-  readonly name: string
-} | undefined => {
-  const trimmed = value.trim()
-  const nameOf = (part: { value: string; quoted: boolean }) => part.quoted ? part.value : part.value.toLowerCase()
-  const first = parseIdentifierPart(trimmed, 0)
-  if (!first || !first.value) return undefined
-  if (first.next === trimmed.length) return { name: nameOf(first) }
-  if (trimmed[first.next] !== ".") return undefined
-  const second = parseIdentifierPart(trimmed, first.next + 1)
-  if (!second || !second.value || second.next !== trimmed.length) return undefined
-  return { schemaName: nameOf(first), name: nameOf(second) }
-}
 
 export const extractSequenceReference = (
   expression: PgSqlExpr,

@@ -1,7 +1,8 @@
 import type { FilterConfig } from "./postgres-config.js"
 import type { DiscoveredSourceSchema } from "./postgres-source-discovery.js"
-import { dependencies, identity, type CatalogModel } from "./postgres-catalog-graph.js"
-import { objectKey } from "./postgres-catalog-refs.js"
+import { dependencies } from "./postgres-catalog-graph.js"
+import { identity, type CatalogModel } from "./postgres-catalog-model.js"
+import { objectKey } from "./postgres-identifier.js"
 
 type Named = { readonly name: string; readonly schemaName?: string }
 

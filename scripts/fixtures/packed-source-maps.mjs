@@ -28,12 +28,8 @@ for (const name of ["effect-qb", "effect-db"]) {
       assert.ok(!local.startsWith("..") && readFileSync(original).length, `Unpacked source missing for ${path}`)
       return local.split(sep).join("/")
     })
-    if (path === cli) {
-      assert.ok(sources.includes("cli.ts") && sources.includes("commands.ts"), "CLI must bundle its commands")
-      assert.equal(map.sourcesContent, undefined, "CLI should reuse the published sources")
-    } else {
-      assert.deepEqual(sources, [file.replace(/\.js$/, ".ts").split(sep).join("/")], path)
-    }
+    assert.deepEqual(sources, [file.replace(/\.js$/, ".ts").split(sep).join("/")], path)
+    if (path === cli) assert.equal(map.sourcesContent, undefined, "CLI should reuse the published sources")
   }
 }
 

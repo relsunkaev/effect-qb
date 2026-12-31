@@ -1,6 +1,6 @@
 import type { ColumnModel, EnumModel, TableModel, TableOptionSpec } from "effect-qb/postgres/metadata"
 import { enumKey, tableKey } from "effect-qb/postgres/metadata"
-import { indexKeysOf } from "./postgres-schema-sql.js"
+import { indexKeysOf, optionName } from "./postgres-schema-sql.js"
 import { columnSignature, columnType, comparableOptions, optionSignature, tableShapeSignature } from "./postgres-table-signature.js"
 import { renderPlan } from "./postgres-operation-sql.js"
 import {
@@ -11,7 +11,7 @@ import {
   toOptionSnapshot,
   toTableSnapshot
 } from "../postgres/catalog.js"
-import { optionName, type CatalogModel } from "./postgres-catalog-graph.js"
+import type { CatalogModel } from "./postgres-catalog-model.js"
 import { restoreTable } from "./postgres-catalog-snapshot.js"
 import { comparableDefault, tableExpressions, type TableExpressions } from "./postgres-default.js"
 import { diffDomains } from "./postgres-domain.js"

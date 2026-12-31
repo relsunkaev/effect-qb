@@ -53,3 +53,26 @@ export const parseQualifiedIdentifier = (value: string): readonly [string, ...st
   }
   return parts
 }
+
+export const objectKey = (
+  schemaName: string | undefined,
+  name: string
+): string =>
+  JSON.stringify([schemaName ?? "public", name])
+
+export const parseQualifiedNameLiteral = (
+  value: string
+): {
+  readonly schemaName?: string
+  readonly name: string
+} | undefined => {
+  const trimmed = value.trim()
+  const nameOf = (part: { value: string; quoted: boolean }) => part.quoted ? part.value : part.value.toLowerCase()
+  const first = parseIdentifierPart(trimmed, 0)
+  if (!first || !first.value) return undefined
+  if (first.next === trimmed.length) return { name: nameOf(first) }
+  if (trimmed[first.next] !== ".") return undefined
+  const second = parseIdentifierPart(trimmed, first.next + 1)
+  if (!second || !second.value || second.next !== trimmed.length) return undefined
+  return { schemaName: nameOf(first), name: nameOf(second) }
+}

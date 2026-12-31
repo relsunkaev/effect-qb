@@ -1,8 +1,9 @@
 import * as Schema from "effect/Schema"
 import { SchemaExpression } from "effect-qb/postgres"
 import { normalizeSequenceOptions, renderDdlExpressionSql, type ColumnModel, type IndexKeySpec, type TableModel, type TableOptionSpec } from "effect-qb/postgres/metadata"
-import { optionName, schemasOf, type CatalogModel } from "./postgres-catalog-graph.js"
-import { objectKey, parseQualifiedNameLiteral } from "./postgres-catalog-refs.js"
+import { optionName } from "./postgres-schema-sql.js"
+import { schemasOf, type CatalogModel } from "./postgres-catalog-model.js"
+import { objectKey, parseQualifiedNameLiteral } from "./postgres-identifier.js"
 
 const text = Schema.String.check(Schema.isPattern(/^[^\0]+$/))
 const integer = Schema.String.check(Schema.isPattern(/^-?[0-9]+$/))

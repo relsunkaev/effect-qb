@@ -1,6 +1,7 @@
 import type { ColumnModel, DomainModel, SchemaModel } from "effect-qb/postgres/metadata"
 
-import { inferTypeNameFromDdl, objectKey } from "./postgres-catalog-refs.js"
+import { inferTypeNameFromDdl } from "./postgres-catalog-refs.js"
+import { objectKey } from "./postgres-identifier.js"
 import { comparableDefault, comparableDomainCheck } from "./postgres-default.js"
 import { validateConstraint, type PendingChange } from "./postgres-operation.js"
 import { qualify, quote } from "./postgres-schema-sql.js"

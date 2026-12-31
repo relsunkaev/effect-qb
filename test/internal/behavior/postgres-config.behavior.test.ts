@@ -6,8 +6,7 @@ import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Path from "effect/Path"
 
-import { loadPostgresConfig, resolveDatabaseUrl } from "effect-db"
-import { loadPostgresConfigEffect } from "../../../packages/database/src/internal/postgres-config.js"
+import { loadPostgresConfig, loadPostgresConfigEffect, resolveDatabaseUrl } from "effect-db"
 
 const repoRoot = process.cwd()
 
