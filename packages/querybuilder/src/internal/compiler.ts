@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect"
 import * as Statement from "../statement.js"
 import { assertBound, isParameter, sameParameter, template, type UnboundPlan } from "./parameter.js"
 import { inspect, type QueryAnalysis } from "./query/analysis.js"
-import { inspectSelect } from "./query/simple-select.js"
+import { inspectSimple } from "./query/simple-plan.js"
 import { assertComplete } from "./query/completeness.js"
 import type * as Query from "./query/plan.js"
 import * as Requirements from "./query/requirements.js"
@@ -166,7 +166,7 @@ export const compile = <D extends string, S extends Source>(
   const statement = Statement.isStatement(source) ? source : undefined
   const plan = (statement?.plan ?? source) as PlanOf<S> & UnboundPlan<HasInput<InputOf<S>>>
   const trusted = templateRenderers.get(renderer.render)
-  const simple = !validated && !statement && trusted?.simple ? inspectSelect(plan, trusted.simple) : undefined
+  const simple = !validated && !statement && trusted?.simple ? inspectSimple(plan, trusted.simple) : undefined
   const analysis = validated ?? simple?.analysis ?? inspect(plan)
   assertComplete(analysis)
   const rendered = trusted

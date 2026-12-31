@@ -1,6 +1,6 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
-import { simpleSelect } from "../internal/dialect-renderers/common-query.js"
+import { simpleRenderer } from "../internal/dialect-renderers/common-query.js"
 import { sqliteDialect } from "./internal/dialect.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import * as Casing from "../internal/casing.js"
@@ -31,7 +31,7 @@ interface RendererState extends MakeOptions {
 export { TypeId } from "../internal/renderer.js"
 export type { Projection } from "../internal/renderer.js"
 
-const renderSimple = /*#__PURE__*/ simpleSelect(sqliteDialect)
+const renderSimple = /*#__PURE__*/ simpleRenderer(sqliteDialect)
 
 const RendererProto = {
   pipe(this: Pipeable) {

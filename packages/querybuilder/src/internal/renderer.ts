@@ -1,4 +1,4 @@
-import { stableExpression } from "./query/simple-select.js"
+import { stableExpression } from "./query/simple-plan.js"
 import * as Query from "./query/plan.js"
 import { inspect, type QueryAnalysis } from "./query/analysis.js"
 import { assertComplete } from "./query/completeness.js"
@@ -140,7 +140,7 @@ const makeRenderer = <Dialect extends string>(
     const cached = typeof entry === "object" ? entry : undefined
     const direct = entry === undefined ? simple?.(plan, fields) : undefined
     let incompatible = false
-    if (direct && !validated) checked?.set(plan, true)
+    if (direct && !validated && Query.getAst(plan).kind === "select") checked?.set(plan, true)
     if (!direct && entry === undefined && (engine === "standard" || engine === "postgres" || engine === "mysql" || engine === "sqlite")) {
       const analysis = validated ?? inspect(plan, undefined, checks)
       if (!validated) assertComplete(analysis)

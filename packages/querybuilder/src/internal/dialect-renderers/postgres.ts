@@ -1,5 +1,5 @@
 import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
-import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource, validateGrouping } from "./common-query.js"
+import { renderMutation, renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource, validateGrouping } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
 import { isJsonb, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, comparisonOperators, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
@@ -727,43 +727,6 @@ const renderJsonExpression = (
   return undefined
 }
 
-const renderMutationAssignment = (
-  entry: QueryAst.AssignmentClause,
-  state: RenderState,
-  dialect: SqlDialect,
-  targetTableName?: string
-): string => {
-  const column = quoteColumn(entry.columnName, state, dialect, targetTableName)
-  return `${column} = ${renderExpression(entry.value, state, dialect)}`
-}
-
-const renderJoinSourcesForMutation = (
-  joins: readonly QueryAst.JoinClause[],
-  state: RenderState,
-  dialect: SqlDialect
-): string => joins.map((join) =>
-  renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)
-).join(", ")
-
-const renderFromSources = (
-  sources: readonly QueryAst.FromClause[],
-  state: RenderState,
-  dialect: SqlDialect
-): string => sources.map((source) =>
-  renderSourceReference(source.source, source.tableName, source.baseTableName, state, dialect)
-).join(", ")
-
-const renderJoinPredicatesForMutation = (
-  joins: readonly QueryAst.JoinClause[],
-  state: RenderState,
-  dialect: SqlDialect
-): readonly string[] =>
-  joins.flatMap((join) =>
-    join.kind === "cross" || !join.on
-      ? []
-      : [renderExpression(join.on, state, dialect)]
-  )
-
 const renderTransactionClause = (
   clause: QueryAst.TransactionClause,
   dialect: SqlDialect
@@ -901,65 +864,13 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       }
       break
     }
-    case "update": {
-      const updateAst = ast as QueryAst.Ast<Record<string, unknown>, any, "update">
-      const targetSource = updateAst.target!
-      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
-      const targets = updateAst.targets ?? [targetSource]
-      const fromSources = updateAst.fromSources ?? []
-      if (dialect.name === "standard" && (targets.length > 1 || fromSources.length > 0 || updateAst.joins.length > 0)) {
-        throw new Error("Unsupported standard joined mutation")
-      }
-      const assignments = updateAst.set!.map((entry) =>
-        renderMutationAssignment(entry, state, dialect, targetSource.tableName)).join(", ")
-      sql = `update ${target} set ${assignments}`
-      const mutationSources = [
-        ...(fromSources.length > 0 ? [renderFromSources(fromSources, state, dialect)] : []),
-        ...(updateAst.joins.length > 0 ? [renderJoinSourcesForMutation(updateAst.joins, state, dialect)] : [])
-      ].filter((part) => part.length > 0)
-      if (mutationSources.length > 0) {
-        sql += ` from ${mutationSources.join(", ")}`
-      }
-      const whereParts = [
-        ...(dialect.name === "postgres" ? renderJoinPredicatesForMutation(updateAst.joins, state, dialect) : []),
-        ...updateAst.where.map((entry: QueryAst.WhereClause) => renderExpression(entry.predicate, state, dialect))
-      ]
-      if (whereParts.length > 0) {
-        sql += ` where ${whereParts.join(" and ")}`
-      }
-      assertSupportedMutationReturning(dialect, updateAst.select as Record<string, unknown>)
-      const returning = renderSelectionList(updateAst, state, dialect)
-      projections = returning.projections
-      if (returning.sql.length > 0) {
-        sql += ` returning ${returning.sql}`
-      }
-      break
-    }
+    case "update":
     case "delete": {
-      const deleteAst = ast as QueryAst.Ast<Record<string, unknown>, any, "delete">
-      const targetSource = deleteAst.target!
-      const target = renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)
-      const targets = deleteAst.targets ?? [targetSource]
-      if (dialect.name === "standard" && (targets.length > 1 || deleteAst.joins.length > 0)) {
-        throw new Error("Unsupported standard joined mutation")
-      }
-      sql = `delete from ${target}`
-      if (deleteAst.joins.length > 0) {
-        sql += ` using ${renderJoinSourcesForMutation(deleteAst.joins, state, dialect)}`
-      }
-      const whereParts = [
-        ...(dialect.name === "postgres" ? renderJoinPredicatesForMutation(deleteAst.joins, state, dialect) : []),
-        ...deleteAst.where.map((entry: QueryAst.WhereClause) => renderExpression(entry.predicate, state, dialect))
-      ]
-      if (whereParts.length > 0) {
-        sql += ` where ${whereParts.join(" and ")}`
-      }
-      assertSupportedMutationReturning(dialect, deleteAst.select as Record<string, unknown>)
-      const returning = renderSelectionList(deleteAst, state, dialect)
+      sql = renderMutation(ast, state, dialect)
+      assertSupportedMutationReturning(dialect, ast.select)
+      const returning = renderSelectionList(ast, state, dialect)
       projections = returning.projections
-      if (returning.sql.length > 0) {
-        sql += ` returning ${returning.sql}`
-      }
+      if (returning.sql) sql += " returning " + returning.sql
       break
     }
     case "truncate": {

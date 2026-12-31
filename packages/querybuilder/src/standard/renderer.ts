@@ -1,6 +1,6 @@
 import { pipeArguments, type Pipeable } from "effect/Pipeable"
 
-import { simpleSelect } from "../internal/dialect-renderers/common-query.js"
+import { simpleRenderer } from "../internal/dialect-renderers/common-query.js"
 import { standardDialect } from "./dialect.js"
 import * as CoreRenderer from "../internal/renderer.js"
 import * as Casing from "../internal/casing.js"
@@ -27,7 +27,7 @@ interface RendererState extends MakeOptions {
   readonly casing?: Casing.Options
 }
 
-const renderSimple = /*#__PURE__*/ simpleSelect(standardDialect)
+const renderSimple = /*#__PURE__*/ simpleRenderer(standardDialect)
 
 const RendererProto = {
   pipe(this: Pipeable) {

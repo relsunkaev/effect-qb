@@ -278,6 +278,23 @@ const declaringScope = (scope: QueryScope, name: string): number | undefined => 
   return undefined
 }
 
+export const collectUnboundedMutations = (ast: QueryScope["ast"], mutations: UnboundedMutation[]) => {
+  if (ast.kind !== "truncate" && ast.kind !== "update" && ast.kind !== "delete") return
+  const targets = ast.targets ?? (ast.target ? [ast.target] : [])
+  const filters = ast.where.map(({ predicate }) => simplifyFilter(predicate, ast))
+  const tables: string[] = []
+  for (const target of targets) {
+    if (ast.kind === "truncate" || filters.every(filter => mayMatchEveryRow(filter, ast, target.tableName))) {
+      tables.push(tableName(target.baseTableName, (target.source as Table.AnyTable)[Table.TypeId]?.schemaName))
+    }
+  }
+  if (tables.length) mutations.push(Object.freeze({
+    statement: ast.kind,
+    ...(ast.allowAllRows === true && { allowAllRows: true as const }),
+    tables: Object.freeze(tables)
+  }))
+}
+
 // Conservative by design. Joins and derived sources can repeat even a complete key.
 export const deterministicOrdering = (ast: QueryScope["ast"]): boolean => {
   if (ast.kind !== "select" || !ast.from || !ast.orderBy.length || ast.joins.length ||
@@ -362,17 +379,7 @@ export function inspect(plan: Plan.Any, visitor?: QueryVisitor, mode?: "cache" |
       if (render) return
       capabilities.add(statementCapability[ast.kind])
       if (ast.kind === "select" && ast.lock) capabilities.add("locking")
-      if (ast.kind === "truncate" || ast.kind === "update" || ast.kind === "delete") {
-        const targets = ast.targets ?? (ast.target ? [ast.target] : [])
-        const filters = ast.where.map(({ predicate }) => simplifyFilter(predicate, ast))
-        const unfiltered = targets.filter((target) => ast.kind === "truncate" ||
-          filters.every(filter => mayMatchEveryRow(filter, ast, target.tableName)))
-        if (unfiltered.length) unboundedMutations.push({
-          statement: ast.kind,
-          ...(ast.allowAllRows === true && { allowAllRows: true }),
-          tables: unfiltered.map(({ baseTableName, source }) => tableName(baseTableName, (source as Table.AnyTable)[Table.TypeId]?.schemaName))
-        })
-      }
+      collectUnboundedMutations(ast, unboundedMutations)
     },
     cte(scope, source) {
       visitor?.cte?.({ scope: scope.id, name: source.name, recursive: source.recursive ?? false })
@@ -464,10 +471,6 @@ export function inspect(plan: Plan.Any, visitor?: QueryVisitor, mode?: "cache" |
   if (render) return {
     statement: plan[Ast.TypeId].kind, requirements: required, dialects, dependencies, reusable,
     ...(missingInsert && { incompleteInsert: missingInsert })
-  }
-  for (const mutation of unboundedMutations) {
-    Object.freeze(mutation.tables)
-    Object.freeze(mutation)
   }
   tables.forEach(Object.freeze)
   dependencies.forEach(Object.freeze)

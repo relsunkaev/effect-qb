@@ -13,7 +13,7 @@ import { resultTypes } from "../runtime/branch-type.js"
 import { normalizeDbValue } from "../runtime/normalize.js"
 import { expressionDriverContext, renderCommonExpression } from "./common-expression.js"
 import { renderNestedQuery, renderSqliteOperand } from "./query-scope.js"
-import { simpleSelection } from "../query/simple-select.js"
+import { simpleFields } from "../query/simple-plan.js"
 import { quoteColumn, registerQuerySources, renderPhysicalTable } from "./source-context.js"
 import { postgresParameterType } from "../datatypes/postgres-type.js"
 
@@ -376,15 +376,54 @@ export const renderSelectClauses = (
   return sql
 }
 
+// PostgreSQL and standard mutations, plus single-table scalar updates on all engines.
+export const renderMutation = (ast: StatementAst, state: RenderState, dialect: SqlDialect): string => {
+  const target = ast.target!
+  const table = dialect.renderSourceReference(target.source, target.tableName, target.baseTableName, state, dialect)
+  const update = ast.kind === "update"
+  const from = update ? ast.fromSources : undefined
+  if (dialect.name === "standard" && ((ast.targets?.length ?? 0) > 1 || from?.length || ast.joins.length)) {
+    throw new Error("Unsupported standard joined mutation")
+  }
+  let sql = (update ? "update " : "delete from ") + table
+  if (update) {
+    sql += " set "
+    for (let i = 0; i < ast.set!.length; i++) {
+      const entry = ast.set![i]!
+      if (i) sql += ", "
+      sql += quoteColumn(entry.columnName, state, dialect, target.tableName) + " = " +
+        dialect.renderExpression(entry.value, state, dialect)
+    }
+  }
+  if (from?.length || ast.joins.length) {
+    sql += update ? " from " : " using "
+    const sources = from?.length ? [...from, ...ast.joins] : ast.joins
+    sql += sources.map(source =>
+      dialect.renderSourceReference(source.source, source.tableName, source.baseTableName, state, dialect)
+    ).join(", ")
+  }
+  let separator = " where "
+  for (const join of ast.joins) {
+    if (join.kind === "cross" || !join.on) continue
+    sql += separator + dialect.renderExpression(join.on, state, dialect)
+    separator = " and "
+  }
+  for (const term of ast.where) {
+    sql += separator + dialect.renderExpression(term.predicate, state, dialect)
+    separator = " and "
+  }
+  return sql
+}
+
 // All admitted expressions have common SQL syntax. These clauses emit each
 // parameter exactly once, in SQL order, with no fragments to reorder.
-export const simpleSelect = (engine: SqlDialect) => {
+export const simpleRenderer = (engine: SqlDialect) => {
   const dialect: SqlDialect = {
     ...engine,
     renderExpression: renderCommonExpression,
     renderSourceReference: renderPhysicalTable
   }
-  return (plan: Query.Plan.Any, fields: readonly FlattenedProjection[] | undefined = simpleSelection(plan, dialect.name)) => {
+  return (plan: Query.Plan.Any, fields: readonly FlattenedProjection[] | undefined = simpleFields(plan, dialect.name)) => {
     if (!fields) return
     const ast = Query.getAst(plan)
     const state: RenderState = {
@@ -393,10 +432,9 @@ export const simpleSelect = (engine: SqlDialect) => {
     }
     registerQuerySources(ast, state)
     const selected = renderFields(fields, state, dialect)
-    return {
-      sql: "select " + selected.sql + renderSelectClauses(ast, state, dialect),
-      projections: selected.projections,
-      params: state.params
-    }
+    const sql = ast.kind === "update"
+      ? renderMutation(ast, state, dialect) + (selected.sql ? " returning " + selected.sql : "")
+      : "select " + selected.sql + renderSelectClauses(ast, state, dialect)
+    return { sql, projections: selected.projections, params: state.params }
   }
 }
