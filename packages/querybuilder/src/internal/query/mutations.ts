@@ -3,24 +3,15 @@ import { isPreserved } from "./preserved-write.js"
 import { isArray } from "../datatypes/guards.js"
 import type { ColumnNode, ExcludedNode } from "../expression-ast.js"
 import type { AssignmentClause, InsertSourceClause } from "./ast.js"
-import { isExpressionValue, toMutationValueExpression } from "./dsl-runtime.js"
+import { isExpressionValue } from "./is-expression.js"
+import { toMutationValueExpression } from "./dsl-runtime.js"
 import { makeRuntimePlan, getAst, getQueryState, currentRequiredList, sourceInputs } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
 import * as Table from "../table-state.js"
 import { normalizeStatementFlag } from "./statements.js"
-
-type DslMutationRuntimeContext = {
-  readonly profile: {
-    readonly dialect: string
-  }
-  readonly toDialectExpression: (value: any) => Expression.Any
-  readonly mutationTargetClauses: (target: any) => readonly any[]
-  readonly mutationAvailableSources: (target: any) => Record<string, any>
-  readonly targetSourceDetails: (target: any) => { readonly sourceName: string; readonly sourceBaseName: string }
-  readonly sourceDetails: (source: any) => { readonly sourceName: string; readonly sourceBaseName: string }
-}
+import { sourceDetails, targetSourceDetails } from "./source-details.js"
 
 export const expectConflictClause = <
   Conflict extends {
@@ -111,43 +102,42 @@ const insertArrays = (target: Table.AnyTable, input: Record<string, readonly unk
   return { kind: "unnest", columns, values }
 }
 
-export const makeInsert = (targetSourceDetails: DslMutationRuntimeContext["targetSourceDetails"]) =>
-  (target: any, values?: Record<string, unknown>) => {
-    const { sourceName, sourceBaseName } = targetSourceDetails(target)
-    const assignments = values === undefined
-      ? []
-      : assignmentsFor(target, values, "insert")
-    const required = assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
-    const insertState = values === undefined ? "missing" : "ready"
-    return makeRuntimePlan({
-      selection: {},
-      required: required.filter((name, index, list) => name !== sourceName && list.indexOf(name) === index),
-      available: {
-        [sourceName]: {
-          name: sourceName,
-          mode: "required",
-          baseName: sourceBaseName
-        }
-      },
-      dialect: target[Plan.TypeId].dialect
-    }, {
-      kind: "insert",
-      select: {},
-      into: {
-        kind: "from",
-        tableName: sourceName,
-        baseTableName: sourceBaseName,
-        source: target
-      },
-      values: assignments,
-      conflict: undefined
-    }, {
-      capabilities: "write",
-      statement: "insert",
-      target,
-      insertSource: insertState
-    })
-  }
+export const insert = (target: any, values?: Record<string, unknown>) => {
+  const { sourceName, sourceBaseName } = targetSourceDetails(target)
+  const assignments = values === undefined
+    ? []
+    : assignmentsFor(target, values, "insert")
+  const required = assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
+  const insertState = values === undefined ? "missing" : "ready"
+  return makeRuntimePlan({
+    selection: {},
+    required: required.filter((name, index, list) => name !== sourceName && list.indexOf(name) === index),
+    available: {
+      [sourceName]: {
+        name: sourceName,
+        mode: "required",
+        baseName: sourceBaseName
+      }
+    },
+    dialect: target[Plan.TypeId].dialect
+  }, {
+    kind: "insert",
+    select: {},
+    into: {
+      kind: "from",
+      tableName: sourceName,
+      baseTableName: sourceBaseName,
+      source: target
+    },
+    values: assignments,
+    conflict: undefined
+  }, {
+    capabilities: "write",
+    statement: "insert",
+    target,
+    insertSource: insertState
+  })
+}
 
 export const attachInsertSource = (plan: any, source: any) => {
   const current = plan[Plan.TypeId]
@@ -184,9 +174,8 @@ export const attachInsertSource = (plan: any, source: any) => {
   })
 }
 
-export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
-  const insert = makeInsert(ctx.targetSourceDetails)
-  const onConflict = (target: any, options: any = {}) =>
+export const makeOnConflict = (dialect: string, toExpression: (value: Query.ExpressionInput) => Expression.Any) =>
+  (target: any, options: any = {}) =>
     (plan: any) => {
       const current = plan[Plan.TypeId]
       const currentAst = getAst(plan)
@@ -195,9 +184,9 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       if (isPreserved(plan)) throw new TypeError("A conflict action can invalidate preserved writes")
       if (currentAst.conflict) throw new TypeError("An INSERT can only have one conflict handler")
       const checks = Table.writableChecks(insertTarget)
-      const conflictTarget = target === undefined && ctx.profile.dialect === "mysql"
+      const conflictTarget = target === undefined && dialect === "mysql"
         ? undefined
-        : checks.conflictClause(insertTarget, target, ctx.toDialectExpression)
+        : checks.conflictClause(insertTarget, target, toExpression)
       const updateAssignments = options.update !== undefined
         ? assignmentsFor(insertTarget, options.update, "update")
         : []
@@ -205,7 +194,7 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       if (checkDuplicateKeys) checks.assertUniqueValues(insertTarget, currentAst.insertSource, conflictTarget)
       const updateWhere = options.where === undefined
         ? undefined
-        : ctx.toDialectExpression(options.where)
+        : toExpression(options.where)
       const targetWhere = conflictTarget?.kind === "columns" ? conflictTarget.where : undefined
       const required = [
         ...currentRequiredList(current.required),
@@ -238,97 +227,107 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       })
     }
 
-  const update = (target: any, values: Record<string, unknown>) => {
-    const targets = ctx.mutationTargetClauses(target)
-    const primaryTarget = targets[0]!
-    const targetNames = new Set(targets.map((entry: any) => entry.tableName))
-    const rows = Array.isArray(target) ? Table.writableChecks(primaryTarget.source).readMutationRow(values, [...targetNames]) : undefined
-    if (rows) {
-      for (const name of Object.keys(rows)) {
-        if (!targetNames.has(name)) throw new Error(`unknown update target '${name}'`)
-      }
+const mutationTargetClauses = (target: Table.AnyTable | readonly Table.AnyTable[]) => {
+  const tables: readonly Table.AnyTable[] = Array.isArray(target) ? target : [target as Table.AnyTable]
+  return tables.map((source) => {
+    const { sourceName: tableName, sourceBaseName: baseTableName } = targetSourceDetails(source)
+    return { kind: "from" as const, tableName, baseTableName, source }
+  })
+}
+
+const mutationAvailableSources = (targets: ReturnType<typeof mutationTargetClauses>) =>
+  Object.fromEntries(targets.map(({ tableName, baseTableName }) =>
+    [tableName, { name: tableName, mode: "required" as const, baseName: baseTableName }]))
+
+export const update = (target: any, values: Record<string, unknown>) => {
+  const targets = mutationTargetClauses(target)
+  const primaryTarget = targets[0]!
+  const targetNames = new Set(targets.map((entry) => entry.tableName))
+  const rows = Array.isArray(target) ? Table.writableChecks(primaryTarget.source).readMutationRow(values, [...targetNames]) : undefined
+  if (rows) {
+    for (const name of Object.keys(rows)) {
+      if (!targetNames.has(name)) throw new Error(`unknown update target '${name}'`)
     }
-    const assignments = rows
-      ? targets.flatMap(({ source, tableName }) =>
-          assignmentsFor(source, Object.hasOwn(rows, tableName) ? rows[tableName] as MutationRow : {}, "update", tableName))
-      : assignmentsFor(target, values, "update")
-    if (assignments.length === 0) throw new Error("UPDATE requires at least one assignment")
-    const required = assignments
-      .flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
-      .filter((name, index, list) => !targetNames.has(name) && list.indexOf(name) === index)
-    return makeRuntimePlan({
-      selection: {},
-      required,
-      available: ctx.mutationAvailableSources(target),
-      dialect: primaryTarget.source[Plan.TypeId].dialect
-    }, {
-      kind: "update",
-      select: {},
-      target: primaryTarget,
-      targets,
-      set: assignments
-    }, {
-      capabilities: "write",
-      statement: "update"
-    })
   }
+  const assignments = rows
+    ? targets.flatMap(({ source, tableName }) =>
+        assignmentsFor(source, Object.hasOwn(rows, tableName) ? rows[tableName] as MutationRow : {}, "update", tableName))
+    : assignmentsFor(target, values, "update")
+  if (assignments.length === 0) throw new Error("UPDATE requires at least one assignment")
+  const required = assignments
+    .flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
+    .filter((name, index, list) => !targetNames.has(name) && list.indexOf(name) === index)
+  return makeRuntimePlan({
+    selection: {},
+    required,
+    available: mutationAvailableSources(targets),
+    dialect: primaryTarget.source[Plan.TypeId].dialect
+  }, {
+    kind: "update",
+    select: {},
+    target: primaryTarget,
+    targets,
+    set: assignments
+  }, {
+    capabilities: "write",
+    statement: "update"
+  })
+}
 
-  const upsert = (target: any, values: MutationRow, columns: string | readonly string[], update?: MutationRow) =>
-    onConflict(columns, { update })(insert(target, values))
+export const delete_ = (target: any) => {
+  const targets = mutationTargetClauses(target)
+  const primaryTarget = targets[0]!
+  return makeRuntimePlan({
+    selection: {},
+    required: [],
+    available: mutationAvailableSources(targets),
+    dialect: primaryTarget.source[Plan.TypeId].dialect
+  }, {
+    kind: "delete",
+    select: {},
+    target: primaryTarget,
+    targets
+  }, {
+    capabilities: "write",
+    statement: "delete"
+  })
+}
 
-  const delete_ = (target: any) => {
-    const targets = ctx.mutationTargetClauses(target)
-    const primaryTarget = targets[0]!
-    return makeRuntimePlan({
-      selection: {},
-      required: [],
-      available: ctx.mutationAvailableSources(target),
-      dialect: primaryTarget.source[Plan.TypeId].dialect
-    }, {
-      kind: "delete",
-      select: {},
-      target: primaryTarget,
-      targets
-    }, {
-      capabilities: "write",
-      statement: "delete"
-    })
-  }
-
-  const truncate = (target: any, options: { readonly restartIdentity?: boolean; readonly cascade?: boolean } = {}) => {
-    const restartIdentity = normalizeStatementFlag(options.restartIdentity)
-    const cascade = normalizeStatementFlag(options.cascade)
-    const { sourceName, sourceBaseName } = ctx.targetSourceDetails(target)
-    return makeRuntimePlan({
-      selection: {},
-      required: [],
-      available: {},
-      dialect: target[Plan.TypeId].dialect
-    }, {
+export const truncate = (target: any, options: { readonly restartIdentity?: boolean; readonly cascade?: boolean } = {}) => {
+  const restartIdentity = normalizeStatementFlag(options.restartIdentity)
+  const cascade = normalizeStatementFlag(options.cascade)
+  const { sourceName, sourceBaseName } = targetSourceDetails(target)
+  return makeRuntimePlan({
+    selection: {},
+    required: [],
+    available: {},
+    dialect: target[Plan.TypeId].dialect
+  }, {
+    kind: "truncate",
+    select: {},
+    target: {
+      kind: "from",
+      tableName: sourceName,
+      baseTableName: sourceBaseName,
+      source: target
+    },
+    truncate: {
       kind: "truncate",
-      select: {},
-      target: {
-        kind: "from",
-        tableName: sourceName,
-        baseTableName: sourceBaseName,
-        source: target
-      },
-      truncate: {
-        kind: "truncate",
-        restartIdentity,
-        cascade
-      }
-    }, {
-      capabilities: "write",
-      statement: "truncate"
-    })
-  }
+      restartIdentity,
+      cascade
+    }
+  }, {
+    capabilities: "write",
+    statement: "truncate"
+  })
+}
 
-  const merge = (target: any, source: any, on: any, options: any = {}) => {
-    const { sourceName: targetName, sourceBaseName: targetBaseName } = ctx.targetSourceDetails(target)
-    const { sourceName: usingName, sourceBaseName: usingBaseName } = ctx.sourceDetails(source)
+export const makeMerge = (toExpression: (value: Query.ExpressionInput) => Expression.Any) =>
+  (target: any, source: any, on: any, options: any = {}) => {
+    const { sourceName: targetName, sourceBaseName: targetBaseName } = targetSourceDetails(target)
+    const { sourceName: usingName, sourceBaseName: usingBaseName } = sourceDetails(source)
     if (targetName === usingName) throw new Error("MERGE source and target must have different names")
-    const onExpression = ctx.toDialectExpression(on)
+    const onExpression = toExpression(on)
     const matched = options.whenMatched
     const notMatched = options.whenNotMatched
     if (!matched && !notMatched) throw new Error("MERGE requires at least one action")
@@ -337,11 +336,11 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
     if (matched && (deletion === undefined ? changes === undefined : deletion !== true || changes !== undefined)) {
       throw new Error("MERGE WHEN MATCHED requires one UPDATE or DELETE action")
     }
-    const matchedPredicate = matched?.predicate === undefined ? undefined : ctx.toDialectExpression(matched.predicate)
+    const matchedPredicate = matched?.predicate === undefined ? undefined : toExpression(matched.predicate)
     const matchedAssignments = changes !== undefined
       ? assignmentsFor(target, changes, "update")
       : []
-    const notMatchedPredicate = notMatched?.predicate === undefined ? undefined : ctx.toDialectExpression(notMatched.predicate)
+    const notMatchedPredicate = notMatched?.predicate === undefined ? undefined : toExpression(notMatched.predicate)
     const notMatchedAssignments = notMatched
       ? assignmentsFor(target, notMatched.values, "insert")
       : []
@@ -415,15 +414,3 @@ export const makeDslMutationRuntime = (ctx: DslMutationRuntimeContext) => {
       statement: "merge"
     })
   }
-
-  return {
-    insert,
-    attachInsertSource,
-    onConflict,
-    update,
-    upsert,
-    delete_,
-    truncate,
-    merge
-  }
-}

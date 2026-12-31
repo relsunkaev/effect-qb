@@ -57,11 +57,16 @@ import type {
   JsonValueInput
 } from "../../internal/query/dsl-json-types.js"
 import {
-  bindDialectInputs,
+  bindColumn,
+  bindExpression,
+  bindLiteral,
+  bindStringExpression,
+  bindNumericExpression,
   branchType,
   jsonInput,
   isJsonPathValue,
   jsonDbTypeOf,
+  numberWindowInputs,
   mergeWindowExpressions,
   resolveCoalesceNullabilityRuntime
 } from "../../internal/query/dsl-runtime.js"
@@ -81,21 +86,18 @@ import type { DialectLiteralExpression, QueryDialectProfile } from "../../intern
 import { mysqlDatatypes } from "../datatypes/index.js"
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
 import { assertAggregateInput, changeCase, extremum } from "../../internal/query/unary.js"
-import * as ExpressionAst from "../../internal/expression-ast.js"
+import type * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
-import { presenceWitnessesOfSourceLike } from "../../internal/implication-runtime.js"
 import { makeJsonMerge,type JsonMergeOperator } from "../../internal/json/merge.js"
 import type { JsonStripNullsResult, JsonTypeName } from "../../internal/json/types.js"
 import type { EmptyFacts } from "../../internal/predicate/analysis.js"
 import type { TrueFormula } from "../../internal/predicate/formula.js"
-import * as QueryAst from "../../internal/query/ast.js"
-import { makeDslPlanRuntime,makeWhere } from "../../internal/query/modifiers.js"
-import { makeDslMutationRuntime } from "../../internal/query/mutations.js"
+import { lock as lockRuntime, makeOrderBy, makePage, makeWhere } from "../../internal/query/modifiers.js"
+import { delete_ as deleteRuntime, makeOnConflict, update as updateRuntime } from "../../internal/query/mutations.js"
 import * as CoreQuery from "../../internal/query/plan.js"
 import { groupBy as groupByRuntime } from "../../internal/query/selection.js"
-import * as Plan from "../../internal/row-set.js"
 import * as Expression from "../../internal/scalar.js"
-import * as Table from "../../internal/table-state.js"
+import type * as Table from "../../internal/table-state.js"
 import { validateWindowFrame, type WindowFrameConstraint, type WindowFrameFeature } from "../../internal/window-frame.js"
 
 type MutationTargetLike = Table.AnyTable<Dialect | "standard">
@@ -169,10 +171,10 @@ type TypeWitnesses = typeof mysqlDatatypes
 
 const profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, TypeWitnesses> = {
   dialect: "mysql",
-  textDb: mysqlDatatypes.text() as TextDb,
-  numericDb: mysqlDatatypes.double() as NumericDb,
-  boolDb: mysqlDatatypes.boolean() as BoolDb,
-  timestampDb: mysqlDatatypes.timestamp() as TimestampDb,
+  textDb: /* @__PURE__ */ mysqlDatatypes.text() as TextDb,
+  numericDb: /* @__PURE__ */ mysqlDatatypes.double() as NumericDb,
+  boolDb: /* @__PURE__ */ mysqlDatatypes.boolean() as BoolDb,
+  timestampDb: /* @__PURE__ */ mysqlDatatypes.timestamp() as TimestampDb,
   nullDb: {
     dialect: "mysql",
     kind: "null",
@@ -184,19 +186,12 @@ const profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, Timestamp
   type: mysqlDatatypes
 }
 
-const inputs = bindDialectInputs(profile)
-
 const literal: <const Value extends CoreQuery.LiteralValue>(value: Value) =>
-  DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> = inputs.literal
-
-const column = inputs.column
-
-const { toDialectExpression, toDialectStringExpression, toDialectNumericExpression } = inputs
-
-const extractRequiredFromDialectInputRuntime = (value: CoreQuery.ExpressionInput): readonly string[] => {
-  const expression = toDialectExpression(value)
-  return Object.keys(expression[Expression.TypeId].dependencies)
-}
+  DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> = /* @__PURE__ */ bindLiteral(profile)
+const column = /* @__PURE__ */ bindColumn("mysql")
+const toDialectExpression = /* @__PURE__ */ bindExpression(profile)
+const toDialectStringExpression = /* @__PURE__ */ bindStringExpression(profile)
+const toDialectNumericExpression = /* @__PURE__ */ bindNumericExpression(profile)
 
 const normalizeWindowSpec = <
   PartitionBy extends readonly WindowPartitionInput[],
@@ -222,11 +217,6 @@ const normalizeWindowSpec = <
     orderBy,
     frame: spec?.frame
   }
-}
-
-const extractRequiredFromDialectNumericInputRuntime = (value: CoreQuery.NumericExpressionInput): readonly string[] => {
-  const expression = toDialectNumericExpression(value)
-  return Object.keys(expression[Expression.TypeId].dependencies)
 }
 
 const upper = <Value extends CoreQuery.ExpressionInput>(
@@ -323,7 +313,7 @@ const jsonQueryExpression = <Input extends CoreQuery.StringExpressionInput>(
 ): DialectAsStringExpression<Input, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
   toDialectStringExpression(query)
 
-const jsonBinary = /* @__PURE__ */ makeJsonMerge(profile.dialect, jsonDb, toJsonValueExpression)
+const jsonBinary = /* @__PURE__ */ makeJsonMerge("mysql", jsonDb, toJsonValueExpression)
 
 const jsonConcat: JsonMergeOperator<Dialect, typeof jsonDb> = /* @__PURE__ */ jsonBinary("jsonConcat")
 
@@ -357,7 +347,7 @@ const jsonLength = <Base extends JsonExpressionLike<any>>(base: Base): AstBacked
   dependencies: base[Expression.TypeId].dependencies
 }, { kind: "jsonLength", value: base, native: true as const })
 
-const jsonStripNulls = <Base extends JsonExpressionLike<any>>(
+const stripNulls = <Base extends JsonExpressionLike<any>>(
   base: Base
 ) => buildJsonNodeExpression(
   [base],
@@ -372,7 +362,7 @@ const jsonStripNulls = <Base extends JsonExpressionLike<any>>(
   }
 )
 
-const jsonPathMatch = <
+const pathMatch = <
   Base extends JsonExpressionLike<any>,
   Query extends JsonQueryInput
 >(
@@ -413,14 +403,8 @@ const jsonPathMatch = <
   )
 }
 
-const json = {
-  concat: jsonConcat,
-  merge: jsonMerge,
-  typeOf: jsonTypeOf,
-  length: jsonLength,
-  stripNulls: jsonStripNulls as unknown as MySqlUnsupportedJsonFeature<"json.stripNulls">,
-  pathMatch: jsonPathMatch as unknown as MySqlUnsupportedJsonFeature<"json.pathMatch">
-}
+const jsonStripNulls = stripNulls as unknown as MySqlUnsupportedJsonFeature<"json.stripNulls">
+const jsonPathMatch = pathMatch as unknown as MySqlUnsupportedJsonFeature<"json.pathMatch">
 
 const concat = <
   Values extends readonly [CoreQuery.StringExpressionInput, CoreQuery.StringExpressionInput, ...CoreQuery.StringExpressionInput[]]
@@ -530,7 +514,7 @@ const buildNumberWindow = <
   spec: OrderedWindowSpecInput<PartitionBy, OrderBy>
 ): NumberWindowExpression<Kind, PartitionBy, OrderBy> => {
   const normalized = normalizeWindowSpec(spec)
-  const expressions = mergeWindowExpressions(undefined, normalized.partitionBy, normalized.orderBy)
+  const expressions = numberWindowInputs(normalized.partitionBy, normalized.orderBy)
   return CoreQuery.makeExpression({
     runtime: undefined as unknown as RuntimeOfDbType<ReturnType<typeof mysqlDatatypes.bigint>>,
     dbType: mysqlDatatypes.bigint(),
@@ -631,66 +615,6 @@ const coalesce = <
     ExpressionAst.VariadicNode<"coalesce", DialectExpressionTuple<Values, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>
   >
 }
-
-const targetSourceDetails = (table: MutationTargetLike | CoreQuery.SchemaTableLike) => {
-  const sourceName = (table as CoreQuery.TableLike)[Table.TypeId].name
-  const sourceBaseName = (table as CoreQuery.TableLike)[Table.TypeId].baseName
-  return {
-    sourceName,
-    sourceBaseName
-  }
-}
-
-const sourceDetails = (source: CoreQuery.SourceLike) => {
-  if (Table.TypeId in (source as object)) {
-    return targetSourceDetails(source as MutationTargetLike | CoreQuery.SchemaTableLike)
-  }
-  const record = source as { readonly name: string; readonly baseName: string }
-  return {
-    sourceName: record.name,
-    sourceBaseName: record.baseName
-  }
-}
-
-const normalizeMutationTargets = (
-  target: MutationTargetInput
-): readonly MutationTargetLike[] =>
-  Array.isArray(target)
-    ? target as readonly MutationTargetLike[]
-    : [target as MutationTargetLike]
-
-const mutationTargetClauses = (
-  target: MutationTargetInput
-): readonly QueryAst.FromClause[] =>
-  normalizeMutationTargets(target).map((table) => {
-    const { sourceName, sourceBaseName } = targetSourceDetails(table)
-    return {
-      kind: "from" as const,
-      tableName: sourceName,
-      baseTableName: sourceBaseName,
-      source: table
-    }
-  })
-
-const mutationAvailableSources = <
-  Target extends MutationTargetInput,
-  Mode extends Plan.SourceMode = "required"
->(
-  target: Target,
-  mode: Mode = "required" as Mode
-) => Object.fromEntries(
-  normalizeMutationTargets(target).map((table) => {
-    const { sourceName, sourceBaseName } = targetSourceDetails(table)
-    return [
-      sourceName,
-      {
-        name: sourceName,
-        mode,
-        baseName: sourceBaseName
-      }
-    ] as const
-  })
-) as unknown as CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Target>, Mode>
 
 type MysqlConflictTargetError<Target> = Target & {
   readonly __effect_qb_error__: "effect-qb: mysql does not support named or predicate-scoped conflict targets"
@@ -797,7 +721,7 @@ type MutationValuesDialectConstraint<
 
 type WhereApi = DialectWhereApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
-const where: WhereApi = makeWhere(toDialectExpression)
+const where: WhereApi = /* @__PURE__ */ makeWhere(toDialectExpression)
 
 type FromApi = DialectFromApi<Dialect, MutationTargetLike>
 
@@ -815,27 +739,10 @@ type LimitApi = DialectLimitApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb,
 
 type OffsetApi = DialectOffsetApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
-const { orderBy, lock, limit } = makeDslPlanRuntime({
-  profile,
-  toDialectExpression,
-  toDialectNumericExpression,
-  extractRequiredFromDialectInputRuntime,
-  extractRequiredFromDialectNumericInputRuntime,
-  sourceDetails,
-  presenceWitnessesOfSourceLike,
-  attachInsertSource: (...args) => attachInsertSource(args[0], args[1])
-}) as {
-  readonly buildSetOperation: (kind: QueryAst.SetOperatorKind, all: boolean, left: any, right: any) => any
-  readonly from: FromApi
-  readonly having: HavingApi
-  readonly crossJoin: CrossJoinApi
-  readonly join: JoinApi
-  readonly orderBy: OrderByApi
-  readonly lock: LockApi
-  readonly distinct: DistinctApi
-  readonly limit: LimitApi
-  readonly offset: OffsetApi
-}
+const orderBy = /* @__PURE__ */ makeOrderBy(toDialectExpression) as OrderByApi
+const lock = lockRuntime as LockApi
+const limit = /* @__PURE__ */ makePage("limit", toDialectNumericExpression) as LimitApi
+
 
 const groupBy: GroupByApi = groupByRuntime
 
@@ -926,33 +833,11 @@ interface DeleteApi {
   > : never
 }
 
-const mutationRuntime = makeDslMutationRuntime({
-  profile,
-  toDialectExpression,
-  mutationTargetClauses,
-  mutationAvailableSources,
-  targetSourceDetails,
-  sourceDetails
-})
+const onConflict = /* @__PURE__ */ makeOnConflict("mysql", toDialectExpression) as OnConflictApi
 
-const attachInsertSource = (
-  plan: CoreQuery.QueryPlan<any, any, any, any, any, any, any, any, any, "insert", MutationTargetLike, "missing">,
-  source: CoreQuery.AnyValuesInput | CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.CompletePlan<CoreQuery.Plan.Any>
-): CoreQuery.QueryPlan<any, any, any, any, any, any, any, any, any, "insert", MutationTargetLike, "ready"> =>
-  mutationRuntime.attachInsertSource(plan, source)
-
-const onConflict = ((target: unknown, options: unknown = {}) =>
-  (plan: CoreQuery.Plan.Any) =>
-    mutationRuntime.onConflict(target, options)(plan)) as OnConflictApi
-
-const update: UpdateApi = ((
-  target: MutationTargetInput,
-  values: Record<string, unknown>
-) => mutationRuntime.update(target, values)) as UpdateApi
-
-const delete_: DeleteApi = ((
-  target: MutationTargetInput
-) => mutationRuntime.delete_(target)) as DeleteApi
+const update = ((target: MutationTargetInput, values: Record<string, unknown>) =>
+  updateRuntime(target, values)) as UpdateApi
+const delete_ = ((target: MutationTargetInput) => deleteRuntime(target)) as DeleteApi
 
 export {
   coalesce,
@@ -962,7 +847,6 @@ export {
   delete_,
   denseRank,
   groupBy,
-  json,
   limit,
   literal,
   lock,
@@ -977,4 +861,13 @@ export {
   update,
   upper,
   where
+}
+
+export {
+  jsonConcat,
+  jsonMerge,
+  jsonTypeOf,
+  jsonLength,
+  jsonStripNulls,
+  jsonPathMatch
 }

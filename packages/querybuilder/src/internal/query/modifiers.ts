@@ -6,19 +6,9 @@ import { concreteDialect, makeRuntimePlan, getAst, getQueryState, currentRequire
 import * as Expression from "../scalar.js"
 import * as Plan from "../row-set.js"
 import { setLayout } from "./set-operation.js"
-
-type DslPlanRuntimeContext = {
-  readonly profile: {
-    readonly dialect: string
-  }
-  readonly toDialectExpression: (value: any) => Expression.Any
-  readonly toDialectNumericExpression: (value: any) => Expression.Any
-  readonly extractRequiredFromDialectInputRuntime: (value: any) => readonly string[]
-  readonly extractRequiredFromDialectNumericInputRuntime: (value: any) => readonly string[]
-  readonly sourceDetails: (source: any) => { readonly sourceName: string; readonly sourceBaseName: string }
-  readonly presenceWitnessesOfSourceLike: typeof import("../implication-runtime.js").presenceWitnessesOfSourceLike
-  readonly attachInsertSource: (plan: any, source: any) => any
-}
+import { presenceWitnessesOfSourceLike } from "../implication-runtime.js"
+import { attachInsertSource } from "./mutations.js"
+import { sourceDetails } from "./source-details.js"
 
 type LockMode = "update" | "share" | "lowPriority" | "ignore" | "quick"
 
@@ -87,6 +77,9 @@ const makeFilter = (kind: "where" | "having", toExpression: (value: Query.Predic
 export const makeWhere = (toExpression: (value: Query.PredicateInput) => Expression.Any) =>
   makeFilter("where", toExpression)
 
+export const makeHaving = (toExpression: (value: Query.PredicateInput) => Expression.Any) =>
+  makeFilter("having", toExpression)
+
 const sourceRequiredList = (source: any): readonly string[] =>
   typeof source === "object" && source !== null && source.kind === "lateral"
     ? currentRequiredList(source.required)
@@ -95,48 +88,47 @@ const sourceRequiredList = (source: any): readonly string[] =>
 
 // SELECT, UPDATE and INSERT share the same public FROM operation. Keep
 // its standalone builder independent of joins, set operators and paging.
-export const makeFrom = (ctx: DslPlanRuntimeContext) =>
-  (source: any) => (plan: any) => {
-    const current = plan[Plan.TypeId]
-    const ast = getAst(plan)
-    const query = getQueryState(plan)
-    if (query.statement === "insert") return ctx.attachInsertSource(plan, source)
+export const from = (source: any) => (plan: any) => {
+  const current = plan[Plan.TypeId]
+  const ast = getAst(plan)
+  const query = getQueryState(plan)
+  if (query.statement === "insert") return attachInsertSource(plan, source)
 
-    const { sourceName, sourceBaseName } = ctx.sourceDetails(source)
-    const witnesses = ctx.presenceWitnessesOfSourceLike(source, current.available, query.assumptions)
-    const required = sourceRequiredList(source)
-    const select = query.statement === "select"
-    if (!select && query.statement !== "update") return plan
-    if (select && ast.from) throw new Error("SELECT accepts only one FROM source. Use a join for additional sources.")
-    const available = {
-      ...(select ? {} : current.available),
-      [sourceName]: {
-        name: sourceName,
-        mode: "required" as const,
-        baseName: sourceBaseName,
-        _presentFormula: trueFormula(),
-        _presenceWitnesses: witnesses
-      }
+  const { sourceName, sourceBaseName } = sourceDetails(source)
+  const witnesses = presenceWitnessesOfSourceLike(source, current.available, query.assumptions)
+  const required = sourceRequiredList(source)
+  const select = query.statement === "select"
+  if (!select && query.statement !== "update") return plan
+  if (select && ast.from) throw new Error("SELECT accepts only one FROM source. Use a join for additional sources.")
+  const available = {
+    ...(select ? {} : current.available),
+    [sourceName]: {
+      name: sourceName,
+      mode: "required" as const,
+      baseName: sourceBaseName,
+      _presentFormula: trueFormula(),
+      _presenceWitnesses: witnesses
     }
-    const clause = { kind: "from" as const, tableName: sourceName, baseTableName: sourceBaseName, source }
-    return makeRuntimePlan({
-      selection: current.selection,
-      required: outstandingSources(current.required, available, required),
-      available,
-      dialect: concreteDialect(current.dialect, source[Plan.TypeId]?.dialect ?? source.dialect)
-    }, select ? { ...ast, from: clause } : {
-      ...ast, fromSources: [...ast.fromSources ?? [], clause]
-    }, query)
   }
+  const clause = { kind: "from" as const, tableName: sourceName, baseTableName: sourceBaseName, source }
+  return makeRuntimePlan({
+    selection: current.selection,
+    required: outstandingSources(current.required, available, required),
+    available,
+    dialect: concreteDialect(current.dialect, source[Plan.TypeId]?.dialect ?? source.dialect)
+  }, select ? { ...ast, from: clause } : {
+    ...ast, fromSources: [...ast.fromSources ?? [], clause]
+  }, query)
+}
 
-export const makeOrderBy = (ctx: DslPlanRuntimeContext) =>
+export const makeOrderBy = (toExpression: (value: Query.ExpressionInput) => Expression.Any) =>
   (value: any, direction: "asc" | "desc" = "asc") =>
     (plan: any) => {
       const current = plan[Plan.TypeId]
       const currentAst = getAst(plan)
       const currentQuery = getQueryState(plan)
-      const expression = ctx.toDialectExpression(value)
-      const required = ctx.extractRequiredFromDialectInputRuntime(value)
+      const expression = toExpression(value)
+      const required = Object.keys(expression[Expression.TypeId].dependencies)
       return makeRuntimePlan({
         selection: current.selection,
         required: outstandingSources(current.required, current.available, required),
@@ -152,52 +144,52 @@ export const makeOrderBy = (ctx: DslPlanRuntimeContext) =>
       }, currentQuery)
     }
 
-export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
-  const buildSetOperation = (kind: QueryAst.SetOperatorKind, all: boolean, left: any, right: any) => {
-    const leftState = left[Plan.TypeId]
-    const leftAst = getAst(left)
-    const dialect = concreteDialect(leftState.dialect, right[Plan.TypeId].dialect)
-    const layout = setLayout(left, right, dialect === "standard" ? ctx.profile.dialect : dialect)
-    // SQL INTERSECT binds tighter than UNION and EXCEPT on PostgreSQL and
-    // MySQL. Keep the left plan grouped if flattening would regroup its rows.
-    // An all-NULL compound resolves to text on PostgreSQL. Keep the
-    // boundary so its output can be cast when a later arm supplies a type.
-    const resolvedNull = leftAst.setOperations?.at(-1)?.types.some((db, i) =>
-      db.family === "null" && layout.types[i]!.family !== "null")
-    const flattenLeft = leftAst.kind === "set" && !leftAst.effectCtes?.length && !resolvedNull &&
-      !(kind === "intersect" && leftAst.setOperations?.some(op => op.kind !== "intersect"))
-    return makeRuntimePlan({
-      selection: leftState.selection,
-      required: undefined,
-      available: {},
-      dialect
-    }, {
-      kind: "set",
-      select: leftState.selection,
-      setBase: flattenLeft ? leftAst.setBase : left,
-      setOperations: [
-        ...(flattenLeft ? leftAst.setOperations ?? [] : []),
-        {
-          kind,
-          all,
-          query: right,
-          ...layout
-        }
-      ]
-    }, {
-      statement: "set"
-    })
-  }
+export const buildSetOperation = (kind: QueryAst.SetOperatorKind, all: boolean, left: any, right: any) => {
+  const leftState = left[Plan.TypeId]
+  const leftAst = getAst(left)
+  const dialect = concreteDialect(leftState.dialect, right[Plan.TypeId].dialect)
+  const layout = setLayout(left, right, dialect)
+  // SQL INTERSECT binds tighter than UNION and EXCEPT on PostgreSQL and
+  // MySQL. Keep the left plan grouped if flattening would regroup its rows.
+  // An all-NULL compound resolves to text on PostgreSQL. Keep the
+  // boundary so its output can be cast when a later arm supplies a type.
+  const resolvedNull = leftAst.setOperations?.at(-1)?.types.some((db, i) =>
+    db.family === "null" && layout.types[i]!.family !== "null")
+  const flattenLeft = leftAst.kind === "set" && !leftAst.effectCtes?.length && !resolvedNull &&
+    !(kind === "intersect" && leftAst.setOperations?.some(op => op.kind !== "intersect"))
+  return makeRuntimePlan({
+    selection: leftState.selection,
+    required: undefined,
+    available: {},
+    dialect
+  }, {
+    kind: "set",
+    select: leftState.selection,
+    setBase: flattenLeft ? leftAst.setBase : left,
+    setOperations: [
+      ...(flattenLeft ? leftAst.setOperations ?? [] : []),
+      {
+        kind,
+        all,
+        query: right,
+        ...layout
+      }
+    ]
+  }, {
+    statement: "set"
+  })
+}
 
-  const join = (kind: QueryAst.JoinKind, table: any, on: any) =>
+export const makeJoin = (toExpression: (value: Query.PredicateInput) => Expression.Any) =>
+  (kind: QueryAst.JoinKind, table: any, on: any) =>
     (plan: any) => {
       const current = plan[Plan.TypeId]
       const currentAst = getAst(plan)
       const currentQuery = getQueryState(plan)
-      const onExpression = kind === "cross" ? undefined : ctx.toDialectExpression(on)
+      const onExpression = kind === "cross" ? undefined : toExpression(on)
       const onFormula = onExpression ? resultPredicate(currentAst, onExpression) : trueFormula()
-      const { sourceName, sourceBaseName } = ctx.sourceDetails(table)
-      const presenceWitnesses = ctx.presenceWitnessesOfSourceLike(table, current.available, currentQuery.assumptions)
+      const { sourceName, sourceBaseName } = sourceDetails(table)
+      const presenceWitnesses = presenceWitnessesOfSourceLike(table, current.available, currentQuery.assumptions)
       const sourceRequired = sourceRequiredList(table)
       if ((kind === "right" || kind === "full") && sourceRequired.some(name => Object.hasOwn(current.available, name))) {
         throw new TypeError("A RIGHT or FULL JOIN source cannot depend on its left side")
@@ -244,58 +236,44 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       })
     }
 
-  const lock = (mode: LockMode, options: { readonly nowait?: boolean; readonly skipLocked?: boolean } = {}) =>
-    (plan: any) => {
-      const current = plan[Plan.TypeId]
-      const currentAst = getAst(plan)
-      if (currentAst.lock) throw new TypeError("LOCK has already been specified")
-      const currentQuery = getQueryState(plan)
-      return makeRuntimePlan({ ...current }, {
-        ...currentAst,
-        lock: {
-          kind: "lock",
-          mode,
-          nowait: options.nowait ?? false,
-          skipLocked: options.skipLocked ?? false
-        }
-      }, currentQuery)
-    }
-
-  const distinct = () =>
-    (plan: any) => {
-      const current = plan[Plan.TypeId]
-      const currentAst = getAst(plan)
-      if (currentAst.distinct) throw new TypeError("DISTINCT has already been specified")
-      const currentQuery = getQueryState(plan)
-      return makeRuntimePlan({ ...current }, {
-        ...currentAst,
-        distinct: true
-      }, currentQuery)
-    }
-
-  const page = (clause: "limit" | "offset") => (value: any) => (plan: any) => {
+export const lock = (mode: LockMode, options: { readonly nowait?: boolean; readonly skipLocked?: boolean } = {}) =>
+  (plan: any) => {
     const current = plan[Plan.TypeId]
-    const ast = getAst(plan)
-    if (ast[clause]) throw new TypeError(`${clause.toUpperCase()} has already been specified`)
-    const expression = ctx.toDialectNumericExpression(value)
-    const required = ctx.extractRequiredFromDialectNumericInputRuntime(value)
-    return makeRuntimePlan({
-      ...current,
-      required: outstandingSources(current.required, current.available, required),
-      dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
-    }, { ...ast, [clause]: expression }, getQueryState(plan))
+    const currentAst = getAst(plan)
+    if (currentAst.lock) throw new TypeError("LOCK has already been specified")
+    const currentQuery = getQueryState(plan)
+    return makeRuntimePlan({ ...current }, {
+      ...currentAst,
+      lock: {
+        kind: "lock",
+        mode,
+        nowait: options.nowait ?? false,
+        skipLocked: options.skipLocked ?? false
+      }
+    }, currentQuery)
   }
 
-  return {
-    buildSetOperation,
-    from: makeFrom(ctx),
-    having: makeFilter("having", ctx.toDialectExpression),
-    crossJoin: (table: any) => join("cross", table, undefined),
-    join,
-    orderBy: makeOrderBy(ctx),
-    lock,
-    distinct,
-    limit: page("limit"),
-    offset: page("offset")
+export const distinct = () =>
+  (plan: any) => {
+    const current = plan[Plan.TypeId]
+    const currentAst = getAst(plan)
+    if (currentAst.distinct) throw new TypeError("DISTINCT has already been specified")
+    const currentQuery = getQueryState(plan)
+    return makeRuntimePlan({ ...current }, {
+      ...currentAst,
+      distinct: true
+    }, currentQuery)
   }
+
+export const makePage = (clause: "limit" | "offset", toExpression: (value: Query.NumericExpressionInput) => Expression.Any) => (value: any) => (plan: any) => {
+  const current = plan[Plan.TypeId]
+  const ast = getAst(plan)
+  if (ast[clause]) throw new TypeError(`${clause.toUpperCase()} has already been specified`)
+  const expression = toExpression(value)
+  const required = Object.keys(expression[Expression.TypeId].dependencies)
+  return makeRuntimePlan({
+    ...current,
+    required: outstandingSources(current.required, current.available, required),
+    dialect: concreteDialect(current.dialect, expression[Expression.TypeId].dialect)
+  }, { ...ast, [clause]: expression }, getQueryState(plan))
 }

@@ -3,7 +3,7 @@ import { fitsInteger, literalNumber, type FitsInteger, type LiteralNumber } from
 import * as Schema from "effect/Schema"
 
 import { standardDatatypes } from "../standard/datatypes/index.js"
-import * as ExpressionAst from "./expression-ast.js"
+import type * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
 import {
   makeExpression,

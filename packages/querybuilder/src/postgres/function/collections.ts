@@ -51,7 +51,7 @@ type Separator<D extends string | Input> = D extends Input ? D : AstBackedExpres
 const base = (db: Scalar.DbType.Any): Scalar.DbType.Any => isDomain(db) ? base(db.base) : db
 
 const collect = <N extends Name, const A extends Args>(
-  name: N, args: A, checkObjectKey?: typeof nullableKey
+  name: N, args: A, result: PgType | undefined, checkObjectKey?: typeof nullableKey
 ): CollectionExpression<N, A> => {
   for (const value of args) {
     const state = value?.[Scalar.TypeId]
@@ -73,10 +73,7 @@ const collect = <N extends Name, const A extends Args>(
   if (name.startsWith("json") && base(args.at(-1)![Scalar.TypeId].dbType).runtime === "bytes") {
     throw new TypeError("Encode binary values as text before aggregating them into JSON")
   }
-  const dbType = name === "array_agg"
-    ? { dialect: "postgres", kind: `${element.kind}[]`, element }
-    : name === "string_agg" ? postgresDatatypes.text()
-    : name.startsWith("jsonb") ? postgresDatatypes.jsonb() : postgresDatatypes.json()
+  const dbType = result ?? { dialect: "postgres", kind: `${element.kind}[]`, element }
   return Query.makeExpression({
     runtime: undefined as unknown as Output<N, A>,
     dbType: dbType as ResultDb<N, Scalar.DbTypeOf<A[0]>>,
@@ -92,32 +89,32 @@ const collect = <N extends Name, const A extends Args>(
 
 /** Collect decoded scalar values, including SQL NULL elements, into a native PostgreSQL array. */
 export const arrayAgg = <V extends Input>(value: V & NonArray<NoInfer<V>>): CollectionExpression<"array_agg", readonly [V]> =>
-  collect("array_agg", [value])
+  collect("array_agg", [value], undefined)
 
 /** Collect stored values into a JSON array, without decoding whole-column codecs. */
 export const jsonAgg = <V extends Input>(value: V & JsonInput<NoInfer<V>>):
   WithJsonPathAccess<CollectionExpression<"json_agg", readonly [V]>> =>
-  withJsonPathAccess(collect<"json_agg", readonly [V]>("json_agg", [value]))
+  withJsonPathAccess(collect<"json_agg", readonly [V]>("json_agg", [value], postgresDatatypes.json()))
 
 /** Collect stored values into a JSONB array. */
 export const jsonbAgg = <V extends Input>(value: V & JsonInput<NoInfer<V>>):
   WithJsonPathAccess<CollectionExpression<"jsonb_agg", readonly [V]>> =>
-  withJsonPathAccess(collect<"jsonb_agg", readonly [V]>("jsonb_agg", [value]))
+  withJsonPathAccess(collect<"jsonb_agg", readonly [V]>("jsonb_agg", [value], postgresDatatypes.jsonb()))
 
 /** Build a JSON object. Keys must remain non-null after any outer joins. */
 export const jsonObjectAgg = <K extends Key, V extends Input>(key: K & KeyInput<NoInfer<K>>, value: V & JsonInput<NoInfer<V>>):
   WithJsonPathAccess<CollectionExpression<"json_object_agg", readonly [K, V]>> =>
-  withJsonPathAccess(collect<"json_object_agg", readonly [K, V]>("json_object_agg", [key, value], nullableKey))
+  withJsonPathAccess(collect<"json_object_agg", readonly [K, V]>("json_object_agg", [key, value], postgresDatatypes.json(), nullableKey))
 
 /** Build a JSONB object. Keys must remain non-null after any outer joins. */
 export const jsonbObjectAgg = <K extends Key, V extends Input>(key: K & KeyInput<NoInfer<K>>, value: V & JsonInput<NoInfer<V>>):
   WithJsonPathAccess<CollectionExpression<"jsonb_object_agg", readonly [K, V]>> =>
-  withJsonPathAccess(collect<"jsonb_object_agg", readonly [K, V]>("jsonb_object_agg", [key, value], nullableKey))
+  withJsonPathAccess(collect<"jsonb_object_agg", readonly [K, V]>("jsonb_object_agg", [key, value], postgresDatatypes.jsonb(), nullableKey))
 
 /** Concatenate non-null text inputs with a bound delimiter or text expression. */
 export const stringAgg = <V extends Input, const D extends string | Input>(
   value: V & TextInput<NoInfer<V>>, delimiter: D & (D extends Input ? TextInput<D> : unknown)
 ): CollectionExpression<"string_agg", readonly [V, Separator<D>]> => {
   const separator = typeof delimiter === "string" ? makeDialectLiteral(profile, delimiter) : delimiter
-  return collect("string_agg", [value, separator as Separator<D>])
+  return collect("string_agg", [value, separator as Separator<D>], postgresDatatypes.text())
 }

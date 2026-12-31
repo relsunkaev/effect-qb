@@ -24,6 +24,9 @@ import type {
 import type { JsonDbOfExpression, JsonExpressionLike, JsonConversion, JsonValueExpression, JsonValueInput } from "./dsl-json-types.js"
 import { makeDialectColumn,makeDialectLiteral,type DialectLiteralExpression,type QueryDialectProfile } from "./literal.js"
 import * as CoreQuery from "./plan.js"
+import { isExpressionValue } from "./is-expression.js"
+
+export { isExpressionValue }
 
 export const ValuesInputProto = {
   pipe(this: Pipeable) {
@@ -118,6 +121,11 @@ export const windowInputs = (values: readonly Expression.Any[]): readonly Expres
   return values
 }
 
+export const numberWindowInputs = (
+  partitionBy: readonly Expression.Any[],
+  orderBy: readonly { readonly value: Expression.Any }[]
+) => windowInputs([...partitionBy, ...orderBy.map((term) => term.value)])
+
 export const mergeWindowExpressions = (
   value: Expression.Any | undefined,
   partitionBy: readonly Expression.Any[],
@@ -132,17 +140,6 @@ export const mergeWindowExpressions = (
   }
   return windowInputs([...(value ? [value] : []), ...partitionBy, ...orderBy.map((term) => term.value)])
 }
-
-export const driverValueMapping = <Db extends Expression.DbType.Any>(
-  dbType: Db,
-  mapping: Expression.DriverValueMapping
-): Db => ({
-  ...dbType,
-  driverValueMapping: mapping
-})
-
-export const isExpressionValue = (value: unknown): value is Expression.Any =>
-  value !== null && typeof value === "object" && Expression.TypeId in value
 
 /** Constructors preserve JSON operands. Explicit conversions change the stored variant. */
 export function jsonInput<D extends string, Value extends JsonValueInput>(
@@ -178,8 +175,8 @@ export function jsonInput(
 }
 
 /** Like the JSON document itself, a key test can be SQL NULL. */
-export const jsonKeyPredicates = <Db extends Expression.DbType.Any>(dbType: Db) => {
-  const check = <
+export const makeJsonKeyPredicate = <Db extends Expression.DbType.Any>({ boolDb }: { readonly boolDb: Db }) =>
+  <
     Base extends JsonExpressionLike<any>,
     Kind extends ExpressionAst.JsonKeyPredicateKind,
     const Keys extends readonly string[]
@@ -189,21 +186,10 @@ export const jsonKeyPredicates = <Db extends Expression.DbType.Any>(dbType: Db) 
   > => {
     const state = base[Expression.TypeId]
     return CoreQuery.makeExpression({
-      runtime: true, dbType, nullability: state.nullability, dialect: state.dialect,
+      runtime: true, dbType: boolDb, nullability: state.nullability, dialect: state.dialect,
       kind: state.kind, dependencies: state.dependencies
     }, { kind, base, keys })
   }
-  return {
-    jsonHasKey: <Base extends JsonExpressionLike<any>, Key extends string>(base: Base, key: Key) =>
-      check(base, "jsonHasKey", [key]),
-    jsonKeyExists: <Base extends JsonExpressionLike<any>, Key extends string>(base: Base, key: Key) =>
-      check(base, "jsonKeyExists", [key]),
-    jsonHasAnyKeys: <Base extends JsonExpressionLike<any>, Keys extends readonly [string, ...string[]]>(base: Base, ...keys: Keys) =>
-      check(base, "jsonHasAnyKeys", keys),
-    jsonHasAllKeys: <Base extends JsonExpressionLike<any>, Keys extends readonly [string, ...string[]]>(base: Base, ...keys: Keys) =>
-      check(base, "jsonHasAllKeys", keys)
-  }
-}
 
 export const isJsonPathValue = (value: unknown): value is JsonPath.Path<any> =>
   value !== null && typeof value === "object" && JsonPath.TypeId in value
@@ -275,8 +261,8 @@ export const toMutationValueExpression = <Value>(
 ): Expression.Any => {
   const columnState = column[Expression.TypeId]
   let candidate: unknown = value
-  if (value !== null && typeof value === "object" && Expression.TypeId in value) {
-    const expression = value as unknown as Expression.Any
+  if (isExpressionValue(value)) {
+    const expression: Expression.Any = value
     const ast = (expression as Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.Any })[ExpressionAst.TypeId]
     if (ast.kind !== "literal") return expression
     candidate = ast.value
@@ -360,71 +346,41 @@ export const makeAliasedValuesSource = (input: CoreQuery.AnyValuesInput, alias: 
   }
 }
 
-export const defaultIndexName = (
-  tableName: string,
-  columns: readonly string[],
-  unique: boolean
-): string => `${tableName}_${columns.join("_")}_${unique ? "uniq" : "idx"}`
-
-export const bindDialectInputs = <
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
->(
-  profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-) => {
-  const literal = <const Value extends CoreQuery.LiteralValue>(value: Value): DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
-    makeDialectLiteral(profile, value)
-
-  const column = <Name extends string, Db extends Expression.DbType.Any, Nullable extends boolean = false>(
-    name: Name, dbType: Db, nullable?: Nullable
-  ) =>
-    makeDialectColumn(profile.dialect, name, dbType, nullable)
-
-  const toDialectExpression = <Value extends CoreQuery.ExpressionInput>(
-    value: Value,
-    context?: "source"
-  ): DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> => {
-    if (value !== null && typeof value === "object" && Expression.TypeId in value) {
-      return value as DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-    }
-    return makeDialectLiteral(profile, value as Extract<Value, CoreQuery.LiteralValue>, context) as unknown as DialectAsExpression<
-      Value,
-      Dialect,
-      TextDb,
-      NumericDb,
-      BoolDb,
-      TimestampDb,
-      NullDb
-    >
-  }
-
-  const toDialectStringExpression = <Value extends CoreQuery.StringExpressionInput>(
-    value: Value
-  ): DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> => {
-    if (typeof value !== "string" && !isExpressionValue(value)) {
-      throw new TypeError("Expected a string literal or SQL expression")
-    }
-    return (typeof value === "string" ? literal(value) : value) as
-      DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-  }
-
-  const toDialectNumericExpression = <Value extends CoreQuery.NumericExpressionInput>(
-    value: Value
-  ): DialectAsNumericExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
-    (typeof value === "number"
-      ? literal(value)
-      : value) as DialectAsNumericExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-
-  return { literal, column, toDialectExpression, toDialectStringExpression, toDialectNumericExpression }
-}
-
 type Profile = QueryDialectProfile<
   string, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any, Expression.DbType.Any
 >
+
+export const bindLiteral = <D extends Profile>(profile: D) =>
+  <const Value extends CoreQuery.LiteralValue>(value: Value): DialectLiteralExpression<
+    Value, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"]
+  > => makeDialectLiteral(profile, value)
+
+export const bindColumn = <Dialect extends string>(dialect: Dialect) =>
+  <Name extends string, Db extends Expression.DbType.Any, Nullable extends boolean = false>(
+    name: Name, dbType: Db, nullable?: Nullable
+  ) => makeDialectColumn(dialect, name, dbType, nullable)
+
+export const bindExpression = <D extends Profile>(profile: D) =>
+  <Value extends CoreQuery.ExpressionInput>(value: Value, context?: "source") =>
+    (isExpressionValue(value) ? value : makeDialectLiteral(profile, value, context)) as DialectAsExpression<
+      Value, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"]
+    >
+
+export const bindStringExpression = <D extends Profile>(profile: D) =>
+  <Value extends CoreQuery.StringExpressionInput>(value: Value) => {
+    if (typeof value !== "string" && !isExpressionValue(value)) {
+      throw new TypeError("Expected a string literal or SQL expression")
+    }
+    return (typeof value === "string" ? makeDialectLiteral(profile, value) : value) as DialectAsStringExpression<
+      Value, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"]
+    >
+  }
+
+export const bindNumericExpression = <D extends Profile>(profile: D) =>
+  <Value extends CoreQuery.NumericExpressionInput>(value: Value) =>
+    (typeof value === "number" ? makeDialectLiteral(profile, value) : value) as DialectAsNumericExpression<
+      Value, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"]
+    >
 
 type OrdinaryComparison = QuantifiedComparisonOperator | "isDistinctFrom" | "isNotDistinctFrom"
 type TextComparison = "like" | "ilike" | "regexMatch" | "regexIMatch" | "regexNotMatch" | "regexNotIMatch"
@@ -489,11 +445,11 @@ export interface TextPredicate<D extends Profile, K extends TextComparison> {
   ): BinaryPredicateExpression<D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], L, R, K>
 }
 
-export const bindPredicateBuilders = <D extends Profile>(
+export const makeBinaryPredicate = <D extends Profile>(
   profile: D,
   toExpression: (value: CoreQuery.ExpressionInput) => Expression.Any
-) => {
-  const buildBinaryPredicate = (
+) =>
+  (
     left: CoreQuery.ExpressionInput,
     right: CoreQuery.ExpressionInput,
     kind: ExpressionAst.BinaryKind,
@@ -521,7 +477,11 @@ export const bindPredicateBuilders = <D extends Profile>(
     }, { kind, left: leftExpression, right: rightExpression })
   }
 
-  const buildVariadicPredicate = (
+export const makeVariadicPredicate = <D extends Profile>(
+  profile: D,
+  toExpression: (value: CoreQuery.ExpressionInput) => Expression.Any
+) =>
+  (
     values: readonly CoreQuery.ExpressionInput[],
     kind: ExpressionAst.VariadicKind
   ): Expression.Any => {
@@ -542,24 +502,3 @@ export const bindPredicateBuilders = <D extends Profile>(
       dependencies: CoreQuery.mergeManyDependencies(alignedExpressions)
     }, { kind, values: alignedExpressions })
   }
-
-  const comparison = <Kind extends OrdinaryComparison, Mode extends "maybe" | "never" = "maybe">(
-    kind: Kind, mode?: Mode
-  ): Comparison<D, Kind, Mode> => (left: CoreQuery.ExpressionInput, right: CoreQuery.ExpressionInput) =>
-    buildBinaryPredicate(left, right, kind, mode)
-
-  const text = <Kind extends TextComparison>(kind: Kind): TextPredicate<D, Kind> =>
-    (left, right) => buildBinaryPredicate(left, right, kind)
-
-  return {
-    buildBinaryPredicate, buildVariadicPredicate,
-    eq: comparison("eq"), neq: comparison("neq"),
-    lt: comparison("lt"), lte: comparison("lte"),
-    gt: comparison("gt"), gte: comparison("gte"),
-    isDistinctFrom: comparison("isDistinctFrom", "never"),
-    isNotDistinctFrom: comparison("isNotDistinctFrom", "never"),
-    like: text("like"), ilike: text("ilike"),
-    regexMatch: text("regexMatch"), regexIMatch: text("regexIMatch"),
-    regexNotMatch: text("regexNotMatch"), regexNotIMatch: text("regexNotIMatch")
-  }
-}

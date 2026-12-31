@@ -8,8 +8,8 @@ import type {
   JsonPathGuard, JsonPathOutputOf, JsonSetGuard, JsonSetOutputOf
 } from "../internal/query/dsl-json-types.js"
 import type { StoredOf, WithoutStoredJson } from "../internal/json/storage.js"
-import * as Expression from "../internal/scalar.js"
-import * as ExpressionAst from "../internal/expression-ast.js"
+import type * as Expression from "../internal/scalar.js"
+import type * as ExpressionAst from "../internal/expression-ast.js"
 import type { JsonPathUsageError } from "../internal/json/errors.js"
 import * as JsonPath from "../internal/json/path.js"
 import type { JsonEditRoot, JsonTextResult as JsonTextRuntimeResult } from "../internal/json/types.js"
@@ -19,7 +19,7 @@ import type {
 } from "../internal/json/path-access.js"
 import type { MergeAggregation, MergeDialect, MergeNullabilityTuple } from "../internal/query/plan-types.js"
 import type { standardDatatypes } from "./datatypes/index.js"
-import { json as standardJson } from "./internal/dsl.js"
+import * as Dsl from "./internal/dsl.js"
 
 type JsonExpression<Runtime = unknown> = Expression.Scalar<
   Runtime,
@@ -229,7 +229,7 @@ type SegmentOperation<Segment extends JsonPath.CanonicalSegment> =
           Segment extends JsonPath.DescendSegment ? DescendSegmentOperation :
             never
 
-const emptyPath = JsonPath.path()
+const emptyPath = /*#__PURE__*/ JsonPath.path()
 
 const targetOrAccessPath = (
   value: unknown
@@ -243,7 +243,7 @@ const segmentOperation = <Segment extends JsonPath.CanonicalSegment>(
   segment: Segment
 ): SegmentOperation<Segment> =>
   Object.assign(
-    ((base: JsonExpression<any>) => standardJson.get(base as never, segment as never)) as unknown as SegmentOperation<Segment>,
+    ((base: JsonExpression<any>) => Dsl.jsonGet(base as never, segment as never)) as unknown as SegmentOperation<Segment>,
     segment
   )
 
@@ -285,15 +285,15 @@ export const get = ((...args: readonly [unknown] | readonly [unknown, unknown]) 
   if (args.length === 1) {
     const [first] = args
     if (isTarget(first)) {
-      return (base: JsonExpression<any>) => standardJson.get(base as never, normalizeTarget(first) as never)
+      return (base: JsonExpression<any>) => Dsl.jsonGet(base as never, normalizeTarget(first) as never)
     }
     const access = targetOrAccessPath(first)
     return access === undefined
       ? first
-      : standardJson.get(access.base as never, access.path as never)
+      : Dsl.jsonGet(access.base as never, access.path as never)
   }
   const [base, target] = args
-  return standardJson.get(base as never, normalizeTarget(target as JsonPathInput) as never)
+  return Dsl.jsonGet(base as never, normalizeTarget(target as JsonPathInput) as never)
 }) as Get
 
 type TextPipe = <Base extends JsonExpression<any>>(
@@ -308,15 +308,15 @@ export const text = (((...args: readonly [unknown] | readonly [unknown, unknown]
   if (args.length === 1) {
     const [first] = args
     if (isTarget(first)) {
-      return (base: JsonExpression<any>) => standardJson.text(base as never, normalizeTarget(first) as never)
+      return (base: JsonExpression<any>) => Dsl.jsonText(base as never, normalizeTarget(first) as never)
     }
     const access = targetOrAccessPath(first)
     return access === undefined
-      ? standardJson.text(first as never, emptyPath as never)
-      : standardJson.text(access.base as never, access.path as never)
+      ? Dsl.jsonText(first as never, emptyPath as never)
+      : Dsl.jsonText(access.base as never, access.path as never)
   }
   const [base, target] = args
-  return standardJson.text(base as never, normalizeTarget(target as JsonPathInput) as never)
+  return Dsl.jsonText(base as never, normalizeTarget(target as JsonPathInput) as never)
 }) as unknown) as Text
 
 type DeletePipe = <Base extends JsonExpression<any> & JsonAccessExpression>(
@@ -329,34 +329,36 @@ export const delete_ = (((...args: readonly [unknown] | readonly [unknown, unkno
   if (args.length === 1) {
     const [first] = args
     if (isTarget(first)) {
-      return (base: JsonExpression<any>) => standardJson.delete(base as never, normalizeTarget(first) as never)
+      return (base: JsonExpression<any>) => Dsl.jsonDelete(base as never, normalizeTarget(first) as never)
     }
     const access = targetOrAccessPath(first)
     if (access === undefined) {
       throw new Error("Json.delete requires a piped JSON path or an explicit target")
     }
-    return standardJson.delete(access.base as never, access.path as never)
+    return Dsl.jsonDelete(access.base as never, access.path as never)
   }
   const [base, target] = args
-  return standardJson.delete(base as never, normalizeTarget(target as JsonPathInput) as never)
+  return Dsl.jsonDelete(base as never, normalizeTarget(target as JsonPathInput) as never)
 }) as unknown) as Delete
 
 export { delete_ as delete }
 
-export const access: typeof standardJson.access = standardJson.access
-export const traverse: typeof standardJson.traverse = standardJson.traverse
-export const accessText: typeof standardJson.accessText = standardJson.accessText
-export const traverseText: typeof standardJson.traverseText = standardJson.traverseText
-export const contains: typeof standardJson.contains = standardJson.contains
-export const containedBy: typeof standardJson.containedBy = standardJson.containedBy
+export {
+  jsonAccess as access,
+  jsonTraverse as traverse,
+  jsonAccessText as accessText,
+  jsonTraverseText as traverseText,
+  jsonContains as contains,
+  jsonContainedBy as containedBy
+} from "./internal/dsl.js"
 
 export const hasKey = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
   if (args.length === 1) {
     const [key] = args
-    return (base: JsonExpression<any>) => standardJson.hasKey(base as never, key as never)
+    return (base: JsonExpression<any>) => Dsl.jsonHasKey(base as never, key as never)
   }
   const [base, key] = args
-  return standardJson.hasKey(base as never, key as never)
+  return Dsl.jsonHasKey(base as never, key as never)
 }) as {
   <Base extends JsonExpression<any>, Key extends JsonObjectKeyOf<Base>>(
     base: Base,
@@ -372,7 +374,7 @@ export const hasKey = ((...args: readonly [unknown] | readonly [unknown, unknown
 export const keyExists = hasKey
 
 export const hasAnyKeys = ((base: JsonExpression<any>, ...keys: readonly string[]) =>
-  standardJson.hasAnyKeys(base as never, ...(keys as [string, ...string[]]) as never)) as {
+  Dsl.jsonHasAnyKeys(base as never, ...(keys as [string, ...string[]]) as never)) as {
   <Base extends JsonExpression<any>, Keys extends readonly [JsonObjectKeyOf<Base>, ...JsonObjectKeyOf<Base>[]]>(
     base: Base,
     ...keys: Keys
@@ -380,7 +382,7 @@ export const hasAnyKeys = ((base: JsonExpression<any>, ...keys: readonly string[
 }
 
 export const hasAllKeys = ((base: JsonExpression<any>, ...keys: readonly string[]) =>
-  standardJson.hasAllKeys(base as never, ...(keys as [string, ...string[]]) as never)) as {
+  Dsl.jsonHasAllKeys(base as never, ...(keys as [string, ...string[]]) as never)) as {
   <Base extends JsonExpression<any>, Keys extends readonly [JsonObjectKeyOf<Base>, ...JsonObjectKeyOf<Base>[]]>(
     base: Base,
     ...keys: Keys
@@ -397,33 +399,33 @@ export const remove = (((...args: readonly [unknown] | readonly [unknown, unknow
   if (args.length === 1) {
     const [first] = args
     if (isTarget(first)) {
-      return (base: JsonExpression<any>) => standardJson.remove(base as never, normalizeTarget(first) as never)
+      return (base: JsonExpression<any>) => Dsl.jsonRemove(base as never, normalizeTarget(first) as never)
     }
     const access = targetOrAccessPath(first)
     if (access === undefined) {
       throw new Error("Json.remove requires a piped JSON path or an explicit target")
     }
-    return standardJson.remove(access.base as never, access.path as never)
+    return Dsl.jsonRemove(access.base as never, access.path as never)
   }
   const [base, target] = args
-  return standardJson.remove(base as never, normalizeTarget(target as JsonPathInput) as never)
+  return Dsl.jsonRemove(base as never, normalizeTarget(target as JsonPathInput) as never)
 }) as unknown) as Remove
 
-export const set = pathMutation("Json.set", standardJson.set) as {
-  <Next extends Parameters<typeof standardJson.set>[2], CreateMissing extends boolean = true, Options extends object = object>(
+export const set = /*#__PURE__*/ pathMutation("Json.set", Dsl.jsonSet) as {
+  <Next extends Parameters<typeof Dsl.jsonSet>[2], CreateMissing extends boolean = true, Options extends object = object>(
     next: Next,
     options?: MutationOptions<Next, Options, "createMissing", CreateMissing>
   ): <Base extends JsonExpression<any> & JsonAccessExpression>(
     base: Base & NoInfer<JsonAccessEditGuard<Base, "json.set">>
   ) => JsonAccessEdit<Base, "json.set", Next, CreateMissing>
-  <Base extends JsonExpression<any> & JsonAccessExpression, Next extends Parameters<typeof standardJson.set>[2], CreateMissing extends boolean = true>(
+  <Base extends JsonExpression<any> & JsonAccessExpression, Next extends Parameters<typeof Dsl.jsonSet>[2], CreateMissing extends boolean = true>(
     base: Base & NoInfer<JsonAccessEditGuard<Base, "json.set">>,
     next: Next,
     options?: {
       readonly createMissing?: CreateMissing
     }
   ): JsonAccessEdit<Base, "json.set", Next, CreateMissing>
-  <Base extends JsonExpression<any>, Target extends JsonPathInput, Next extends Parameters<typeof standardJson.set>[2], CreateMissing extends boolean = true>(
+  <Base extends JsonExpression<any>, Target extends JsonPathInput, Next extends Parameters<typeof Dsl.jsonSet>[2], CreateMissing extends boolean = true>(
     base: Base,
     target: Target & ExactJsonPathGuard<Target, "json.set"> & JsonSetGuard<JsonEditRoot<Base>, Target, NoInfer<Next>, "json.set">,
     next: Next,
@@ -434,12 +436,12 @@ export const set = pathMutation("Json.set", standardJson.set) as {
 }
 
 /** Describe a reusable location; replacement types are inferred from each input. */
-export const focus = JsonPath.focus
+export { focus } from "../internal/json/path.js"
 
 /** Replace a focused value and return the whole, potentially reshaped document. */
 export const replace = <
   Target extends JsonPath.NonEmptyFocus,
-  Next extends Parameters<typeof standardJson.set>[2],
+  Next extends Parameters<typeof Dsl.jsonSet>[2],
   CreateMissing extends boolean = true
 >(
   target: Target,
@@ -447,23 +449,23 @@ export const replace = <
   options?: { readonly createMissing?: CreateMissing }
 ) => <Base extends JsonExpression<any>>(
   base: Base & JsonSetGuard<JsonEditRoot<NoInfer<Base>>, Target, NoInfer<Next>, "json.set">
-): JsonMutationResult<"jsonSet", JsonSetOutputWithCreateMissing<JsonEditRoot<Base>, Target, Next, "json.set", CreateMissing>, Base, Next, JsonPathSegmentsOf<Target>, CreateMissing> => standardJson.set(base as never, normalizeTarget(target) as never, next as never, options as never) as never
+): JsonMutationResult<"jsonSet", JsonSetOutputWithCreateMissing<JsonEditRoot<Base>, Target, Next, "json.set", CreateMissing>, Base, Next, JsonPathSegmentsOf<Target>, CreateMissing> => Dsl.jsonSet(base as never, normalizeTarget(target) as never, next as never, options as never) as never
 
-export const insert = pathMutation("Json.insert", standardJson.insert) as {
-  <Next extends Parameters<typeof standardJson.insert>[2], InsertAfter extends boolean = false, Options extends object = object>(
+export const insert = /*#__PURE__*/ pathMutation("Json.insert", Dsl.jsonInsert) as {
+  <Next extends Parameters<typeof Dsl.jsonInsert>[2], InsertAfter extends boolean = false, Options extends object = object>(
     next: Next,
     options?: MutationOptions<Next, Options, "insertAfter", InsertAfter>
   ): <Base extends JsonExpression<any> & JsonAccessExpression>(
     base: Base & NoInfer<JsonAccessEditGuard<Base, "json.insert">>
   ) => JsonAccessEdit<Base, "json.insert", Next, InsertAfter>
-  <Base extends JsonExpression<any> & JsonAccessExpression, Next extends Parameters<typeof standardJson.insert>[2], InsertAfter extends boolean = false>(
+  <Base extends JsonExpression<any> & JsonAccessExpression, Next extends Parameters<typeof Dsl.jsonInsert>[2], InsertAfter extends boolean = false>(
     base: Base & NoInfer<JsonAccessEditGuard<Base, "json.insert">>,
     next: Next,
     options?: {
       readonly insertAfter?: InsertAfter
     }
   ): JsonAccessEdit<Base, "json.insert", Next, InsertAfter>
-  <Base extends JsonExpression<any>, Target extends JsonPathInput, Next extends Parameters<typeof standardJson.insert>[2], InsertAfter extends boolean = false>(
+  <Base extends JsonExpression<any>, Target extends JsonPathInput, Next extends Parameters<typeof Dsl.jsonInsert>[2], InsertAfter extends boolean = false>(
     base: Base,
     target: Target & ExactJsonPathGuard<Target, "json.insert"> & JsonInsertGuard<JsonEditRoot<Base>, Target, NoInfer<Next>, NoInfer<InsertAfter>, "json.insert">,
     next: Next,
@@ -473,13 +475,15 @@ export const insert = pathMutation("Json.insert", standardJson.insert) as {
   ): JsonMutationResult<"jsonInsert", JsonInsertOutputOf<JsonEditRoot<Base>, Target, Next, InsertAfter, "json.insert">, Base, Next, JsonPathSegmentsOf<Target>, InsertAfter>
 }
 
-export const buildObject: typeof standardJson.buildObject = standardJson.buildObject
-export const buildArray: typeof standardJson.buildArray = standardJson.buildArray
-export const toJson: typeof standardJson.toJson = standardJson.toJson
-export const toJsonb: typeof standardJson.toJsonb = standardJson.toJsonb
-export const typeOf: typeof standardJson.typeOf = standardJson.typeOf
-export const length: typeof standardJson.length = standardJson.length
-export const keys: typeof standardJson.keys = standardJson.keys
+export {
+  jsonBuildObject as buildObject,
+  jsonBuildArray as buildArray,
+  jsonToJson as toJson,
+  jsonToJsonb as toJsonb,
+  jsonTypeOf as typeOf,
+  jsonLength as length,
+  jsonKeys as keys
+} from "./internal/dsl.js"
 
 type PathExistsArgs =
   | readonly [access: JsonExpression<any> & JsonAccessExpression]
@@ -498,16 +502,16 @@ export const pathExists = ((...args: readonly [unknown] | readonly [unknown, unk
     const [first] = args
     if (isTarget(first) || typeof first === "string") {
       return (base: JsonExpression<any>) =>
-        standardJson.pathExists(base as never, isTarget(first) ? normalizeTargetPath(first) as never : first as never)
+        Dsl.jsonPathExists(base as never, isTarget(first) ? normalizeTargetPath(first) as never : first as never)
     }
     const access = targetOrAccessPath(first)
     if (access === undefined) {
       throw new Error("Json.pathExists requires a piped JSON path or an explicit query")
     }
-    return standardJson.pathExists(access.base as never, access.path as never)
+    return Dsl.jsonPathExists(access.base as never, access.path as never)
   }
   const [base, query] = args
-  return standardJson.pathExists(base as never, isTarget(query) ? normalizeTargetPath(query) as never : query as never)
+  return Dsl.jsonPathExists(base as never, isTarget(query) ? normalizeTargetPath(query) as never : query as never)
 }) as unknown as <const Args extends PathExistsArgs>(
   ...args: Args & { readonly [K in keyof Args]: Args[K] extends string ? LiteralStringInput<Args[K]> : Args[K] }
 ) => PathExistsResult<Args>

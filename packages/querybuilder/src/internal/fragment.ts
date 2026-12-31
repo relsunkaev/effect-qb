@@ -1,7 +1,7 @@
 import type * as Schema from "effect/Schema"
 
 import { mergeDialect } from "./coercion/dialect.js"
-import * as ExpressionAst from "./expression-ast.js"
+import type * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
 import {
   makeExpression,

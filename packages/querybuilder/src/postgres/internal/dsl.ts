@@ -60,15 +60,19 @@ import type {
   JsonValueInput
 } from "../../internal/query/dsl-json-types.js"
 import {
-  bindDialectInputs,
-  bindPredicateBuilders,
-  driverValueMapping,
+  bindColumn,
+  bindExpression,
+  bindLiteral,
+  bindStringExpression,
+  bindNumericExpression,
+  makeBinaryPredicate,
   isExactJsonPathValue,
   isExactJsonSegmentValue,
   jsonInput,
-  jsonKeyPredicates,
+  makeJsonKeyPredicate,
   isJsonPathValue,
   jsonDbTypeOf,
+  numberWindowInputs,
   mergeWindowExpressions
 } from "../../internal/query/dsl-runtime.js"
 import type { GroupByApi, ReturningApi } from "../../internal/query/dsl-selection-types.js"
@@ -85,30 +89,29 @@ import type {
 import type { StoredOf } from "../../internal/json/storage.js"
 import type { DialectLiteralExpression } from "../../internal/query/literal.js"
 import { postgresDatatypes } from "../datatypes/index.js"
-import { profile, type BoolDb, type Dialect, type NullDb, type NumericDb, type TextDb, type TimestampDb, type TypeWitnesses } from "./profile.js"
+import { profile, type BoolDb, type Dialect, type NullDb, type NumericDb, type TextDb, type TimestampDb } from "./profile.js"
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
 import { assertAggregateInput, changeCase, extremum } from "../../internal/query/unary.js"
-import * as ExpressionAst from "../../internal/expression-ast.js"
+import type * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
 import type { JsonPathUsageError } from "../../internal/json/errors.js"
 import { makeJsonMerge,type JsonMergeOperator } from "../../internal/json/merge.js"
 import { withJsonPathAccess } from "../../internal/json/path-access.js"
-import * as JsonPath from "../../internal/json/path.js"
+import type * as JsonPath from "../../internal/json/path.js"
 import type {
   JsonKeysResult,
   JsonLengthResult,
   JsonStripNullsResult,JsonTextResult,
   JsonTypeName
 } from "../../internal/json/types.js"
-import * as QueryAst from "../../internal/query/ast.js"
 import { makeWhere } from "../../internal/query/modifiers.js"
-import { makeDslMutationRuntime } from "../../internal/query/mutations.js"
+import { makeOnConflict } from "../../internal/query/mutations.js"
 import * as CoreQuery from "../../internal/query/plan.js"
 import { groupBy as groupByRuntime, makeGenerateSeries, returning as returningRuntime } from "../../internal/query/selection.js"
 import * as Plan from "../../internal/row-set.js"
 import * as Expression from "../../internal/scalar.js"
-import type { LiteralStringInput, NonEmptyStringInput } from "../../internal/table-options.js"
-import * as Table from "../../internal/table-state.js"
+import type { LiteralStringInput } from "../../internal/table-options.js"
+import type * as Table from "../../internal/table-state.js"
 import { validateWindowFrame, type WindowFrameConstraint, type WindowFrameFeature } from "../../internal/window-frame.js"
 
 type MutationTargetLike = Table.AnyTable<Dialect | "standard">
@@ -164,19 +167,12 @@ type NumberWindowExpression<
   WindowNodeOf<Kind, undefined, PartitionBy, OrderBy>
 >
 
-const inputs = bindDialectInputs(profile)
-
 const literal: <const Value extends CoreQuery.LiteralValue>(value: Value) =>
-  DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> = inputs.literal
-
-const column = inputs.column
-
-const { toDialectExpression, toDialectStringExpression, toDialectNumericExpression } = inputs
-
-const extractRequiredFromDialectInputRuntime = (value: CoreQuery.ExpressionInput): readonly string[] => {
-  const expression = toDialectExpression(value)
-  return Object.keys(expression[Expression.TypeId].dependencies)
-}
+  DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> = /* @__PURE__ */ bindLiteral(profile)
+const column = /* @__PURE__ */ bindColumn("postgres")
+const toDialectExpression = /* @__PURE__ */ bindExpression(profile)
+const toDialectStringExpression = /* @__PURE__ */ bindStringExpression(profile)
+const toDialectNumericExpression = /* @__PURE__ */ bindNumericExpression(profile)
 
 const normalizeWindowSpec = <
   PartitionBy extends readonly WindowPartitionInput[],
@@ -204,9 +200,7 @@ const normalizeWindowSpec = <
   }
 }
 
-const predicates = bindPredicateBuilders(profile, toDialectExpression)
-
-const { buildBinaryPredicate } = predicates
+const buildBinaryPredicate = /* @__PURE__ */ makeBinaryPredicate(profile, toDialectExpression)
 
 const upper = <Value extends CoreQuery.ExpressionInput>(
   value: Value & FunctionConstraint.CaseConversionInput<
@@ -276,96 +270,6 @@ const cast = <
     value: expression,
     target: target as Target
   }) as CastResult<Value, Target, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-}
-
-const array = <Element extends Expression.DbType.Any>(
-  element: Element
-): Expression.DbType.Array<Dialect, Element, `${Element["kind"]}[]`> => ({
-  dialect: profile.dialect,
-  kind: `${element.kind}[]`,
-  element
-})
-
-const range = <Kind extends string, Subtype extends Expression.DbType.Any>(
-  kind: NonEmptyStringInput<Kind>,
-  subtype: Subtype
-): Expression.DbType.Range<Dialect, Subtype, Kind> => ({
-  dialect: profile.dialect,
-  kind: kind as Kind,
-  subtype
-})
-
-const multirange = <Kind extends string, Subtype extends Expression.DbType.Any>(
-  kind: NonEmptyStringInput<Kind>,
-  subtype: Subtype
-): Expression.DbType.Multirange<Dialect, Subtype, Kind> => ({
-  dialect: profile.dialect,
-  kind: kind as Kind,
-  subtype
-})
-
-const record = <Kind extends string, Fields extends Record<string, Expression.DbType.Any>>(
-  kind: NonEmptyStringInput<Kind>,
-  fields: Fields
-): Expression.DbType.Composite<Dialect, Fields, Kind> => ({
-  dialect: profile.dialect,
-  kind: kind as Kind,
-  fields
-})
-
-const domain = <Kind extends string, Base extends Expression.DbType.Any>(
-  kind: NonEmptyStringInput<Kind>,
-  base: Base
-): Expression.DbType.Domain<Dialect, Base, Kind> => ({
-  dialect: profile.dialect,
-  kind: kind as Kind,
-  base
-})
-
-const enum_ = <Kind extends string>(
-  kind: NonEmptyStringInput<Kind>
-): Expression.DbType.Enum<Dialect, Kind> => ({
-  dialect: profile.dialect,
-  kind: kind as Kind,
-  variant: "enum"
-})
-
-const set = <Kind extends string>(
-  kind: NonEmptyStringInput<Kind>
-): Expression.DbType.Set<Dialect, Kind> => ({
-  dialect: profile.dialect,
-  kind: kind as Kind,
-  variant: "set"
-})
-
-const custom = <Kind extends string>(
-  kind: NonEmptyStringInput<Kind>
-): Expression.DbType.Base<Dialect, Kind> => ({
-  dialect: profile.dialect,
-  kind: kind as Kind
-})
-
-const type: { -readonly [K in keyof TypeWitnesses]: TypeWitnesses[K] } & {
-  array: typeof array
-  range: typeof range
-  multirange: typeof multirange
-  record: typeof record
-  domain: typeof domain
-  enum: typeof enum_
-  set: typeof set
-  custom: typeof custom
-  driverValueMapping: typeof driverValueMapping
-} = {
-  ...profile.type,
-  array,
-  range,
-  multirange,
-  record,
-  domain,
-  enum: enum_,
-  set,
-  custom,
-  driverValueMapping
 }
 
 const makeJsonDb = <Kind extends string>(
@@ -629,7 +533,15 @@ const jsonContainedBy = <
   right: Right
 ) => buildBinaryPredicate(left, toJsonValueExpression(right), "containedBy")
 
-const { jsonHasKey, jsonHasAnyKeys, jsonHasAllKeys, jsonKeyExists } = jsonKeyPredicates(profile.boolDb)
+const checkJsonKey = /* @__PURE__ */ makeJsonKeyPredicate(profile)
+const jsonHasKey = <Base extends JsonExpressionLike<any>, Key extends string>(base: Base, key: Key) =>
+  checkJsonKey(base, "jsonHasKey", [key])
+const jsonKeyExists = <Base extends JsonExpressionLike<any>, Key extends string>(base: Base, key: Key) =>
+  checkJsonKey(base, "jsonKeyExists", [key])
+const jsonHasAnyKeys = <Base extends JsonExpressionLike<any>, Keys extends readonly [string, ...string[]]>(base: Base, ...keys: Keys) =>
+  checkJsonKey(base, "jsonHasAnyKeys", keys)
+const jsonHasAllKeys = <Base extends JsonExpressionLike<any>, Keys extends readonly [string, ...string[]]>(base: Base, ...keys: Keys) =>
+  checkJsonKey(base, "jsonHasAllKeys", keys)
 
 const jsonDelete = <
   Base extends JsonExpressionLike<any>,
@@ -773,7 +685,7 @@ const jsonInsert = <
   ) as unknown as JsonMutationResult<"jsonInsert", JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">, Base, Next>
 }
 
-const jsonBinary = /* @__PURE__ */ makeJsonMerge(profile.dialect, jsonbDb, toJsonValueExpression)
+const jsonBinary = /* @__PURE__ */ makeJsonMerge("postgres", jsonbDb, toJsonValueExpression)
 
 const jsonConcat: JsonMergeOperator<Dialect, typeof jsonbDb> = /* @__PURE__ */ jsonBinary("jsonConcat")
 
@@ -990,79 +902,6 @@ const jsonPathMatch = <
   )
 }
 
-const json = {
-  key: JsonPath.key,
-  index: JsonPath.index,
-  wildcard: JsonPath.wildcard,
-  slice: JsonPath.slice,
-  descend: JsonPath.descend,
-  path: JsonPath.path,
-  get: jsonGet,
-  access: jsonAccess,
-  traverse: jsonTraverse,
-  text: jsonText,
-  accessText: jsonAccessText,
-  traverseText: jsonTraverseText,
-  contains: jsonContains,
-  containedBy: jsonContainedBy,
-  hasKey: jsonHasKey,
-  keyExists: jsonKeyExists,
-  hasAnyKeys: jsonHasAnyKeys,
-  hasAllKeys: jsonHasAllKeys,
-  delete: jsonDelete,
-  remove: jsonRemove,
-  set: jsonSet,
-  insert: jsonInsert,
-  concat: jsonConcat,
-  merge: jsonMerge,
-  buildObject: jsonBuildObject,
-  buildArray: jsonBuildArray,
-  toJson: jsonToJson,
-  toJsonb: jsonToJsonb,
-  typeOf: jsonTypeOf,
-  length: jsonLength,
-  keys: jsonKeys,
-  stripNulls: jsonStripNulls,
-  pathExists: jsonPathExists,
-  pathMatch: jsonPathMatch
-}
-
-const jsonb = {
-  key: JsonPath.key,
-  index: JsonPath.index,
-  wildcard: JsonPath.wildcard,
-  slice: JsonPath.slice,
-  descend: JsonPath.descend,
-  path: JsonPath.path,
-  get: jsonGet,
-  access: jsonAccess,
-  traverse: jsonTraverse,
-  text: jsonText,
-  accessText: jsonAccessText,
-  traverseText: jsonTraverseText,
-  contains: jsonContains,
-  containedBy: jsonContainedBy,
-  hasKey: jsonHasKey,
-  keyExists: jsonKeyExists,
-  hasAnyKeys: jsonHasAnyKeys,
-  hasAllKeys: jsonHasAllKeys,
-  delete: jsonDelete,
-  remove: jsonRemove,
-  set: jsonSet,
-  insert: jsonInsert,
-  concat: jsonConcat,
-  merge: jsonMerge,
-  buildObject: jsonbBuildObject,
-  buildArray: jsonbBuildArray,
-  toJsonb: jsonToJsonb,
-  typeOf: jsonTypeOf,
-  length: jsonLength,
-  keys: jsonKeys,
-  stripNulls: jsonStripNulls,
-  pathExists: jsonPathExists,
-  pathMatch: jsonPathMatch
-}
-
 const concat = <
   Values extends readonly [CoreQuery.StringExpressionInput, CoreQuery.StringExpressionInput, ...CoreQuery.StringExpressionInput[]]
 >(
@@ -1171,7 +1010,7 @@ const buildNumberWindow = <
   spec: OrderedWindowSpecInput<PartitionBy, OrderBy>
 ): NumberWindowExpression<Kind, PartitionBy, OrderBy> => {
   const normalized = normalizeWindowSpec(spec)
-  const expressions = mergeWindowExpressions(undefined, normalized.partitionBy, normalized.orderBy)
+  const expressions = numberWindowInputs(normalized.partitionBy, normalized.orderBy)
   return CoreQuery.makeExpression({
     runtime: undefined as unknown as RuntimeOfDbType<ReturnType<typeof postgresDatatypes.int8>>,
     dbType: postgresDatatypes.int8(),
@@ -1259,66 +1098,6 @@ const uuidGenerateV4 = (): Expression.Scalar<
   name: "uuid_generate_v4",
   args: []
 })
-
-const targetSourceDetails = (table: MutationTargetLike | CoreQuery.SchemaTableLike) => {
-  const sourceName = (table as CoreQuery.TableLike)[Table.TypeId].name
-  const sourceBaseName = (table as CoreQuery.TableLike)[Table.TypeId].baseName
-  return {
-    sourceName,
-    sourceBaseName
-  }
-}
-
-const sourceDetails = (source: CoreQuery.SourceLike) => {
-  if (Table.TypeId in (source as object)) {
-    return targetSourceDetails(source as MutationTargetLike | CoreQuery.SchemaTableLike)
-  }
-  const record = source as { readonly name: string; readonly baseName: string }
-  return {
-    sourceName: record.name,
-    sourceBaseName: record.baseName
-  }
-}
-
-const normalizeMutationTargets = (
-  target: MutationTargetInput
-): readonly MutationTargetLike[] =>
-  Array.isArray(target)
-    ? target as readonly MutationTargetLike[]
-    : [target as MutationTargetLike]
-
-const mutationTargetClauses = (
-  target: MutationTargetInput
-): readonly QueryAst.FromClause[] =>
-  normalizeMutationTargets(target).map((table) => {
-    const { sourceName, sourceBaseName } = targetSourceDetails(table)
-    return {
-      kind: "from" as const,
-      tableName: sourceName,
-      baseTableName: sourceBaseName,
-      source: table
-    }
-  })
-
-const mutationAvailableSources = <
-  Target extends MutationTargetInput,
-  Mode extends Plan.SourceMode = "required"
->(
-  target: Target,
-  mode: Mode = "required" as Mode
-) => Object.fromEntries(
-  normalizeMutationTargets(target).map((table) => {
-    const { sourceName, sourceBaseName } = targetSourceDetails(table)
-    return [
-      sourceName,
-      {
-        name: sourceName,
-        mode,
-        baseName: sourceBaseName
-      }
-    ] as const
-  })
-) as unknown as CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Target>, Mode>
 
 type DistinctOnClause<Values extends readonly CoreQuery.ExpressionInput[]> = {
   readonly distinctOn: Extract<Values[number], Expression.Any>
@@ -1451,7 +1230,7 @@ const generateSeries = /* @__PURE__ */ makeGenerateSeries(profile, toDialectNume
 
 type WhereApi = DialectWhereApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
-const where: WhereApi = makeWhere(toDialectExpression)
+const where: WhereApi = /* @__PURE__ */ makeWhere(toDialectExpression)
 
 const distinctOn = (<Values extends readonly [CoreQuery.ExpressionInput, ...CoreQuery.ExpressionInput[]]>(...values: Values) => {
   const expressions = values.map((value) => toDialectExpression(value)) as Expression.Any[]
@@ -1474,7 +1253,7 @@ const distinctOn = (<Values extends readonly [CoreQuery.ExpressionInput, ...Core
     const currentAst = CoreQuery.getAst(plan)
     if (currentAst.distinct) throw new TypeError("DISTINCT has already been specified")
     const currentQuery = CoreQuery.getQueryState(plan)
-    const required = values.flatMap((value) => extractRequiredFromDialectInputRuntime(value))
+    const required = expressions.flatMap((value) => Object.keys(value[Expression.TypeId].dependencies))
     return CoreQuery.makePlan({
       selection: current.selection,
       required: [...CoreQuery.currentRequiredList(current.required), ...required].filter((name, index, list) =>
@@ -1511,18 +1290,7 @@ type OnConflictApi = <
   options?: Options & ConflictActionUpdateNonEmptyConstraint<Options>
 ) => ConflictModifier<ConflictTarget, Options>
 
-const mutationRuntime = makeDslMutationRuntime({
-  profile,
-  toDialectExpression,
-  mutationTargetClauses,
-  mutationAvailableSources,
-  targetSourceDetails,
-  sourceDetails
-})
-
-const onConflict = ((target: unknown, options: unknown = {}) =>
-  (plan: CoreQuery.Plan.Any) =>
-    mutationRuntime.onConflict(target, options)(plan)) as OnConflictApi
+const onConflict = /* @__PURE__ */ makeOnConflict("postgres", toDialectExpression) as OnConflictApi
 
 export {
   cast,
@@ -1533,8 +1301,6 @@ export {
   distinctOn,
   generateSeries,
   groupBy,
-  json,
-  jsonb,
   literal,
   lower,
   max,
@@ -1544,8 +1310,40 @@ export {
   rank,
   returning,
   rowNumber,
-  type,
   upper,
   uuidGenerateV4,
   where
+}
+
+export {
+  jsonGet,
+  jsonAccess,
+  jsonTraverse,
+  jsonText,
+  jsonAccessText,
+  jsonTraverseText,
+  jsonContains,
+  jsonContainedBy,
+  jsonHasKey,
+  jsonKeyExists,
+  jsonHasAnyKeys,
+  jsonHasAllKeys,
+  jsonDelete,
+  jsonRemove,
+  jsonSet,
+  jsonInsert,
+  jsonConcat,
+  jsonMerge,
+  jsonBuildObject,
+  jsonBuildArray,
+  jsonToJson,
+  jsonToJsonb,
+  jsonTypeOf,
+  jsonLength,
+  jsonKeys,
+  jsonStripNulls,
+  jsonPathExists,
+  jsonPathMatch,
+  jsonbBuildObject,
+  jsonbBuildArray
 }

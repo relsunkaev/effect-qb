@@ -2,15 +2,14 @@ import type { DdlClause, TransactionClause } from "./ast.js"
 import { makeRuntimePlan } from "./plan.js"
 import * as Plan from "../row-set.js"
 import * as Table from "../table-state.js"
+import { normalizeColumnList } from "../table-options.js"
+import { targetSourceDetails } from "./source-details.js"
 
-type DslTransactionDdlRuntimeContext = {
-  readonly profile: {
-    readonly dialect: string
-  }
-  readonly targetSourceDetails: (target: any) => { readonly sourceName: string; readonly sourceBaseName: string }
-  readonly normalizeColumnList: (columns: string | readonly string[]) => readonly string[]
-  readonly defaultIndexName: (tableName: string, columns: readonly string[], unique: boolean) => string
-}
+const defaultIndexName = (
+  tableName: string,
+  columns: readonly string[],
+  unique: boolean
+): string => `${tableName}_${columns.join("_")}_${unique ? "uniq" : "idx"}`
 
 export const renderTransactionIsolationLevel = (
   isolationLevel: unknown
@@ -47,59 +46,64 @@ export const normalizeStatementIdentifier = (
 ): string =>
   value as string
 
-export const makeDslTransactionDdlRuntime = (ctx: DslTransactionDdlRuntimeContext) => {
-  const control = (transaction: TransactionClause) => makeRuntimePlan({
-    selection: {}, required: [], available: {}, dialect: ctx.profile.dialect
+const control = (transaction: TransactionClause) => makeRuntimePlan({
+  selection: {}, required: [], available: {}, dialect: "standard"
+}, {
+  kind: transaction.kind, select: {}, transaction
+}, { capabilities: "transaction", statement: transaction.kind })
+
+const definition = (target: any, ddl: DdlClause, details = targetSourceDetails(target)) => {
+  const { sourceName, sourceBaseName } = details
+  return makeRuntimePlan({
+    selection: {}, required: [], available: {},
+    dialect: ddl.kind === "createTable" ? Table.createTableDialect(target) : target[Plan.TypeId].dialect
   }, {
-    kind: transaction.kind, select: {}, transaction
-  }, { capabilities: "transaction", statement: transaction.kind })
+    kind: ddl.kind, select: {}, ddl,
+    target: { kind: "from", tableName: sourceName, baseTableName: sourceBaseName, source: target }
+  }, { capabilities: "ddl", statement: ddl.kind })
+}
 
-  const definition = (target: any, ddl: DdlClause, details = ctx.targetSourceDetails(target)) => {
-    const { sourceName, sourceBaseName } = details
-    return makeRuntimePlan({
-      selection: {}, required: [], available: {},
-      dialect: ddl.kind === "createTable" ? Table.createTableDialect(target) : target[Plan.TypeId].dialect
-    }, {
-      kind: ddl.kind, select: {}, ddl,
-      target: { kind: "from", tableName: sourceName, baseTableName: sourceBaseName, source: target }
-    }, { capabilities: "ddl", statement: ddl.kind })
-  }
+export const transaction = (options: { readonly isolationLevel?: any; readonly readOnly?: boolean } = {}) =>
+  control({ kind: "transaction", isolationLevel: options.isolationLevel, readOnly: options.readOnly })
 
-  return {
-    transaction: (options: { readonly isolationLevel?: any; readonly readOnly?: boolean } = {}) =>
-      control({ kind: "transaction", isolationLevel: options.isolationLevel, readOnly: options.readOnly }),
-    commit: () => control({ kind: "commit" }),
-    rollback: () => control({ kind: "rollback" }),
-    savepoint: (name: string) => control({ kind: "savepoint", name }),
-    rollbackTo: (name: string) => control({ kind: "rollbackTo", name }),
-    releaseSavepoint: (name: string) => control({ kind: "releaseSavepoint", name }),
-    createTable: (target: any, options: { readonly ifNotExists?: boolean } = {}) =>
-      definition(target, { kind: "createTable", ifNotExists: normalizeStatementFlag(options.ifNotExists) }),
-    dropTable: (target: any, options: { readonly ifExists?: boolean } = {}) =>
-      definition(target, { kind: "dropTable", ifExists: normalizeStatementFlag(options.ifExists) }),
-    createIndex: (target: any, columns: string | readonly string[], options: {
-      readonly name?: string; readonly unique?: boolean; readonly ifNotExists?: boolean
-    } = {}) => {
-      const normalized = ctx.normalizeColumnList(columns)
-      const unique = normalizeStatementFlag(options.unique)
-      const ifNotExists = normalizeStatementFlag(options.ifNotExists)
-      const name = options.name
-      const details = ctx.targetSourceDetails(target)
-      return definition(target, {
-        kind: "createIndex", name: name ?? ctx.defaultIndexName(details.sourceBaseName, normalized, unique),
-        columns: normalized as readonly [string, ...string[]], unique, ifNotExists
-      }, details)
-    },
-    dropIndex: (target: any, columns: string | readonly string[], options: {
-      readonly name?: string; readonly ifExists?: boolean
-    } = {}) => {
-      const normalized = ctx.normalizeColumnList(columns)
-      const ifExists = normalizeStatementFlag(options.ifExists)
-      const name = options.name
-      const details = ctx.targetSourceDetails(target)
-      return definition(target, {
-        kind: "dropIndex", name: name ?? ctx.defaultIndexName(details.sourceBaseName, normalized, false), ifExists
-      }, details)
-    }
-  }
+export const commit = () => control({ kind: "commit" })
+
+export const rollback = () => control({ kind: "rollback" })
+
+export const savepoint = (name: string) => control({ kind: "savepoint", name })
+
+export const rollbackTo = (name: string) => control({ kind: "rollbackTo", name })
+
+export const releaseSavepoint = (name: string) => control({ kind: "releaseSavepoint", name })
+
+export const createTable = (target: any, options: { readonly ifNotExists?: boolean } = {}) =>
+  definition(target, { kind: "createTable", ifNotExists: normalizeStatementFlag(options.ifNotExists) })
+
+export const dropTable = (target: any, options: { readonly ifExists?: boolean } = {}) =>
+  definition(target, { kind: "dropTable", ifExists: normalizeStatementFlag(options.ifExists) })
+
+export const createIndex = (target: any, columns: string | readonly string[], options: {
+  readonly name?: string; readonly unique?: boolean; readonly ifNotExists?: boolean
+} = {}) => {
+  const normalized = normalizeColumnList(columns)
+  const unique = normalizeStatementFlag(options.unique)
+  const ifNotExists = normalizeStatementFlag(options.ifNotExists)
+  const name = options.name
+  const details = targetSourceDetails(target)
+  return definition(target, {
+    kind: "createIndex", name: name ?? defaultIndexName(details.sourceBaseName, normalized, unique),
+    columns: normalized as readonly [string, ...string[]], unique, ifNotExists
+  }, details)
+}
+
+export const dropIndex = (target: any, columns: string | readonly string[], options: {
+  readonly name?: string; readonly ifExists?: boolean
+} = {}) => {
+  const normalized = normalizeColumnList(columns)
+  const ifExists = normalizeStatementFlag(options.ifExists)
+  const name = options.name
+  const details = targetSourceDetails(target)
+  return definition(target, {
+    kind: "dropIndex", name: name ?? defaultIndexName(details.sourceBaseName, normalized, false), ifExists
+  }, details)
 }

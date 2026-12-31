@@ -46,11 +46,15 @@ import type {
   JsonValueInput
 } from "../../internal/query/dsl-json-types.js"
 import {
-  bindDialectInputs,
+  bindColumn,
+  bindExpression,
+  bindLiteral,
+  bindStringExpression,
   branchType,
   jsonInput,
   isJsonPathValue,
   jsonDbTypeOf,
+  numberWindowInputs,
   mergeWindowExpressions,
   resolveCoalesceNullabilityRuntime
 } from "../../internal/query/dsl-runtime.js"
@@ -61,19 +65,17 @@ import type { DialectLiteralExpression, QueryDialectProfile } from "../../intern
 import { sqliteDatatypes } from "../datatypes/index.js"
 import type { RuntimeOfDbType } from "../../internal/coercion/analysis.js"
 import { assertAggregateInput, changeCase, extremum } from "../../internal/query/unary.js"
-import * as ExpressionAst from "../../internal/expression-ast.js"
+import type * as ExpressionAst from "../../internal/expression-ast.js"
 import type * as FunctionConstraint from "../../internal/function-constraints.js"
 import { makeJsonMerge,type JsonMergeOperator } from "../../internal/json/merge.js"
-import * as JsonPath from "../../internal/json/path.js"
+import type * as JsonPath from "../../internal/json/path.js"
 import type { JsonLengthResult, JsonStripNullsResult, JsonTypeName } from "../../internal/json/types.js"
-import * as QueryAst from "../../internal/query/ast.js"
 import { makeWhere } from "../../internal/query/modifiers.js"
-import { makeDslMutationRuntime } from "../../internal/query/mutations.js"
+import { makeOnConflict } from "../../internal/query/mutations.js"
 import * as CoreQuery from "../../internal/query/plan.js"
 import { groupBy as groupByRuntime, returning as returningRuntime } from "../../internal/query/selection.js"
-import * as Plan from "../../internal/row-set.js"
 import * as Expression from "../../internal/scalar.js"
-import * as Table from "../../internal/table-state.js"
+import type * as Table from "../../internal/table-state.js"
 import { validateWindowFrame, type WindowFrameConstraint, type WindowFrameFeature } from "../../internal/window-frame.js"
 
 type MutationTargetLike = Table.AnyTable<Dialect | "standard">
@@ -166,10 +168,10 @@ type TypeWitnesses = typeof sqliteDatatypes
 
 const profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb, TypeWitnesses> = {
   dialect: "sqlite",
-  textDb: sqliteDatatypes.text() as TextDb,
-  numericDb: sqliteDatatypes.double() as NumericDb,
-  boolDb: sqliteDatatypes.boolean() as BoolDb,
-  timestampDb: sqliteDatatypes.timestamp() as TimestampDb,
+  textDb: /* @__PURE__ */ sqliteDatatypes.text() as TextDb,
+  numericDb: /* @__PURE__ */ sqliteDatatypes.double() as NumericDb,
+  boolDb: /* @__PURE__ */ sqliteDatatypes.boolean() as BoolDb,
+  timestampDb: /* @__PURE__ */ sqliteDatatypes.timestamp() as TimestampDb,
   nullDb: {
     dialect: "sqlite",
     kind: "null",
@@ -181,14 +183,11 @@ const profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, Timestamp
   type: sqliteDatatypes
 }
 
-const inputs = bindDialectInputs(profile)
-
 const literal: <const Value extends CoreQuery.LiteralValue>(value: Value) =>
-  DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> = inputs.literal
-
-const column = inputs.column
-
-const { toDialectExpression, toDialectStringExpression } = inputs
+  DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> = /* @__PURE__ */ bindLiteral(profile)
+const column = /* @__PURE__ */ bindColumn("sqlite")
+const toDialectExpression = /* @__PURE__ */ bindExpression(profile)
+const toDialectStringExpression = /* @__PURE__ */ bindStringExpression(profile)
 
 const normalizeWindowSpec = <
   PartitionBy extends readonly WindowPartitionInput[],
@@ -346,7 +345,7 @@ const jsonInsert = <
   ) as unknown as JsonMutationResult<"jsonInsert", JsonInsertOutputOf<StoredOf<Base>, Target, Next, InsertAfter, "json.insert">, Base, Next>
 }
 
-const jsonBinary = /* @__PURE__ */ makeJsonMerge(profile.dialect, jsonDb, toJsonValueExpression)
+const jsonBinary = /* @__PURE__ */ makeJsonMerge("sqlite", jsonDb, toJsonValueExpression)
 
 const jsonConcat: JsonMergeOperator<Dialect, typeof jsonDb> = /* @__PURE__ */ jsonBinary("jsonConcat")
 
@@ -382,7 +381,7 @@ const jsonLength = <Base extends JsonExpressionLike<any>>(
   }
 )
 
-const jsonStripNulls = <Base extends JsonExpressionLike<any>>(
+const stripNulls = <Base extends JsonExpressionLike<any>>(
   base: Base
 ) => buildJsonNodeExpression(
   [base],
@@ -397,7 +396,7 @@ const jsonStripNulls = <Base extends JsonExpressionLike<any>>(
   }
 )
 
-const jsonPathMatch = <
+const pathMatch = <
   Base extends JsonExpressionLike<any>,
   Query extends JsonQueryInput
 >(
@@ -438,15 +437,8 @@ const jsonPathMatch = <
   )
 }
 
-const json = {
-  insert: jsonInsert,
-  concat: jsonConcat,
-  merge: jsonMerge,
-  typeOf: jsonTypeOf,
-  length: jsonLength,
-  stripNulls: jsonStripNulls as unknown as SqliteUnsupportedJsonFeature<"json.stripNulls">,
-  pathMatch: jsonPathMatch as unknown as SqliteUnsupportedJsonFeature<"json.pathMatch">
-}
+const jsonStripNulls = stripNulls as unknown as SqliteUnsupportedJsonFeature<"json.stripNulls">
+const jsonPathMatch = pathMatch as unknown as SqliteUnsupportedJsonFeature<"json.pathMatch">
 
 const concat = <
   Values extends readonly [CoreQuery.StringExpressionInput, CoreQuery.StringExpressionInput, ...CoreQuery.StringExpressionInput[]]
@@ -556,7 +548,7 @@ const buildNumberWindow = <
   spec: OrderedWindowSpecInput<PartitionBy, OrderBy>
 ): NumberWindowExpression<Kind, PartitionBy, OrderBy> => {
   const normalized = normalizeWindowSpec(spec)
-  const expressions = mergeWindowExpressions(undefined, normalized.partitionBy, normalized.orderBy)
+  const expressions = numberWindowInputs(normalized.partitionBy, normalized.orderBy)
   return CoreQuery.makeExpression({
     runtime: undefined as unknown as RuntimeOfDbType<ReturnType<typeof sqliteDatatypes.bigint>>,
     dbType: sqliteDatatypes.bigint(),
@@ -658,66 +650,6 @@ const coalesce = <
   >
 }
 
-const targetSourceDetails = (table: MutationTargetLike | CoreQuery.SchemaTableLike) => {
-  const sourceName = (table as CoreQuery.TableLike)[Table.TypeId].name
-  const sourceBaseName = (table as CoreQuery.TableLike)[Table.TypeId].baseName
-  return {
-    sourceName,
-    sourceBaseName
-  }
-}
-
-const sourceDetails = (source: CoreQuery.SourceLike) => {
-  if (Table.TypeId in (source as object)) {
-    return targetSourceDetails(source as MutationTargetLike | CoreQuery.SchemaTableLike)
-  }
-  const record = source as { readonly name: string; readonly baseName: string }
-  return {
-    sourceName: record.name,
-    sourceBaseName: record.baseName
-  }
-}
-
-const normalizeMutationTargets = (
-  target: MutationTargetInput
-): readonly MutationTargetLike[] =>
-  Array.isArray(target)
-    ? target as readonly MutationTargetLike[]
-    : [target as MutationTargetLike]
-
-const mutationTargetClauses = (
-  target: MutationTargetInput
-): readonly QueryAst.FromClause[] =>
-  normalizeMutationTargets(target).map((table) => {
-    const { sourceName, sourceBaseName } = targetSourceDetails(table)
-    return {
-      kind: "from" as const,
-      tableName: sourceName,
-      baseTableName: sourceBaseName,
-      source: table
-    }
-  })
-
-const mutationAvailableSources = <
-  Target extends MutationTargetInput,
-  Mode extends Plan.SourceMode = "required"
->(
-  target: Target,
-  mode: Mode = "required" as Mode
-) => Object.fromEntries(
-  normalizeMutationTargets(target).map((table) => {
-    const { sourceName, sourceBaseName } = targetSourceDetails(table)
-    return [
-      sourceName,
-      {
-        name: sourceName,
-        mode,
-        baseName: sourceBaseName
-      }
-    ] as const
-  })
-) as unknown as CoreQuery.AddAvailableMany<{}, CoreQuery.MutationTargetNamesOf<Target>, Mode>
-
 type SqliteConflictTargetError<Target> = Target & {
   readonly __effect_qb_error__: "effect-qb: sqlite does not support named conflict targets"
   readonly __effect_qb_hint__: "Use a column tuple target, a column target object, or rely on SQLite duplicate-key resolution"
@@ -789,7 +721,7 @@ type ConflictActionInput<
 
 type WhereApi = DialectWhereApi<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
 
-const where: WhereApi = makeWhere(toDialectExpression)
+const where: WhereApi = /* @__PURE__ */ makeWhere(toDialectExpression)
 
 const groupBy: GroupByApi = groupByRuntime
 
@@ -806,18 +738,7 @@ type OnConflictApi = <
   options?: Options & ConflictActionUpdateNonEmptyConstraint<Options>
 ) => ConflictModifier<ConflictTarget, Options>
 
-const mutationRuntime = makeDslMutationRuntime({
-  profile,
-  toDialectExpression,
-  mutationTargetClauses,
-  mutationAvailableSources,
-  targetSourceDetails,
-  sourceDetails
-})
-
-const onConflict = ((target: unknown, options: unknown = {}) =>
-  (plan: CoreQuery.Plan.Any) =>
-    mutationRuntime.onConflict(target, options)(plan)) as OnConflictApi
+const onConflict = /* @__PURE__ */ makeOnConflict("sqlite", toDialectExpression) as OnConflictApi
 
 export {
   coalesce,
@@ -826,7 +747,6 @@ export {
   count,
   denseRank,
   groupBy,
-  json,
   literal,
   lower,
   max,
@@ -838,4 +758,14 @@ export {
   rowNumber,
   upper,
   where
+}
+
+export {
+  jsonInsert,
+  jsonConcat,
+  jsonMerge,
+  jsonTypeOf,
+  jsonLength,
+  jsonStripNulls,
+  jsonPathMatch
 }

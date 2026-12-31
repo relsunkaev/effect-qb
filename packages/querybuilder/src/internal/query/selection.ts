@@ -8,7 +8,7 @@ import { sourceType } from "../runtime/branch-type.js"
 import { expressionRuntimeSchema } from "../runtime/schema.js"
 import { expressionNode } from "./visitor.js"
 import type { GroupByResult, ReturningInputPlan, ReturningResult, ReturningSelection, ReturningShape, SelectInputPlan } from "./dsl-selection-types.js"
-import { makeExpression, makeRuntimePlan, getAst, updatePlan, selectionMetadata, sourceFields, sourceInputs } from "./plan.js"
+import { makeExpression, getAst, updatePlan, selectionMetadata, sourceFields, sourceInputs } from "./plan.js"
 import type * as Query from "./plan.js"
 import * as Expression from "../scalar.js"
 import { makeColumnReferenceSelection, ValuesInputProto } from "./dsl-runtime.js"
@@ -186,19 +186,4 @@ export const makeGenerateSeries = (
         : [startExpression, stopExpression, stepExpression] as readonly Expression.Any[],
       columns
     }
-  }
-
-export const makeSelect = ({ dialect }: Profile) =>
-  (selection: Query.SelectionShape = {}) => {
-    const snapshot = selectionMetadata(selection, dialect)
-    return makeRuntimePlan({
-      ...snapshot,
-      available: {}
-    }, {
-      kind: "select",
-      select: snapshot.selection
-    }, {
-      capabilities: "read",
-      statement: "select"
-    })
   }

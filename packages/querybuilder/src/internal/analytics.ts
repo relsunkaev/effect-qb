@@ -1,4 +1,4 @@
-import * as ExpressionAst from "./expression-ast.js"
+import type * as ExpressionAst from "./expression-ast.js"
 import * as Expression from "./scalar.js"
 import { toMutationValueExpression, windowInputs } from "./query/dsl-runtime.js"
 import { expressionNode } from "./query/visitor.js"

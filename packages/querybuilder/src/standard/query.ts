@@ -6,9 +6,9 @@ export type { StandardQueryProfile } from "./internal/dsl.js"
 export type { DialectColumnExpression } from "../internal/query/literal.js"
 export type { Comparison, TextPredicate } from "../internal/query/dsl-runtime.js"
 
+export { select } from "./internal/select.js"
 export {
   // Read queries
-  select,
   from,
   innerJoin,
   leftJoin,
@@ -125,7 +125,8 @@ export {
   subtract
 } from "../internal/numeric.js"
 
-export { andAll, includeIf, orAll, when } from "../internal/dynamic.js"
+export { andAll, orAll } from "../internal/dynamic.js"
+export { includeIf, when } from "../internal/query/conditional.js"
 export {
   firstValue,
   lag,

@@ -1,5 +1,5 @@
 import { literalNumber, type LiteralNumber } from "./coercion/number.js"
-import * as ExpressionAst from "./expression-ast.js"
+import type * as ExpressionAst from "./expression-ast.js"
 import {
   makeExpression,
   mergeAggregationManyRuntime,

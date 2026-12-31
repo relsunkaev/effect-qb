@@ -23,7 +23,7 @@ import {
   type ProjectionRow,
   type SelectionOfPlan
 } from "./query/plan.js"
-import * as ExpressionAst from "./expression-ast.js"
+import type * as ExpressionAst from "./expression-ast.js"
 import { withJsonPathAccess } from "./json/path-access.js"
 import { setProjectionPath } from "./projections.js"
 import { inheritProjection, projectionColumns, projectionScope } from "./projection-model.js"

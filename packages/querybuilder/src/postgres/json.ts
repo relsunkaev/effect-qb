@@ -9,8 +9,8 @@ import type {
   JsonPathGuard, JsonPathOutputOf, JsonSetGuard, JsonSetOutputOf
 } from "../internal/query/dsl-json-types.js"
 import type { StoredOf, WithoutStoredJson } from "../internal/json/storage.js"
-import * as Expression from "../internal/scalar.js"
-import * as ExpressionAst from "../internal/expression-ast.js"
+import type * as Expression from "../internal/scalar.js"
+import type * as ExpressionAst from "../internal/expression-ast.js"
 import type { CheckJsonPath, JsonPathUsageError } from "../internal/json/errors.js"
 import * as JsonPath from "../internal/json/path.js"
 import type { JsonEditRoot, JsonTextResult } from "../internal/json/types.js"
@@ -20,7 +20,7 @@ import type {
   JsonAccessBase, JsonAccessSegments, JsonObjectKeyOf, WithJsonPathAccess
 } from "../internal/json/path-access.js"
 import type { postgresDatatypes } from "./datatypes/index.js"
-import { json as postgresJson, jsonb as postgresJsonb } from "./internal/dsl.js"
+import * as Dsl from "./internal/dsl.js"
 
 type PostgresJsonExpression<Runtime = unknown> = Expression.Scalar<
   Runtime,
@@ -350,7 +350,7 @@ type JsonbSegmentOperation<Segment extends JsonPath.CanonicalSegment> =
           Segment extends JsonPath.DescendSegment ? JsonbDescendSegmentOperation :
             never
 
-const emptyPath = JsonPath.path()
+const emptyPath = /*#__PURE__*/ JsonPath.path()
 
 const jsonGetDirect = <
   Base extends PostgresJsonExpression<any>,
@@ -359,7 +359,7 @@ const jsonGetDirect = <
   base: Base,
   target: Target & ExactJsonPathGuard<Target>
 ): JsonGetResultExpression<Base, Target, "json.get"> =>
-  postgresJson.get(base as never, normalizeTarget(target) as never) as unknown as JsonGetResultExpression<Base, Target, "json.get">
+  Dsl.jsonGet(base as never, normalizeTarget(target) as never) as unknown as JsonGetResultExpression<Base, Target, "json.get">
 
 const jsonTextDirect = <
   Base extends PostgresJsonExpression<any>,
@@ -368,7 +368,7 @@ const jsonTextDirect = <
   base: Base,
   target: Target & ExactJsonPathGuard<Target>
 ): JsonTextResultExpression<Base, Target> =>
-  postgresJson.text(base as never, normalizeTarget(target) as never) as unknown as JsonTextResultExpression<Base, Target>
+  Dsl.jsonText(base as never, normalizeTarget(target) as never) as unknown as JsonTextResultExpression<Base, Target>
 
 const jsonbGetDirect = <
   Base extends PostgresJsonbExpression<any>,
@@ -377,7 +377,7 @@ const jsonbGetDirect = <
   base: Base,
   target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.get">
 ): JsonGetResultExpression<Base, Target, "json.get"> =>
-  postgresJsonb.get(base as Base, normalizeTarget(target)) as unknown as JsonGetResultExpression<Base, Target, "json.get">
+  Dsl.jsonGet(base as Base, normalizeTarget(target)) as unknown as JsonGetResultExpression<Base, Target, "json.get">
 
 const jsonbTextDirect = <
   Base extends PostgresJsonbExpression<any>,
@@ -386,7 +386,7 @@ const jsonbTextDirect = <
   base: Base,
   target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.text">
 ): JsonTextResultExpression<Base, Target> =>
-  postgresJsonb.text(base as Base, normalizeTarget(target)) as unknown as JsonTextResultExpression<Base, Target>
+  Dsl.jsonText(base as Base, normalizeTarget(target)) as unknown as JsonTextResultExpression<Base, Target>
 
 const jsonbSegmentOperation = <Segment extends JsonPath.CanonicalSegment>(
   segment: Segment
@@ -396,451 +396,499 @@ const jsonbSegmentOperation = <Segment extends JsonPath.CanonicalSegment>(
     segment
   )
 
-const jsonFunctions: Pick<typeof postgresJson, "buildObject" | "buildArray" | "toJson" | "typeOf" | "length" | "keys" | "stripNulls"> = {
-  buildObject: postgresJson.buildObject,
-  buildArray: postgresJson.buildArray,
-  toJson: postgresJson.toJson,
-  typeOf: postgresJson.typeOf,
-  length: postgresJson.length,
-  keys: postgresJson.keys,
-  stripNulls: postgresJson.stripNulls
-}
-
-const jsonPathAccess = {
-  get: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [first] = args
-      if (isTarget(first)) {
-        return (base: PostgresJsonExpression<any>) => jsonGetDirect(base as never, first as never)
-      }
-      return first
+export const get = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [first] = args
+    if (isTarget(first)) {
+      return (base: PostgresJsonExpression<any>) => jsonGetDirect(base as never, first as never)
     }
-    return jsonGetDirect(args[0] as never, args[1] as never)
-  }) as unknown as {
-      <Base extends PostgresJsonExpression<any>, Target extends ExactJsonPathInput>(
-        base: Base,
-        target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.get">
-      ): JsonGetResultExpression<Base, Target, "json.get">
-      <Target extends ExactJsonPathInput>(
-        target: Target & ExactJsonPathGuard<Target>
-      ): <Base extends PostgresJsonExpression<any>>(
-        base: Base & JsonPathGuard<StoredOf<NoInfer<Base>>, Target, "json.get">
-      ) => JsonGetResultExpression<Base, Target, "json.get">
-      <Base>(base: Base & PostgresJsonExpression<any>): Base & PostgresJsonExpression<any>
-    },
-  access: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends ExactJsonPathInput
-  >(
-    base: Base,
-    target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.access">
-  ): ReturnType<typeof postgresJson.access<Base, Target>> => postgresJson.access<Base, Target>(base, normalizeTarget(target)),
-  traverse: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends ExactJsonPathInput
-  >(
-    base: Base,
-    target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.traverse">
-  ): ReturnType<typeof postgresJson.traverse<Base, Target>> => postgresJson.traverse<Base, Target>(base, normalizeTarget(target)),
-  text: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [first] = args
-      if (isTarget(first)) {
-        return (base: PostgresJsonExpression<any>) => jsonTextDirect(base as never, first as never)
-      }
-      const access = isExpression(first) ? accessPathOf(first) : undefined
-      return access === undefined
-        ? postgresJson.text(first as never, emptyPath as never)
-        : jsonTextDirect(access.base as never, access.path as never)
-    }
-    return jsonTextDirect(args[0] as never, args[1] as never)
-  }) as unknown as <Base extends PostgresJsonExpression<any>>(base: Base) => JsonAccessTextResultExpression<Base>,
-  accessText: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends ExactJsonPathInput
-  >(
-    base: Base,
-    target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.accessText">
-  ): ReturnType<typeof postgresJson.accessText<Base, Target>> => postgresJson.accessText<Base, Target>(base, normalizeTarget(target)),
-  traverseText: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends ExactJsonPathInput
-  >(
-    base: Base,
-    target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.traverseText">
-  ): ReturnType<typeof postgresJson.traverseText<Base, Target>> => postgresJson.traverseText<Base, Target>(base, normalizeTarget(target))
-}
-
-const jsonPathOperators = {
-  pathMatch: <
-    Base extends PostgresJsonExpression<any>,
-    Query extends JsonPathPredicateQuery
-  >(
-    base: Base,
-    query: Query & JsonPathPredicateQueryInput<Query>
-  ) => postgresJson.pathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe", "jsonPathMatch">,
-  delete: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
-  >(
-    base: Base,
-    target: Target & JsonDeleteGuard<JsonEditRoot<Base>, Target, "json.delete">
-  ): JsonResultExpression<
-    JsonDeleteOutputOf<JsonEditRoot<Base>, Target, "json.delete">,
-    Expression.DbTypeOf<Base>, Expression.KindOf<Base>, Expression.DependenciesOf<Base>,
-    ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Base, JsonPathSegmentsOf<Target>>, DialectOf<Base>
-  > => postgresJson.delete(base as any, normalizeTarget(target) as any) as unknown as JsonResultExpression<
-    JsonDeleteOutputOf<JsonEditRoot<Base>, Target, "json.delete">,
-    Expression.DbTypeOf<Base>, Expression.KindOf<Base>, Expression.DependenciesOf<Base>,
-    ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Base, JsonPathSegmentsOf<Target>>, DialectOf<Base>
-  >,
-  remove: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
-  >(
-    base: Base,
-    target: Target & JsonDeleteGuard<JsonEditRoot<Base>, Target, "json.remove">
-  ): JsonResultExpression<
-    JsonDeleteOutputOf<JsonEditRoot<Base>, Target, "json.remove">,
-    Expression.DbTypeOf<Base>, Expression.KindOf<Base>, Expression.DependenciesOf<Base>,
-    ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Base, JsonPathSegmentsOf<Target>>, DialectOf<Base>
-  > => postgresJson.remove(base as any, normalizeTarget(target) as any) as unknown as JsonResultExpression<
-    JsonDeleteOutputOf<JsonEditRoot<Base>, Target, "json.remove">,
-    Expression.DbTypeOf<Base>, Expression.KindOf<Base>, Expression.DependenciesOf<Base>,
-    ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Base, JsonPathSegmentsOf<Target>>, DialectOf<Base>
-  >
-}
-
-const json: typeof jsonPathAccess & typeof jsonFunctions & typeof jsonPathOperators = {
-  ...jsonPathAccess,
-  ...jsonFunctions,
-  ...jsonPathOperators
-}
-
-const jsonbFunctions: Pick<typeof postgresJsonb, "concat" | "merge" | "buildObject" | "buildArray" | "toJsonb"> = {
-  concat: postgresJsonb.concat,
-  merge: postgresJsonb.merge,
-  buildObject: postgresJsonb.buildObject,
-  buildArray: postgresJsonb.buildArray,
-  toJsonb: postgresJsonb.toJsonb
-}
-
-const jsonbPaths = {
-  focus: JsonPath.focus,
-  replace: <
-    Target extends JsonPath.NonEmptyFocus,
-    Next extends Parameters<typeof postgresJsonb.set>[2],
-    CreateMissing extends boolean = true
-  >(
-    target: Target,
-    next: Next,
-    options?: { readonly createMissing?: CreateMissing }
-  ) => <Base extends PostgresJsonExpression<any>>(
-    base: Base & JsonbBaseGuard<NoInfer<Base>, "jsonb.replace"> & JsonSetGuard<JsonEditRoot<NoInfer<Base>>, Target, NoInfer<Next>, "json.set">
-  ): JsonMutationResult<"jsonSet", JsonSetOutputWithCreateMissing<JsonEditRoot<Base>, Target, Next, "json.set", CreateMissing>, Base, Next, JsonPathSegmentsOf<Target>, CreateMissing> => postgresJsonb.set(base as never, normalizeTarget(target) as never, next as never, options as never) as never,
-
-  key: <const Key extends string>(value: Key): JsonbSegmentOperation<JsonPath.KeySegment<Key>> =>
-    jsonbSegmentOperation(JsonPath.key(value)),
-  index: <const Index extends number>(value: JsonPath.IndexInput<Index, -2147483648, 2147483647>): JsonbSegmentOperation<JsonPath.IndexSegment<Index>> =>
-    jsonbSegmentOperation(JsonPath.index<Index>(value)),
-  wildcard: (): JsonbSegmentOperation<JsonPath.WildcardSegment> =>
-    jsonbSegmentOperation(JsonPath.wildcard()),
-  slice: <
-    const Start extends number | undefined = undefined,
-    const End extends number | undefined = undefined
-  >(
-    start?: JsonPath.IndexInput<Start, -2147483648, 2147483647>,
-    end?: JsonPath.IndexInput<End, -2147483648, 2147483647>
-  ): JsonbSegmentOperation<JsonPath.SliceSegment<Start, End>> =>
-    jsonbSegmentOperation(JsonPath.slice<Start, End>(start, end)),
-  descend: (): JsonbSegmentOperation<JsonPath.DescendSegment> =>
-    jsonbSegmentOperation(JsonPath.descend()),
-  get: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [first] = args
-      if (isTarget(first)) {
-        return (base: PostgresJsonbExpression<any>) => jsonbGetDirect(base as never, first as never)
-      }
-      const access = isExpression(first) ? accessPathOf(first) : undefined
-      return access === undefined
-        ? first
-        : jsonbGetDirect(access.base as never, access.path as never)
-    }
-    return jsonbGetDirect(args[0] as never, args[1] as never)
-  }) as unknown as {
-    <Base>(
-      base: Base & PostgresJsonbExpression<any>
-    ): Base & PostgresJsonbExpression<any>
-    <Base extends PostgresJsonbExpression<any>, Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>>(
+    return first
+  }
+  return jsonGetDirect(args[0] as never, args[1] as never)
+}) as unknown as {
+    <Base extends PostgresJsonExpression<any>, Target extends ExactJsonPathInput>(
       base: Base,
-      target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.get">
+      target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.get">
     ): JsonGetResultExpression<Base, Target, "json.get">
-    <Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>>(
-      target: Target
-    ): <Base extends PostgresJsonbExpression<any>>(
+    <Target extends ExactJsonPathInput>(
+      target: Target & ExactJsonPathGuard<Target>
+    ): <Base extends PostgresJsonExpression<any>>(
       base: Base & JsonPathGuard<StoredOf<NoInfer<Base>>, Target, "json.get">
     ) => JsonGetResultExpression<Base, Target, "json.get">
-  },
-  access: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.access">,
-    target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.access">
-  ): ReturnType<typeof postgresJsonb.access<Base, Target>> => postgresJsonb.access<Base, Target>(base as Base, normalizeTarget(target)),
-  traverse: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.traverse">,
-    target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.traverse">
-  ): ReturnType<typeof postgresJsonb.traverse<Base, Target>> => postgresJsonb.traverse<Base, Target>(base as Base, normalizeTarget(target)),
-  text: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [first] = args
-      if (isTarget(first)) {
-        return (base: PostgresJsonbExpression<any>) => jsonbTextDirect(base as never, first as never)
-      }
-      const access = isExpression(first) ? accessPathOf(first) : undefined
-      return access === undefined
-        ? postgresJsonb.text(first as never, emptyPath as never)
-        : jsonbTextDirect(access.base as never, access.path as never)
-    }
-    return jsonbTextDirect(args[0] as never, args[1] as never)
-  }) as unknown as <Base extends PostgresJsonbExpression<any>>(base: Base) => JsonAccessTextResultExpression<Base>,
-  accessText: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.accessText">,
-    target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.accessText">
-  ): ReturnType<typeof postgresJsonb.accessText<Base, Target>> => postgresJsonb.accessText<Base, Target>(base as Base, normalizeTarget(target)),
-  traverseText: <
-    Base extends PostgresJsonExpression<any>,
-    Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.traverseText">,
-    target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.traverseText">
-  ): ReturnType<typeof postgresJsonb.traverseText<Base, Target>> => postgresJsonb.traverseText<Base, Target>(base as Base, normalizeTarget(target))
-}
-
-const jsonbPredicates = {
-  contains: <
-    Left extends PostgresJsonExpression<any>,
-    Right extends Parameters<typeof postgresJsonb.contains>[1]
-  >(
-    left: Left & JsonbBaseGuard<Left, "jsonb.contains">,
-    right: Right
-  ) => postgresJsonb.contains(left as Left, right),
-  containedBy: <
-    Left extends PostgresJsonExpression<any>,
-    Right extends Parameters<typeof postgresJsonb.containedBy>[1]
-  >(
-    left: Left & JsonbBaseGuard<Left, "jsonb.containedBy">,
-    right: Right
-  ) => postgresJsonb.containedBy(left as Left, right),
-  hasKey: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [key] = args
-      return (base: PostgresJsonExpression<any>) => postgresJsonb.hasKey(base as never, key as never)
-    }
-    const [base, key] = args
-    return postgresJsonb.hasKey(base as never, key as never)
-  }) as {
-    <Base extends PostgresJsonExpression<any>, Key extends JsonObjectKeyOf<Base>>(
-      base: Base & JsonbBaseGuard<Base, "jsonb.hasKey">,
-      key: Key
-    ): JsonPredicateExpression<Base>
-    <Key extends string>(
-      key: Key
-    ): <Base extends PostgresJsonExpression<any>>(
-      base: Base & JsonbBaseGuard<Base, "jsonb.hasKey"> & (Key extends JsonObjectKeyOf<Base> ? unknown : never)
-    ) => JsonPredicateExpression<Base>
-  },
-  keyExists: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [key] = args
-      return (base: PostgresJsonExpression<any>) => postgresJsonb.keyExists(base as never, key as never)
-    }
-    const [base, key] = args
-    return postgresJsonb.keyExists(base as never, key as never)
-  }) as {
-    <Base extends PostgresJsonExpression<any>, Key extends JsonObjectKeyOf<Base>>(
-      base: Base & JsonbBaseGuard<Base, "jsonb.keyExists">,
-      key: Key
-    ): JsonPredicateExpression<Base>
-    <Key extends string>(
-      key: Key
-    ): <Base extends PostgresJsonExpression<any>>(
-      base: Base & JsonbBaseGuard<Base, "jsonb.keyExists"> & (Key extends JsonObjectKeyOf<Base> ? unknown : never)
-    ) => JsonPredicateExpression<Base>
-  },
-  hasAnyKeys: ((base: PostgresJsonExpression<any>, ...keys: readonly string[]) =>
-    postgresJsonb.hasAnyKeys(base as never, ...(keys as [string, ...string[]]))) as {
-    <Base extends PostgresJsonExpression<any>, Keys extends readonly [JsonObjectKeyOf<Base>, ...JsonObjectKeyOf<Base>[]]>(
-      base: Base & JsonbBaseGuard<Base, "jsonb.hasAnyKeys">,
-      ...keys: Keys
-    ): JsonPredicateExpression<Base>
-  },
-  hasAllKeys: ((base: PostgresJsonExpression<any>, ...keys: readonly string[]) =>
-    postgresJsonb.hasAllKeys(base as never, ...(keys as [string, ...string[]]))) as {
-    <Base extends PostgresJsonExpression<any>, Keys extends readonly [JsonObjectKeyOf<Base>, ...JsonObjectKeyOf<Base>[]]>(
-      base: Base & JsonbBaseGuard<Base, "jsonb.hasAllKeys">,
-      ...keys: Keys
-    ): JsonPredicateExpression<Base>
+    <Base>(base: Base & PostgresJsonExpression<any>): Base & PostgresJsonExpression<any>
   }
-}
 
-const jsonbMutations = {
-  delete: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [first] = args
-      if (isTarget(first)) {
-        return (base: PostgresJsonbExpression<any>) => postgresJsonb.delete(base as any, normalizeTarget(first) as any)
-      }
-      const access = isExpression(first) ? accessPathOf(first) : undefined
-      if (access === undefined) {
-        throw new Error("Jsonb.delete requires a piped JSON path or an explicit target")
-      }
-      return postgresJsonb.delete(access.base as any, access.path as any)
+export const access = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends ExactJsonPathInput
+>(
+  base: Base,
+  target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.access">
+): ReturnType<typeof Dsl.jsonAccess<Base, Target>> => Dsl.jsonAccess<Base, Target>(base, normalizeTarget(target))
+
+export const traverse = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends ExactJsonPathInput
+>(
+  base: Base,
+  target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.traverse">
+): ReturnType<typeof Dsl.jsonTraverse<Base, Target>> => Dsl.jsonTraverse<Base, Target>(base, normalizeTarget(target))
+
+export const text = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [first] = args
+    if (isTarget(first)) {
+      return (base: PostgresJsonExpression<any>) => jsonTextDirect(base as never, first as never)
     }
-    return postgresJsonb.delete(args[0] as any, normalizeTarget(args[1] as JsonPath.CanonicalSegment | JsonPath.Path<any>) as any)
-  }) as unknown as JsonbDelete<"json.delete">,
-  remove: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [first] = args
-      if (isTarget(first)) {
-        return (base: PostgresJsonbExpression<any>) => postgresJsonb.remove(base as any, normalizeTarget(first) as any)
-      }
-      const access = isExpression(first) ? accessPathOf(first) : undefined
-      if (access === undefined) {
-        throw new Error("Jsonb.remove requires a piped JSON path or an explicit target")
-      }
-      return postgresJsonb.remove(access.base as any, access.path as any)
-    }
-    return postgresJsonb.remove(args[0] as any, normalizeTarget(args[1] as JsonPath.CanonicalSegment | JsonPath.Path<any>) as any)
-  }) as unknown as JsonbDelete<"json.remove">,
-  set: pathMutation("Jsonb.set", postgresJsonb.set) as {
-    <Next extends Parameters<typeof postgresJsonb.set>[2], CreateMissing extends boolean = true, Options extends object = object>(
-      next: Next,
-      options?: MutationOptions<Next, Options, "createMissing", CreateMissing>
-    ): <Base extends PostgresJsonbExpression<any> & JsonAccessExpression>(
-      base: Base & NoInfer<EditAccess<Base, "json.set">>
-    ) => JsonAccessEdit<Base, "json.set", Next, CreateMissing>
-    <Base extends PostgresJsonbExpression<any> & JsonAccessExpression, Next extends Parameters<typeof postgresJsonb.set>[2], CreateMissing extends boolean = true>(
-      base: Base & NoInfer<EditAccess<Base, "json.set">>,
-      next: Next,
-      options?: {
-        readonly createMissing?: CreateMissing
-      }
-    ): JsonAccessEdit<Base, "json.set", Next, CreateMissing>
-    <Base extends PostgresJsonbExpression<any>, Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>, Next extends Parameters<typeof postgresJsonb.set>[2], CreateMissing extends boolean = true>(
-      base: Base,
-      target: Target & JsonSetGuard<JsonEditRoot<Base>, Target, NoInfer<Next>, "json.set">,
-      next: Next,
-      options?: {
-        readonly createMissing?: CreateMissing
-      }
-    ): JsonMutationResult<"jsonSet", JsonSetOutputWithCreateMissing<JsonEditRoot<Base>, Target, Next, "json.set", CreateMissing>, Base, Next, JsonPathSegmentsOf<Target>, CreateMissing>
-  },
-  insert: pathMutation("Jsonb.insert", postgresJsonb.insert) as {
-    <Next extends Parameters<typeof postgresJsonb.insert>[2], InsertAfter extends boolean = false, Options extends object = object>(
-      next: Next,
-      options?: MutationOptions<Next, Options, "insertAfter", InsertAfter>
-    ): <Base extends PostgresJsonbExpression<any> & JsonAccessExpression>(
-      base: Base & NoInfer<EditAccess<Base, "json.insert">>
-    ) => JsonAccessEdit<Base, "json.insert", Next, InsertAfter>
-    <Base extends PostgresJsonbExpression<any> & JsonAccessExpression, Next extends Parameters<typeof postgresJsonb.insert>[2], InsertAfter extends boolean = false>(
-      base: Base & NoInfer<EditAccess<Base, "json.insert">>,
-      next: Next,
-      options?: {
-        readonly insertAfter?: InsertAfter
-      }
-    ): JsonAccessEdit<Base, "json.insert", Next, InsertAfter>
-    <Base extends PostgresJsonbExpression<any>, Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>, Next extends Parameters<typeof postgresJsonb.insert>[2], InsertAfter extends boolean = false>(
-      base: Base,
-      target: Target & JsonInsertGuard<JsonEditRoot<Base>, Target, NoInfer<Next>, NoInfer<InsertAfter>, "json.insert">,
-      next: Next,
-      options?: {
-        readonly insertAfter?: InsertAfter
-      }
-    ): JsonMutationResult<"jsonInsert", JsonInsertOutputOf<JsonEditRoot<Base>, Target, Next, InsertAfter, "json.insert">, Base, Next, JsonPathSegmentsOf<Target>, InsertAfter>
+    const access = isExpression(first) ? accessPathOf(first) : undefined
+    return access === undefined
+      ? Dsl.jsonText(first as never, emptyPath as never)
+      : jsonTextDirect(access.base as never, access.path as never)
   }
-}
+  return jsonTextDirect(args[0] as never, args[1] as never)
+}) as unknown as <Base extends PostgresJsonExpression<any>>(base: Base) => JsonAccessTextResultExpression<Base>
 
-const jsonbPathFunctions = {
-  typeOf: <
-    Base extends PostgresJsonExpression<any>
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.typeOf">
-  ) => postgresJsonb.typeOf(base as Base),
-  length: <
-    Base extends PostgresJsonExpression<any>
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.length">
-  ) => postgresJsonb.length(base as Base),
-  keys: <
-    Base extends PostgresJsonExpression<any>
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.keys">
-  ) => postgresJsonb.keys(base as Base),
-  stripNulls: <
-    Base extends PostgresJsonExpression<any>
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.stripNulls">
-  ): ReturnType<typeof postgresJsonb.stripNulls<Base>> => postgresJsonb.stripNulls(base as Base),
-  pathExists: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
-    if (args.length === 1) {
-      const [first] = args
-      if (isTarget(first) || typeof first === "string") {
-        return (base: PostgresJsonbExpression<any>) => postgresJsonb.pathExists(base as any, isTarget(first) ? normalizeTarget(first) as any : first as any)
-      }
-      const access = isExpression(first) ? accessPathOf(first) : undefined
-      if (access === undefined) {
-        throw new Error("Jsonb.pathExists requires a piped JSON path or an explicit query")
-      }
-      return postgresJsonb.pathExists(access.base as any, access.path as any)
-    }
-    const [base, query] = args
-    return postgresJsonb.pathExists(base as any, isTarget(query) ? normalizeTarget(query) as any : query as any)
-  }) as unknown as <const Args extends JsonbPathExistsArgs>(
-    ...args: Args & { readonly [K in keyof Args]: Args[K] extends string ? LiteralStringInput<Args[K]> : Args[K] }
-  ) => JsonbPathExistsResult<Args>,
-  pathMatch: <
-    Base extends PostgresJsonExpression<any>,
-    Query extends JsonPathPredicateQuery
-  >(
-    base: Base & JsonbBaseGuard<Base, "jsonb.pathMatch">,
-    query: Query & JsonPathPredicateQueryInput<Query>
-  ) => postgresJsonb.pathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe", "jsonPathMatch">
-}
+export const accessText = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends ExactJsonPathInput
+>(
+  base: Base,
+  target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.accessText">
+): ReturnType<typeof Dsl.jsonAccessText<Base, Target>> => Dsl.jsonAccessText<Base, Target>(base, normalizeTarget(target))
 
-const jsonb: typeof jsonbPaths & typeof jsonbPredicates & typeof jsonbMutations & typeof jsonbFunctions & typeof jsonbPathFunctions = {
-  ...jsonbPaths,
-  ...jsonbPredicates,
-  ...jsonbMutations,
-  ...jsonbFunctions,
-  ...jsonbPathFunctions
-}
+export const traverseText = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends ExactJsonPathInput
+>(
+  base: Base,
+  target: Target & ExactJsonPathGuard<Target> & JsonPathGuard<StoredOf<Base>, Target, "json.traverseText">
+): ReturnType<typeof Dsl.jsonTraverseText<Base, Target>> => Dsl.jsonTraverseText<Base, Target>(base, normalizeTarget(target))
+
+export const buildObject = Dsl.jsonBuildObject
+
+export const buildArray = Dsl.jsonBuildArray
+
+export const toJson = Dsl.jsonToJson
+
+export const typeOf = Dsl.jsonTypeOf
+
+export const length = Dsl.jsonLength
+
+export const keys = Dsl.jsonKeys
+
+export const stripNulls = Dsl.jsonStripNulls
+
+export const pathMatch = <
+  Base extends PostgresJsonExpression<any>,
+  Query extends JsonPathPredicateQuery
+>(
+  base: Base,
+  query: Query & JsonPathPredicateQueryInput<Query>
+) => Dsl.jsonPathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe", "jsonPathMatch">
+
+export const delete_ = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
+>(
+  base: Base,
+  target: Target & JsonDeleteGuard<JsonEditRoot<Base>, Target, "json.delete">
+): JsonResultExpression<
+  JsonDeleteOutputOf<JsonEditRoot<Base>, Target, "json.delete">,
+  Expression.DbTypeOf<Base>, Expression.KindOf<Base>, Expression.DependenciesOf<Base>,
+  ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Base, JsonPathSegmentsOf<Target>>, DialectOf<Base>
+> => Dsl.jsonDelete(base as any, normalizeTarget(target) as any) as unknown as JsonResultExpression<
+  JsonDeleteOutputOf<JsonEditRoot<Base>, Target, "json.delete">,
+  Expression.DbTypeOf<Base>, Expression.KindOf<Base>, Expression.DependenciesOf<Base>,
+  ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Base, JsonPathSegmentsOf<Target>>, DialectOf<Base>
+>
+
+export const remove = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
+>(
+  base: Base,
+  target: Target & JsonDeleteGuard<JsonEditRoot<Base>, Target, "json.remove">
+): JsonResultExpression<
+  JsonDeleteOutputOf<JsonEditRoot<Base>, Target, "json.remove">,
+  Expression.DbTypeOf<Base>, Expression.KindOf<Base>, Expression.DependenciesOf<Base>,
+  ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Base, JsonPathSegmentsOf<Target>>, DialectOf<Base>
+> => Dsl.jsonRemove(base as any, normalizeTarget(target) as any) as unknown as JsonResultExpression<
+  JsonDeleteOutputOf<JsonEditRoot<Base>, Target, "json.remove">,
+  Expression.DbTypeOf<Base>, Expression.KindOf<Base>, Expression.DependenciesOf<Base>,
+  ExpressionAst.JsonDeleteNode<ExpressionAst.JsonDeleteKind, Base, JsonPathSegmentsOf<Target>>, DialectOf<Base>
+>
+
+export { delete_ as delete }
 
 /** Postgres shared JSON helpers for exact paths and functions that work on both json and jsonb. */
-export { json }
-export const get: typeof json.get = json.get
-export const access: typeof json.access = json.access
-export const traverse: typeof json.traverse = json.traverse
-export const text: typeof json.text = json.text
-export const accessText: typeof json.accessText = json.accessText
-export const traverseText: typeof json.traverseText = json.traverseText
-export const buildObject: typeof json.buildObject = json.buildObject
-export const buildArray: typeof json.buildArray = json.buildArray
-export const toJson: typeof json.toJson = json.toJson
-export const typeOf: typeof json.typeOf = json.typeOf
-export const length: typeof json.length = json.length
-export const keys: typeof json.keys = json.keys
-export const stripNulls: typeof json.stripNulls = json.stripNulls
-export const pathMatch: typeof json.pathMatch = json.pathMatch
-export const delete_: typeof json.delete = json.delete
-export { delete_ as delete }
-export const remove: typeof json.remove = json.remove
-/** Postgres jsonb-only helpers for containment, mutation, wildcard paths, and SQL/JSON path predicates. */
-export { jsonb }
+export const json = {
+  get,
+  access,
+  traverse,
+  text,
+  accessText,
+  traverseText,
+  buildObject,
+  buildArray,
+  toJson,
+  typeOf,
+  length,
+  keys,
+  stripNulls,
+  pathMatch,
+  delete: delete_,
+  remove
+}
+
+export const jsonbFocus = JsonPath.focus
+
+export const jsonbReplace = <
+  Target extends JsonPath.NonEmptyFocus,
+  Next extends Parameters<typeof Dsl.jsonSet>[2],
+  CreateMissing extends boolean = true
+>(
+  target: Target,
+  next: Next,
+  options?: { readonly createMissing?: CreateMissing }
+) => <Base extends PostgresJsonExpression<any>>(
+  base: Base & JsonbBaseGuard<NoInfer<Base>, "jsonb.replace"> & JsonSetGuard<JsonEditRoot<NoInfer<Base>>, Target, NoInfer<Next>, "json.set">
+): JsonMutationResult<"jsonSet", JsonSetOutputWithCreateMissing<JsonEditRoot<Base>, Target, Next, "json.set", CreateMissing>, Base, Next, JsonPathSegmentsOf<Target>, CreateMissing> => Dsl.jsonSet(base as never, normalizeTarget(target) as never, next as never, options as never) as never
+
+export const jsonbKey = <const Key extends string>(value: Key): JsonbSegmentOperation<JsonPath.KeySegment<Key>> =>
+  jsonbSegmentOperation(JsonPath.key(value))
+
+export const jsonbIndex = <const Index extends number>(value: JsonPath.IndexInput<Index, -2147483648, 2147483647>): JsonbSegmentOperation<JsonPath.IndexSegment<Index>> =>
+  jsonbSegmentOperation(JsonPath.index<Index>(value))
+
+export const jsonbWildcard = (): JsonbSegmentOperation<JsonPath.WildcardSegment> =>
+  jsonbSegmentOperation(JsonPath.wildcard())
+
+export const jsonbSlice = <
+  const Start extends number | undefined = undefined,
+  const End extends number | undefined = undefined
+>(
+  start?: JsonPath.IndexInput<Start, -2147483648, 2147483647>,
+  end?: JsonPath.IndexInput<End, -2147483648, 2147483647>
+): JsonbSegmentOperation<JsonPath.SliceSegment<Start, End>> =>
+  jsonbSegmentOperation(JsonPath.slice<Start, End>(start, end))
+
+export const jsonbDescend = (): JsonbSegmentOperation<JsonPath.DescendSegment> =>
+  jsonbSegmentOperation(JsonPath.descend())
+
+export const jsonbGet = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [first] = args
+    if (isTarget(first)) {
+      return (base: PostgresJsonbExpression<any>) => jsonbGetDirect(base as never, first as never)
+    }
+    const access = isExpression(first) ? accessPathOf(first) : undefined
+    return access === undefined
+      ? first
+      : jsonbGetDirect(access.base as never, access.path as never)
+  }
+  return jsonbGetDirect(args[0] as never, args[1] as never)
+}) as unknown as {
+  <Base>(
+    base: Base & PostgresJsonbExpression<any>
+  ): Base & PostgresJsonbExpression<any>
+  <Base extends PostgresJsonbExpression<any>, Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>>(
+    base: Base,
+    target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.get">
+  ): JsonGetResultExpression<Base, Target, "json.get">
+  <Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>>(
+    target: Target
+  ): <Base extends PostgresJsonbExpression<any>>(
+    base: Base & JsonPathGuard<StoredOf<NoInfer<Base>>, Target, "json.get">
+  ) => JsonGetResultExpression<Base, Target, "json.get">
+}
+
+export const jsonbAccess = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.access">,
+  target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.access">
+): ReturnType<typeof Dsl.jsonAccess<Base, Target>> => Dsl.jsonAccess<Base, Target>(base as Base, normalizeTarget(target))
+
+export const jsonbTraverse = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.traverse">,
+  target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.traverse">
+): ReturnType<typeof Dsl.jsonTraverse<Base, Target>> => Dsl.jsonTraverse<Base, Target>(base as Base, normalizeTarget(target))
+
+export const jsonbText = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [first] = args
+    if (isTarget(first)) {
+      return (base: PostgresJsonbExpression<any>) => jsonbTextDirect(base as never, first as never)
+    }
+    const access = isExpression(first) ? accessPathOf(first) : undefined
+    return access === undefined
+      ? Dsl.jsonText(first as never, emptyPath as never)
+      : jsonbTextDirect(access.base as never, access.path as never)
+  }
+  return jsonbTextDirect(args[0] as never, args[1] as never)
+}) as unknown as <Base extends PostgresJsonbExpression<any>>(base: Base) => JsonAccessTextResultExpression<Base>
+
+export const jsonbAccessText = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.accessText">,
+  target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.accessText">
+): ReturnType<typeof Dsl.jsonAccessText<Base, Target>> => Dsl.jsonAccessText<Base, Target>(base as Base, normalizeTarget(target))
+
+export const jsonbTraverseText = <
+  Base extends PostgresJsonExpression<any>,
+  Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.traverseText">,
+  target: Target & JsonPathGuard<StoredOf<Base>, Target, "json.traverseText">
+): ReturnType<typeof Dsl.jsonTraverseText<Base, Target>> => Dsl.jsonTraverseText<Base, Target>(base as Base, normalizeTarget(target))
+
+export const jsonbContains = <
+  Left extends PostgresJsonExpression<any>,
+  Right extends Parameters<typeof Dsl.jsonContains>[1]
+>(
+  left: Left & JsonbBaseGuard<Left, "jsonb.contains">,
+  right: Right
+) => Dsl.jsonContains(left as Left, right)
+
+export const jsonbContainedBy = <
+  Left extends PostgresJsonExpression<any>,
+  Right extends Parameters<typeof Dsl.jsonContainedBy>[1]
+>(
+  left: Left & JsonbBaseGuard<Left, "jsonb.containedBy">,
+  right: Right
+) => Dsl.jsonContainedBy(left as Left, right)
+
+export const jsonbHasKey = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [key] = args
+    return (base: PostgresJsonExpression<any>) => Dsl.jsonHasKey(base as never, key as never)
+  }
+  const [base, key] = args
+  return Dsl.jsonHasKey(base as never, key as never)
+}) as {
+  <Base extends PostgresJsonExpression<any>, Key extends JsonObjectKeyOf<Base>>(
+    base: Base & JsonbBaseGuard<Base, "jsonb.hasKey">,
+    key: Key
+  ): JsonPredicateExpression<Base>
+  <Key extends string>(
+    key: Key
+  ): <Base extends PostgresJsonExpression<any>>(
+    base: Base & JsonbBaseGuard<Base, "jsonb.hasKey"> & (Key extends JsonObjectKeyOf<Base> ? unknown : never)
+  ) => JsonPredicateExpression<Base>
+}
+
+export const jsonbKeyExists = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [key] = args
+    return (base: PostgresJsonExpression<any>) => Dsl.jsonKeyExists(base as never, key as never)
+  }
+  const [base, key] = args
+  return Dsl.jsonKeyExists(base as never, key as never)
+}) as {
+  <Base extends PostgresJsonExpression<any>, Key extends JsonObjectKeyOf<Base>>(
+    base: Base & JsonbBaseGuard<Base, "jsonb.keyExists">,
+    key: Key
+  ): JsonPredicateExpression<Base>
+  <Key extends string>(
+    key: Key
+  ): <Base extends PostgresJsonExpression<any>>(
+    base: Base & JsonbBaseGuard<Base, "jsonb.keyExists"> & (Key extends JsonObjectKeyOf<Base> ? unknown : never)
+  ) => JsonPredicateExpression<Base>
+}
+
+export const jsonbHasAnyKeys = ((base: PostgresJsonExpression<any>, ...keys: readonly string[]) =>
+  Dsl.jsonHasAnyKeys(base as never, ...(keys as [string, ...string[]]))) as {
+  <Base extends PostgresJsonExpression<any>, Keys extends readonly [JsonObjectKeyOf<Base>, ...JsonObjectKeyOf<Base>[]]>(
+    base: Base & JsonbBaseGuard<Base, "jsonb.hasAnyKeys">,
+    ...keys: Keys
+  ): JsonPredicateExpression<Base>
+}
+
+export const jsonbHasAllKeys = ((base: PostgresJsonExpression<any>, ...keys: readonly string[]) =>
+  Dsl.jsonHasAllKeys(base as never, ...(keys as [string, ...string[]]))) as {
+  <Base extends PostgresJsonExpression<any>, Keys extends readonly [JsonObjectKeyOf<Base>, ...JsonObjectKeyOf<Base>[]]>(
+    base: Base & JsonbBaseGuard<Base, "jsonb.hasAllKeys">,
+    ...keys: Keys
+  ): JsonPredicateExpression<Base>
+}
+
+export const jsonbDelete = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [first] = args
+    if (isTarget(first)) {
+      return (base: PostgresJsonbExpression<any>) => Dsl.jsonDelete(base as any, normalizeTarget(first) as any)
+    }
+    const access = isExpression(first) ? accessPathOf(first) : undefined
+    if (access === undefined) {
+      throw new Error("Jsonb.delete requires a piped JSON path or an explicit target")
+    }
+    return Dsl.jsonDelete(access.base as any, access.path as any)
+  }
+  return Dsl.jsonDelete(args[0] as any, normalizeTarget(args[1] as JsonPath.CanonicalSegment | JsonPath.Path<any>) as any)
+}) as unknown as JsonbDelete<"json.delete">
+
+export const jsonbRemove = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [first] = args
+    if (isTarget(first)) {
+      return (base: PostgresJsonbExpression<any>) => Dsl.jsonRemove(base as any, normalizeTarget(first) as any)
+    }
+    const access = isExpression(first) ? accessPathOf(first) : undefined
+    if (access === undefined) {
+      throw new Error("Jsonb.remove requires a piped JSON path or an explicit target")
+    }
+    return Dsl.jsonRemove(access.base as any, access.path as any)
+  }
+  return Dsl.jsonRemove(args[0] as any, normalizeTarget(args[1] as JsonPath.CanonicalSegment | JsonPath.Path<any>) as any)
+}) as unknown as JsonbDelete<"json.remove">
+
+export const jsonbSet = /*#__PURE__*/ pathMutation("Jsonb.set", Dsl.jsonSet) as {
+  <Next extends Parameters<typeof Dsl.jsonSet>[2], CreateMissing extends boolean = true, Options extends object = object>(
+    next: Next,
+    options?: MutationOptions<Next, Options, "createMissing", CreateMissing>
+  ): <Base extends PostgresJsonbExpression<any> & JsonAccessExpression>(
+    base: Base & NoInfer<EditAccess<Base, "json.set">>
+  ) => JsonAccessEdit<Base, "json.set", Next, CreateMissing>
+  <Base extends PostgresJsonbExpression<any> & JsonAccessExpression, Next extends Parameters<typeof Dsl.jsonSet>[2], CreateMissing extends boolean = true>(
+    base: Base & NoInfer<EditAccess<Base, "json.set">>,
+    next: Next,
+    options?: {
+      readonly createMissing?: CreateMissing
+    }
+  ): JsonAccessEdit<Base, "json.set", Next, CreateMissing>
+  <Base extends PostgresJsonbExpression<any>, Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>, Next extends Parameters<typeof Dsl.jsonSet>[2], CreateMissing extends boolean = true>(
+    base: Base,
+    target: Target & JsonSetGuard<JsonEditRoot<Base>, Target, NoInfer<Next>, "json.set">,
+    next: Next,
+    options?: {
+      readonly createMissing?: CreateMissing
+    }
+  ): JsonMutationResult<"jsonSet", JsonSetOutputWithCreateMissing<JsonEditRoot<Base>, Target, Next, "json.set", CreateMissing>, Base, Next, JsonPathSegmentsOf<Target>, CreateMissing>
+}
+
+export const jsonbInsert = /*#__PURE__*/ pathMutation("Jsonb.insert", Dsl.jsonInsert) as {
+  <Next extends Parameters<typeof Dsl.jsonInsert>[2], InsertAfter extends boolean = false, Options extends object = object>(
+    next: Next,
+    options?: MutationOptions<Next, Options, "insertAfter", InsertAfter>
+  ): <Base extends PostgresJsonbExpression<any> & JsonAccessExpression>(
+    base: Base & NoInfer<EditAccess<Base, "json.insert">>
+  ) => JsonAccessEdit<Base, "json.insert", Next, InsertAfter>
+  <Base extends PostgresJsonbExpression<any> & JsonAccessExpression, Next extends Parameters<typeof Dsl.jsonInsert>[2], InsertAfter extends boolean = false>(
+    base: Base & NoInfer<EditAccess<Base, "json.insert">>,
+    next: Next,
+    options?: {
+      readonly insertAfter?: InsertAfter
+    }
+  ): JsonAccessEdit<Base, "json.insert", Next, InsertAfter>
+  <Base extends PostgresJsonbExpression<any>, Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>, Next extends Parameters<typeof Dsl.jsonInsert>[2], InsertAfter extends boolean = false>(
+    base: Base,
+    target: Target & JsonInsertGuard<JsonEditRoot<Base>, Target, NoInfer<Next>, NoInfer<InsertAfter>, "json.insert">,
+    next: Next,
+    options?: {
+      readonly insertAfter?: InsertAfter
+    }
+  ): JsonMutationResult<"jsonInsert", JsonInsertOutputOf<JsonEditRoot<Base>, Target, Next, InsertAfter, "json.insert">, Base, Next, JsonPathSegmentsOf<Target>, InsertAfter>
+}
+
+export const jsonbConcat = Dsl.jsonConcat
+
+export const jsonbMerge = Dsl.jsonMerge
+
+export const jsonbBuildObject = Dsl.jsonbBuildObject
+
+export const jsonbBuildArray = Dsl.jsonbBuildArray
+
+export const jsonbToJsonb = Dsl.jsonToJsonb
+
+export const jsonbTypeOf = <
+  Base extends PostgresJsonExpression<any>
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.typeOf">
+) => Dsl.jsonTypeOf(base as Base)
+
+export const jsonbLength = <
+  Base extends PostgresJsonExpression<any>
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.length">
+) => Dsl.jsonLength(base as Base)
+
+export const jsonbKeys = <
+  Base extends PostgresJsonExpression<any>
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.keys">
+) => Dsl.jsonKeys(base as Base)
+
+export const jsonbStripNulls = <
+  Base extends PostgresJsonExpression<any>
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.stripNulls">
+): ReturnType<typeof Dsl.jsonStripNulls<Base>> => Dsl.jsonStripNulls(base as Base)
+
+export const jsonbPathExists = ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
+  if (args.length === 1) {
+    const [first] = args
+    if (isTarget(first) || typeof first === "string") {
+      return (base: PostgresJsonbExpression<any>) => Dsl.jsonPathExists(base as any, isTarget(first) ? normalizeTarget(first) as any : first as any)
+    }
+    const access = isExpression(first) ? accessPathOf(first) : undefined
+    if (access === undefined) {
+      throw new Error("Jsonb.pathExists requires a piped JSON path or an explicit query")
+    }
+    return Dsl.jsonPathExists(access.base as any, access.path as any)
+  }
+  const [base, query] = args
+  return Dsl.jsonPathExists(base as any, isTarget(query) ? normalizeTarget(query) as any : query as any)
+}) as unknown as <const Args extends JsonbPathExistsArgs>(
+  ...args: Args & { readonly [K in keyof Args]: Args[K] extends string ? LiteralStringInput<Args[K]> : Args[K] }
+) => JsonbPathExistsResult<Args>
+
+export const jsonbPathMatch = <
+  Base extends PostgresJsonExpression<any>,
+  Query extends JsonPathPredicateQuery
+>(
+  base: Base & JsonbBaseGuard<Base, "jsonb.pathMatch">,
+  query: Query & JsonPathPredicateQueryInput<Query>
+) => Dsl.jsonPathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe", "jsonPathMatch">
+
+export const jsonb = {
+  focus: jsonbFocus,
+  replace: jsonbReplace,
+  key: jsonbKey,
+  index: jsonbIndex,
+  wildcard: jsonbWildcard,
+  slice: jsonbSlice,
+  descend: jsonbDescend,
+  get: jsonbGet,
+  access: jsonbAccess,
+  traverse: jsonbTraverse,
+  text: jsonbText,
+  accessText: jsonbAccessText,
+  traverseText: jsonbTraverseText,
+  contains: jsonbContains,
+  containedBy: jsonbContainedBy,
+  hasKey: jsonbHasKey,
+  keyExists: jsonbKeyExists,
+  hasAnyKeys: jsonbHasAnyKeys,
+  hasAllKeys: jsonbHasAllKeys,
+  delete: jsonbDelete,
+  remove: jsonbRemove,
+  set: jsonbSet,
+  insert: jsonbInsert,
+  concat: jsonbConcat,
+  merge: jsonbMerge,
+  buildObject: jsonbBuildObject,
+  buildArray: jsonbBuildArray,
+  toJsonb: jsonbToJsonb,
+  typeOf: jsonbTypeOf,
+  length: jsonbLength,
+  keys: jsonbKeys,
+  stripNulls: jsonbStripNulls,
+  pathExists: jsonbPathExists,
+  pathMatch: jsonbPathMatch
+}

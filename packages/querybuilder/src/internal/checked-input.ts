@@ -7,7 +7,7 @@ import {
   remapColumnDefinition
 } from "./column-state.js"
 import { integerBounds, type FieldInputMismatch, type StrictInput } from "./field-input.js"
-import * as Scalar from "./scalar.js"
+import type * as Scalar from "./scalar.js"
 
 type Db<C extends AnyColumnDefinition> = C[typeof ColumnTypeId]["dbType"]
 type Label<D extends Scalar.DbType.Any> =

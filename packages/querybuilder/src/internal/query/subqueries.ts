@@ -98,66 +98,62 @@ export const makeScalar = <D extends Profile>({ dialect }: D): SubqueryApi<D>["s
     }, { kind: "scalarSubquery", plan, visitQuery, requirementsVisitor, rowBounds })
   }
 
-export const bindSubqueries = <
-  Dialect extends string,
-  TextDb extends Expression.DbType.Any,
-  NumericDb extends Expression.DbType.Any,
-  BoolDb extends Expression.DbType.Any,
-  TimestampDb extends Expression.DbType.Any,
-  NullDb extends Expression.DbType.Any
->(
-  profile: QueryDialectProfile<Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>,
-  toExpression: <Value extends Q.ExpressionInput>(value: Value) =>
-    DialectAsExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
-): Omit<SubqueryApi<typeof profile>, "scalar"> => {
-  type D = typeof profile
-
-  const exists = <P extends Q.Plan.Any>(
-    plan: Q.DialectCompatibleNestedPlan<P, Dialect>
+export const makeExists = <D extends Profile>(profile: D): SubqueryApi<D>["exists"] =>
+  <P extends Q.Plan.Any>(
+    plan: Q.DialectCompatibleNestedPlan<P, D["dialect"]>
   ) => Q.makeExpression({
     runtime: true as boolean,
     dbType: profile.boolDb,
     nullability: "never",
-    dialect: dialectOf<P, Dialect>(plan, profile.dialect),
+    dialect: dialectOf<P, D["dialect"]>(plan, profile.dialect),
     kind: "scalar",
     dependencies: dependencies(plan)
   }, { kind: "exists", plan, visitQuery, requirementsVisitor })
 
-  const predicate = <L extends Expression.Any, P extends Q.Plan.Any, Node extends Ast.Any>(
-    left: L, plan: P, node: Node
-  ): Predicate<D, L, P, Node> => {
-    Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection)
-    const state = left[Expression.TypeId]
-    return Q.makeExpression({
-      runtime: true as boolean,
-      dbType: profile.boolDb,
-      nullability: "maybe",
-      dialect: dialectOf<P, Q.DialectOf<L>>(plan, state.dialect),
-      kind: state.kind,
-      dependencies: Q.mergeDependencies(state.dependencies, dependencies(plan))
-    }, node)
-  }
+type ToExpression<D extends Profile> = <L extends Q.ExpressionInput>(value: L) => Input<D, L>
 
-  const inSubquery = <L extends Q.ExpressionInput, P extends Q.Plan.Any>(
+const predicate = <D extends Profile, L extends Expression.Any, P extends Q.Plan.Any, Node extends Ast.Any>(
+  profile: D, left: L, plan: P, node: Node
+): Predicate<D, L, P, Node> => {
+  Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection)
+  const state = left[Expression.TypeId]
+  return Q.makeExpression({
+    runtime: true as boolean,
+    dbType: profile.boolDb,
+    nullability: "maybe",
+    dialect: dialectOf<P, Q.DialectOf<L>>(plan, state.dialect),
+    kind: state.kind,
+    dependencies: Q.mergeDependencies(state.dependencies, dependencies(plan))
+  }, node)
+}
+
+export const makeInSubquery = <D extends Profile>(
+  profile: D,
+  toExpression: ToExpression<D>
+): SubqueryApi<D>["inSubquery"] =>
+  <L extends Q.ExpressionInput, P extends Q.Plan.Any>(
     value: L, plan: Operand<D, L, P, "in">
   ) => {
     const left = toExpression(value)
-    return predicate<Input<D, L>, P, Ast.InSubqueryNode<Input<D, L>, P>>(left, plan, { kind: "inSubquery", left, plan, visitQuery, requirementsVisitor, rowBounds })
+    return predicate<D, Input<D, L>, P, Ast.InSubqueryNode<Input<D, L>, P>>(
+      profile, left, plan, { kind: "inSubquery", left, plan, visitQuery, requirementsVisitor, rowBounds }
+    )
   }
 
-  const quantified = <Kind extends "comparisonAny" | "comparisonAll">(kind: Kind) =>
-    <L extends Q.ExpressionInput, P extends Q.Plan.Any, Op extends QuantifiedComparisonOperator>(
-      value: L, plan: Operand<D, L, P, Op>, operator: Op
-    ) => {
-      const left = toExpression(value)
-      if (operator !== "eq" && operator !== "neq") {
-        assertInequality(left[Expression.TypeId].dbType)
-        assertInequality(Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection)[Expression.TypeId].dbType)
-      }
-      return predicate<Input<D, L>, P, Ast.QuantifiedComparisonNode<Kind, Op, Input<D, L>, P>>(
-        left, plan, { kind, operator, left, plan, visitQuery, requirementsVisitor, rowBounds }
-      )
+export const makeQuantified = <D extends Profile, Kind extends "comparisonAny" | "comparisonAll">(
+  profile: D,
+  toExpression: ToExpression<D>,
+  kind: Kind
+): Quantified<D, Kind> =>
+  <L extends Q.ExpressionInput, P extends Q.Plan.Any, Op extends QuantifiedComparisonOperator>(
+    value: L, plan: Operand<D, L, P, Op>, operator: Op
+  ) => {
+    const left = toExpression(value)
+    if (operator !== "eq" && operator !== "neq") {
+      assertInequality(left[Expression.TypeId].dbType)
+      assertInequality(Q.extractSingleSelectedExpressionRuntime(plan[RowSet.TypeId].selection)[Expression.TypeId].dbType)
     }
-
-  return { exists, inSubquery, compareAny: quantified("comparisonAny"), compareAll: quantified("comparisonAll") }
-}
+    return predicate<D, Input<D, L>, P, Ast.QuantifiedComparisonNode<Kind, Op, Input<D, L>, P>>(
+      profile, left, plan, { kind, operator, left, plan, visitQuery, requirementsVisitor, rowBounds }
+    )
+  }
