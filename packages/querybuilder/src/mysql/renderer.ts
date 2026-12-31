@@ -55,4 +55,4 @@ export const make = (options: MakeOptions = {}): Renderer =>
   makeWithState({ valueMappings: options.valueMappings })
 
 /** Shared built-in MySQL renderer instance. */
-export const mysql = make()
+export const mysql = /*#__PURE__*/ make()

@@ -2,7 +2,7 @@ import type * as Query from "../../internal/query/plan.js"
 import type * as Expression from "../../internal/scalar.js"
 import type * as Casing from "../../internal/casing.js"
 import { renderPlan } from "../../internal/sql-fragment.js"
-import { type Projection } from "../../internal/projections.js"
+import type { Projection } from "../../internal/projections.js"
 import { standardDialect } from "../dialect.js"
 
 export interface StandardRenderResult {

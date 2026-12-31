@@ -4,20 +4,20 @@ import { requiredJsonParent } from "../runtime/schema.js"
 import { renderJsonDocument, unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
 import { renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
-import { isJsonb, expressionDriverContext, renderAggregate, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderBinaryExpression, renderSubqueryExpressionPlan } from "./common-expression.js"
+import { expressionDriverContext, renderAggregate, renderWindow, numericOperators, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderBinaryExpression } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isArray } from "../datatypes/guards.js"
 
+import { isExpressionValue } from "../query/is-expression.js"
 import type * as Query from "../query/plan.js"
 import * as Expression from "../scalar.js"
 import * as Table from "../table-state.js"
-import * as QueryAst from "../query/ast.js"
+import type * as QueryAst from "../query/ast.js"
 import { isParameter } from "../parameter.js"
 import { sqlText, renderDbTypeName, type RenderState, type RenderValueContext, type SqlDialect } from "../dialect.js"
 import { renderPortableDatatypeCastType, renderPortableDatatypeDdlType } from "../datatypes/matrix.js"
 import * as ExpressionAst from "../expression-ast.js"
-import { renderWindowFrame } from "../window-renderer.js"
-import * as JsonPath from "../json/path.js"
+import type * as JsonPath from "../json/path.js"
 import { expectConflictClause } from "../query/mutations.js"
 import { expectDdlClauseKind, normalizeStatementFlag, normalizeStatementIdentifier } from "../query/statements.js"
 import {
@@ -45,9 +45,6 @@ const renderCastType = (
   const portableType = renderPortableDatatypeCastType(dialect.name, kind)
   if (portableType !== undefined) {
     return renderDbTypeName(portableType)
-  }
-  if (dialect.name !== "sqlite") {
-    return renderDbTypeName(kind)
   }
   switch (kind) {
     case "text":
@@ -127,20 +124,6 @@ const renderDdlExpression = (
   })
 }
 
-const renderSqliteMutationLimit = (
-  expression: Expression.Any,
-  state: RenderState,
-  dialect: SqlDialect
-): string => {
-  const ast = (expression as Expression.Any & {
-    readonly [ExpressionAst.TypeId]: ExpressionAst.Any
-  })[ExpressionAst.TypeId]
-  if (ast.kind === "literal" && typeof ast.value === "number" && Number.isInteger(ast.value) && ast.value >= 0) {
-    return String(ast.value)
-  }
-  return renderExpression(expression, state, dialect)
-}
-
 const renderColumnDefinition = (
   dialect: SqlDialect,
   state: RenderState,
@@ -202,13 +185,13 @@ const renderCreateTableSql = (
         if (option.deferrable || option.initiallyDeferred) {
           throw new Error("Unsupported sqlite primary key constraint options")
         }
-        definitions.push(`${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}primary key (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${option.deferrable ? ` deferrable${option.initiallyDeferred ? " initially deferred" : ""}` : ""}`)
+        definitions.push(`${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}primary key (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`)
         break
       case "unique":
         if (option.nullsNotDistinct || option.deferrable || option.initiallyDeferred) {
           throw new Error("Unsupported sqlite unique constraint options")
         }
-        definitions.push(`${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}unique${option.nullsNotDistinct ? " nulls not distinct" : ""} (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${option.deferrable ? ` deferrable${option.initiallyDeferred ? " initially deferred" : ""}` : ""}`)
+        definitions.push(`${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}unique (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`)
         break
       case "foreignKey": {
         const reference = typeof option.references === "function"
@@ -224,7 +207,7 @@ const renderCreateTableSql = (
           throw new Error("Unsupported sqlite check constraint options")
         }
         definitions.push(
-          `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} check (${renderDdlExpression(option.predicate, { ...state, casing: tableCasing, rowLocalColumns: true }, dialect)})${option.noInherit ? " no inherit" : ""}`
+          `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} check (${renderDdlExpression(option.predicate, { ...state, casing: tableCasing, rowLocalColumns: true }, dialect)})`
         )
         break
       case "index":
@@ -245,7 +228,7 @@ const renderCreateIndexSql = (
   const unique = normalizeStatementFlag(ddl.unique)
   const ifNotExists = normalizeStatementFlag(ddl.ifNotExists)
   const name = normalizeStatementIdentifier("createIndex", "option 'name'", ddl.name)
-  const maybeIfNotExists = (dialect.name === "postgres" || dialect.name === "sqlite") && ifNotExists ? " if not exists" : ""
+  const maybeIfNotExists = ifNotExists ? " if not exists" : ""
   const table = targetSource.source as Table.AnyTable
   const tableCasing = casingForTable(table, state)
   return `create${unique ? " unique" : ""} index${maybeIfNotExists} ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)} (${ddl.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`
@@ -261,16 +244,8 @@ const renderDropIndexSql = (
   const name = normalizeStatementIdentifier("dropIndex", "option 'name'", ddl.name)
   const table = targetSource.source as Table.AnyTable
   const tableCasing = casingForTable(table, state)
-  return dialect.name === "postgres" || dialect.name === "sqlite"
-    ? `drop index${ifExists ? " if exists" : ""} ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))}`
-    : `drop index ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)}`
+  return `drop index${ifExists ? " if exists" : ""} ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))}`
 }
-
-const isExpression = (value: unknown): value is Expression.Any =>
-  value !== null && typeof value === "object" && Expression.TypeId in value
-
-const isJsonExpression = (value: unknown): value is Expression.Any =>
-  isExpression(value) && isJsonDbType(value[Expression.TypeId].dbType)
 
 const renderSqliteJsonIndex = (index: number): string =>
   index >= 0 ? String(index) : `#${index}`
@@ -294,119 +269,35 @@ const renderSqliteJsonPathSegment = (segment: JsonPath.AnySegment | string | num
   return renderJsonPathSegment(segment)
 }
 
-const renderJsonPathStringLiteral = (
-  segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
-  renderSegment: (segment: JsonPath.AnySegment | string | number) => string = renderJsonPathSegment
-): string => {
-  let path = "$"
-  for (const segment of segments) {
-    path += renderSegment(segment)
-  }
-  return path
-}
-
 const renderSqliteJsonPath = (
   segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
   state: RenderState,
   dialect: SqlDialect
-): string => dialect.renderLiteral(renderJsonPathStringLiteral(segments, renderSqliteJsonPathSegment), state)
+): string => {
+  let path = "$"
+  for (const segment of segments) {
+    path += renderSqliteJsonPathSegment(segment)
+  }
+  return dialect.renderLiteral(path, state)
+}
 
 const isJsonArrayIndexSegment = (segment: JsonPath.AnySegment | string | number | undefined): boolean =>
   typeof segment === "number" || (typeof segment === "object" && segment !== null && segment.kind === "index")
-
-const renderSqliteJsonInsertPath = (
-  segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
-  insertAfter: boolean,
-  state: RenderState,
-  dialect: SqlDialect
-): string => {
-  if (!insertAfter || segments.length === 0) {
-    return renderSqliteJsonPath(segments, state, dialect)
-  }
-  const last = segments[segments.length - 1]
-  const nextSegments = segments.slice(0, -1)
-  if (typeof last === "number") {
-    return renderSqliteJsonPath([...nextSegments, last + 1], state, dialect)
-  }
-  if (typeof last === "object" && last !== null && last.kind === "index") {
-    return renderSqliteJsonPath([...nextSegments, { ...last, index: last.index + 1 }], state, dialect)
-  }
-  return renderSqliteJsonPath(segments, state, dialect)
-}
-
-const renderPostgresJsonPathArray = (
-  segments: ReadonlyArray<JsonPath.AnySegment | string | number>,
-  state: RenderState,
-  dialect: SqlDialect
-): string => `array[${segments.map((segment) => {
-  if (typeof segment === "string") {
-    return dialect.renderLiteral(segment, state)
-  }
-  if (typeof segment === "number") {
-    return dialect.renderLiteral(String(segment), state)
-  }
-  switch (segment.kind) {
-    case "key":
-      return dialect.renderLiteral(segment.key, state)
-    case "index":
-      return dialect.renderLiteral(String(segment.index), state)
-    default:
-      throw new Error("Postgres JSON traversal requires exact key/index segments")
-  }
-}).join(", ")}]`
-
-const renderPostgresTextLiteral = (
-  value: string,
-  state: RenderState,
-  dialect: SqlDialect
-): string => `cast(${dialect.renderLiteral(value, state)} as text)`
-
-const renderPostgresJsonAccessStep = (
-  segment: JsonPath.AnySegment,
-  textMode: boolean,
-  state: RenderState,
-  dialect: SqlDialect
-): string => {
-  switch (segment.kind) {
-    case "key":
-      return `${textMode ? "->>" : "->"} ${dialect.renderLiteral(segment.key, state)}`
-    case "index":
-      return `${textMode ? "->>" : "->"} ${dialect.renderLiteral(String(segment.index), state)}`
-    default:
-      throw new Error("Postgres exact JSON access requires key/index segments")
-  }
-}
-
-const renderPostgresJsonValue = (
-  value: unknown,
-  state: RenderState,
-  dialect: SqlDialect
-): string => {
-  if (!isExpression(value)) {
-    throw new Error("Expected a JSON expression")
-  }
-  const rendered = renderExpression(value, state, dialect)
-  return isJsonb(value[Expression.TypeId].dbType)
-    ? rendered
-    : `cast(${rendered} as jsonb)`
-}
 
 const renderJsonInputExpression = (
   expression: Expression.Any,
   state: RenderState,
   dialect: SqlDialect
 ): string => {
-  if (dialect.name === "sqlite") {
-    const ast = (expression as Expression.Any & {
-      readonly [ExpressionAst.TypeId]: ExpressionAst.Any
-    })[ExpressionAst.TypeId]
-    if (ast.kind === "literal" || ast.kind === "parameter") {
-      const json = ast.kind === "parameter" ? { ...ast.value, jsonValue: true } : JSON.stringify(ast.value)
-      return `json(${dialect.renderLiteral(json, state)})`
-    }
-    if (isJsonDbType(expression[Expression.TypeId].dbType)) {
-      return `json(${renderExpression(expression, state, dialect)})`
-    }
+  const ast = (expression as Expression.Any & {
+    readonly [ExpressionAst.TypeId]: ExpressionAst.Any
+  })[ExpressionAst.TypeId]
+  if (ast.kind === "literal" || ast.kind === "parameter") {
+    const json = ast.kind === "parameter" ? { ...ast.value, jsonValue: true } : JSON.stringify(ast.value)
+    return `json(${dialect.renderLiteral(json, state)})`
+  }
+  if (isJsonDbType(expression[Expression.TypeId].dbType)) {
+    return `json(${renderExpression(expression, state, dialect)})`
   }
   return renderJsonSelectSql(
     renderExpression(expression, state, dialect),
@@ -414,20 +305,13 @@ const renderJsonInputExpression = (
   )
 }
 
-const renderPostgresJsonKind = (
-  value: Expression.Any
-): "json" | "jsonb" => isJsonb(value[Expression.TypeId].dbType) ? "jsonb" : "json"
-
 const renderJsonOpaquePath = (
   value: unknown,
   state: RenderState,
   dialect: SqlDialect
 ): string => {
   if (isJsonPathValue(value)) {
-    const renderSegment = dialect.name === "sqlite"
-      ? renderSqliteJsonPathSegment
-      : renderJsonPathSegment
-    return dialect.renderLiteral(renderJsonPathStringLiteral(value.segments, renderSegment), state)
+    return renderSqliteJsonPath(value.segments, state, dialect)
   }
   if (typeof value === "string") {
     if (value.trim().length === 0) {
@@ -435,7 +319,7 @@ const renderJsonOpaquePath = (
     }
     return dialect.renderLiteral(value, state)
   }
-  if (isExpression(value)) {
+  if (isExpressionValue(value)) {
     const ast = (value as Expression.Any & {
       readonly [ExpressionAst.TypeId]: ExpressionAst.Any
     })[ExpressionAst.TypeId]
@@ -507,14 +391,6 @@ const renderJsonExpression = (
 
   const base = extractJsonBase(ast)
   const segments = extractJsonPathSegments(ast)
-  const exact = segments.every((segment) => segment.kind === "key" || segment.kind === "index")
-  const postgresExpressionKind = dialect.name === "postgres" && isJsonExpression(expression)
-    ? renderPostgresJsonKind(expression)
-    : undefined
-  const postgresBaseKind = dialect.name === "postgres" && isJsonExpression(base)
-    ? renderPostgresJsonKind(base)
-    : undefined
-
   switch (kind) {
     case "jsonGet":
     case "jsonPath":
@@ -524,40 +400,25 @@ const renderJsonExpression = (
     case "jsonPathText":
     case "jsonAccessText":
     case "jsonTraverseText": {
-      if (!isExpression(base) || segments.length === 0) {
+      if (!isExpressionValue(base) || segments.length === 0) {
         return undefined
       }
       const baseSql = renderExpression(base, state, dialect)
       const textMode = kind.endsWith("Text") || ast.text === true || ast.asText === true
-      if (dialect.name === "postgres") {
-        if (exact) {
-          return segments.length === 1
-            ? `(${baseSql} ${renderPostgresJsonAccessStep(segments[0]!, textMode, state, dialect)})`
-            : `(${baseSql} ${textMode ? "#>>" : "#>"} ${renderPostgresJsonPathArray(segments, state, dialect)})`
-        }
-        const jsonPathLiteral = dialect.renderLiteral(renderJsonPathStringLiteral(segments), state)
-        const queried = `jsonb_path_query_first(${renderPostgresJsonValue(base, state, dialect)}, ${jsonPathLiteral})`
-        return textMode ? `(${queried} #>> '{}')` : queried
-      }
-      if (dialect.name === "sqlite") {
-        const pathSql = renderSqliteJsonPath(segments, state, dialect)
-        if (!textMode) return `(${baseSql} -> ${pathSql})`
-        // json_extract exposes SQLite numbers, including 0/1 for booleans.
-        const args = `${baseSql}, ${pathSql}`
-        return `(case json_type(${args}) when 'true' then 'true' when 'false' then 'false' else cast(json_extract(${args}) as text) end)`
-      }
-      return undefined
+      const pathSql = renderSqliteJsonPath(segments, state, dialect)
+      if (!textMode) return `(${baseSql} -> ${pathSql})`
+      // json_extract exposes SQLite numbers, including 0/1 for booleans.
+      const args = `${baseSql}, ${pathSql}`
+      return `(case json_type(${args}) when 'true' then 'true' when 'false' then 'false' else cast(json_extract(${args}) as text) end)`
     }
     case "jsonHasKey":
     case "jsonKeyExists":
     case "jsonHasAnyKeys":
     case "jsonHasAllKeys": {
-      if (!isExpression(base)) {
+      if (!isExpressionValue(base)) {
         return undefined
       }
-      const baseSql = dialect.name === "postgres"
-        ? renderPostgresJsonValue(base, state, dialect)
-        : renderExpression(base, state, dialect)
+      const baseSql = renderExpression(base, state, dialect)
       const keys = extractJsonKeys(ast, segments)
       if (keys.length === 0) {
         return undefined
@@ -566,20 +427,8 @@ const renderJsonExpression = (
         throw new Error("json key predicates require string keys")
       }
       const keyNames = keys as readonly string[]
-      if (dialect.name === "postgres") {
-        if (kind === "jsonHasAnyKeys") {
-          return `(${baseSql} ?| array[${keyNames.map((key) => renderPostgresTextLiteral(key, state, dialect)).join(", ")}])`
-        }
-        if (kind === "jsonHasAllKeys") {
-          return `(${baseSql} ?& array[${keyNames.map((key) => renderPostgresTextLiteral(key, state, dialect)).join(", ")}])`
-        }
-        return `(${baseSql} ? ${renderPostgresTextLiteral(keyNames[0]!, state, dialect)})`
-      }
-      if (dialect.name === "sqlite") {
-        const checks = keyNames.map((segment) => `json_type(${baseSql}, ${renderSqliteJsonPath([segment], state, dialect)}) is not null`)
-        return `(case when ${baseSql} is null then null else ${checks.join(kind === "jsonHasAllKeys" ? " and " : " or ")} end)`
-      }
-      return undefined
+      const checks = keyNames.map((segment) => `json_type(${baseSql}, ${renderSqliteJsonPath([segment], state, dialect)}) is not null`)
+      return `(case when ${baseSql} is null then null else ${checks.join(kind === "jsonHasAllKeys" ? " and " : " or ")} end)`
     }
     case "jsonConcat":
     case "jsonMerge": {
@@ -587,16 +436,10 @@ const renderJsonExpression = (
       if (required !== dialect.name) {
         throw new Error(`JSON merge and concat require the ${required} renderer`)
       }
-      if (!isExpression(ast.left) || !isExpression(ast.right)) {
+      if (!isExpressionValue(ast.left) || !isExpressionValue(ast.right)) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        return `(${renderPostgresJsonValue(ast.left, state, dialect)} || ${renderPostgresJsonValue(ast.right, state, dialect)})`
-      }
-      if (dialect.name === "sqlite") {
-        return `json_patch(${renderJsonInputExpression(ast.left, state, dialect)}, ${renderJsonInputExpression(ast.right, state, dialect)})`
-      }
-      return undefined
+      return `json_patch(${renderJsonInputExpression(ast.left, state, dialect)}, ${renderJsonInputExpression(ast.right, state, dialect)})`
     }
     case "jsonBuildObject": {
       const entries = (ast as { readonly entries: readonly { readonly key: string; readonly value: Expression.Any }[] }).entries
@@ -604,200 +447,112 @@ const renderJsonExpression = (
         dialect.renderLiteral(entry.key, state),
         renderJsonInputExpression(entry.value, state, dialect)
       ])
-      if (dialect.name === "postgres") {
-        return `${postgresExpressionKind === "jsonb" ? "jsonb" : "json"}_build_object(${renderedEntries.join(", ")})`
-      }
-      if (dialect.name === "sqlite") {
-        return `json_object(${renderedEntries.join(", ")})`
-      }
-      return undefined
+      return `json_object(${renderedEntries.join(", ")})`
     }
     case "jsonBuildArray": {
       const values = (ast as { readonly values: readonly Expression.Any[] }).values
       const renderedValues = values.map((value) => renderJsonInputExpression(value, state, dialect)).join(", ")
-      if (dialect.name === "postgres") {
-        return `${postgresExpressionKind === "jsonb" ? "jsonb" : "json"}_build_array(${renderedValues})`
-      }
-      if (dialect.name === "sqlite") {
-        return `json_array(${renderedValues})`
-      }
-      return undefined
+      return `json_array(${renderedValues})`
     }
     case "jsonToJson":
-      if (!isExpression(base)) {
-        return undefined
-      }
-      if (dialect.name === "postgres") {
-        return `to_json(${renderJsonInputExpression(base, state, dialect)})`
-      }
-      if (dialect.name === "sqlite") {
-        return `json_quote(${renderJsonInputExpression(base, state, dialect)})`
-      }
-      return undefined
     case "jsonToJsonb":
-      if (!isExpression(base)) {
+      if (!isExpressionValue(base)) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        return `to_jsonb(${renderJsonInputExpression(base, state, dialect)})`
-      }
-      if (dialect.name === "sqlite") {
-        return `json_quote(${renderJsonInputExpression(base, state, dialect)})`
-      }
-      return undefined
-    case "jsonTypeOf":
-      if (!isExpression(base)) {
+      return `json_quote(${renderJsonInputExpression(base, state, dialect)})`
+    case "jsonTypeOf": {
+      if (!isExpressionValue(base)) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        const baseSql = renderExpression(base, state, dialect)
-        return `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof(${baseSql})`
-      }
-      if (dialect.name === "sqlite") {
-        const kind = `json_type(${renderExpression(base, state, dialect)})`
-        // Evaluate the operand once, including when it has bound parameters.
-        // The shared API returns JSON names, the dialect API returns native labels.
-        if (expression[Expression.TypeId].dbType.dialect !== "standard") return kind
-        return `(case ${kind}` +
-          " when 'integer' then 'number' when 'real' then 'number' when 'text' then 'string'" +
-          " when 'true' then 'boolean' when 'false' then 'boolean' when 'array' then 'array'" +
-          " when 'object' then 'object' when 'null' then 'null' end)"
-      }
-      return undefined
-    case "jsonLength":
-      if (!isExpression(base)) {
+      const kind = `json_type(${renderExpression(base, state, dialect)})`
+      // Evaluate the operand once, including when it has bound parameters.
+      // The shared API returns JSON names, the dialect API returns native labels.
+      if (expression[Expression.TypeId].dbType.dialect !== "standard") return kind
+      return `(case ${kind}` +
+        " when 'integer' then 'number' when 'real' then 'number' when 'text' then 'string'" +
+        " when 'true' then 'boolean' when 'false' then 'boolean' when 'array' then 'array'" +
+        " when 'object' then 'object' when 'null' then 'null' end)"
+    }
+    case "jsonLength": {
+      if (!isExpressionValue(base)) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        const baseSql = renderExpression(base, state, dialect)
-        const typeOf = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof`
-        const arrayLength = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_array_length`
-        const objectKeys = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_object_keys`
-        return `(case when ${typeOf}(${baseSql}) = 'array' then ${arrayLength}(${baseSql}) when ${typeOf}(${baseSql}) = 'object' then (select count(*)::int from ${objectKeys}(${baseSql})) else null end)`
+      if (segments.length > 0) {
+        return `json_array_length(${renderExpression(base, state, dialect)}, ${renderSqliteJsonPath(segments, state, dialect)})`
       }
-      if (dialect.name === "sqlite") {
-        if (segments.length > 0) {
-          return `json_array_length(${renderExpression(base, state, dialect)}, ${renderSqliteJsonPath(segments, state, dialect)})`
-        }
-        const renderBase = () => renderExpression(base, state, dialect)
-        return `(case when json_type(${renderBase()}) = 'array' then json_array_length(${renderBase()}) when json_type(${renderBase()}) = 'object' then (select count(*) from json_each(${renderBase()})) else null end)`
-      }
-      return undefined
-    case "jsonKeys":
-      if (!isExpression(base)) {
+      const renderBase = () => renderExpression(base, state, dialect)
+      return `(case when json_type(${renderBase()}) = 'array' then json_array_length(${renderBase()}) when json_type(${renderBase()}) = 'object' then (select count(*) from json_each(${renderBase()})) else null end)`
+    }
+    case "jsonKeys": {
+      if (!isExpressionValue(base)) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        const baseSql = renderExpression(base, state, dialect)
-        const typeOf = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_typeof`
-        const objectKeys = `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_object_keys`
-        return `(case when ${typeOf}(${baseSql}) = 'object' then array(select ${objectKeys}(${baseSql})) else null end)`
-      }
-      if (dialect.name === "sqlite") {
-        const renderBase = () => renderExpression(base, state, dialect)
-        return `(case when json_type(${renderBase()}) = 'object' then (select json_group_array(key) from json_each(${renderBase()})) else null end)`
-      }
-      return undefined
+      const renderBase = () => renderExpression(base, state, dialect)
+      return `(case when json_type(${renderBase()}) = 'object' then (select json_group_array(key) from json_each(${renderBase()})) else null end)`
+    }
     case "jsonStripNulls":
-      if (!isExpression(base)) {
+      if (!isExpressionValue(base)) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        return `${postgresBaseKind === "jsonb" ? "jsonb" : "json"}_strip_nulls(${renderExpression(base, state, dialect)})`
-      }
-      unsupportedJsonFeature(dialect, "jsonStripNulls")
-      return undefined
+      return unsupportedJsonFeature(dialect, "jsonStripNulls")
     case "jsonDelete":
     case "jsonDeletePath":
     case "jsonRemove": {
-      if (!isExpression(base) || segments.length === 0) {
+      if (!isExpressionValue(base) || segments.length === 0) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        const baseSql = renderPostgresJsonValue(base, state, dialect)
-        if (segments.length === 1 && (segments[0]!.kind === "key" || segments[0]!.kind === "index")) {
-          const segment = segments[0]!
-          return `(${baseSql} - ${segment.kind === "key"
-            ? dialect.renderLiteral(segment.key, state)
-            : dialect.renderLiteral(String(segment.index), state)})`
-        }
-        return `(${baseSql} #- ${renderPostgresJsonPathArray(segments, state, dialect)})`
-      }
-      if (dialect.name === "sqlite") {
-        return `json_remove(${renderExpression(base, state, dialect)}, ${renderSqliteJsonPath(segments, state, dialect)})`
-      }
-      return undefined
+      return `json_remove(${renderExpression(base, state, dialect)}, ${renderSqliteJsonPath(segments, state, dialect)})`
     }
     case "jsonSet":
     case "jsonInsert": {
-      if (!isExpression(base) || segments.length === 0) {
+      if (!isExpressionValue(base) || segments.length === 0) {
         return undefined
       }
       const nextValue = extractJsonValue(ast)
-      if (!isExpression(nextValue)) {
+      if (!isExpressionValue(nextValue)) {
         return undefined
       }
       const createMissing = ast.createMissing === true
       const insertAfter = ast.insertAfter === true
-      if (dialect.name === "postgres") {
-        const functionName = kind === "jsonInsert" ? "jsonb_insert" : "jsonb_set"
-        const extra =
-          kind === "jsonInsert"
-            ? `, ${insertAfter ? "true" : "false"}`
-            : `, ${createMissing ? "true" : "false"}`
-        return `${functionName}(${renderPostgresJsonValue(base, state, dialect)}, ${renderPostgresJsonPathArray(segments, state, dialect)}, ${renderPostgresJsonValue(nextValue, state, dialect)}${extra})`
+      if (kind === "jsonInsert" && isJsonArrayIndexSegment(segments[segments.length - 1])) {
+        unsupportedJsonFeature(dialect, insertAfter ? "jsonInsertAfter" : "jsonInsertArrayIndex")
       }
-      if (dialect.name === "sqlite") {
-        if (kind === "jsonInsert" && isJsonArrayIndexSegment(segments[segments.length - 1])) {
-          unsupportedJsonFeature(dialect, insertAfter ? "jsonInsertAfter" : "jsonInsertArrayIndex")
-        }
-        const functionName = kind === "jsonInsert" ? "json_insert" : createMissing ? "json_set" : "json_replace"
-        const document = renderExpression(base, state, dialect)
-        const path = renderSqliteJsonPath(segments, state, dialect)
-        const value = renderJsonInputExpression(nextValue, state, dialect)
-        const edit = (doc: string) => `${functionName}(${doc}, ${path}, ${value})`
-        if (segments.length === 1 || functionName === "json_replace") return edit(document)
-        const required = requiredJsonParent(base, segments)
-        if (!required) return edit(document)
-        const parent = renderSqliteJsonPath(segments.slice(0, required), state, dialect)
-        const guarded = (doc: string) =>
-          `(case when json_type(${doc}, ${parent}) is null then ${doc} else ${edit(doc)} end)`
-        const inline = dialect.renderLiteral === renderSqliteDdlLiteral || expression[Expression.TypeId].kind !== "scalar"
-        return renderJsonDocument(base, document, inline, guarded)
-      }
-      return undefined
+      const functionName = kind === "jsonInsert" ? "json_insert" : createMissing ? "json_set" : "json_replace"
+      const document = renderExpression(base, state, dialect)
+      const path = renderSqliteJsonPath(segments, state, dialect)
+      const value = renderJsonInputExpression(nextValue, state, dialect)
+      const edit = (doc: string) => `${functionName}(${doc}, ${path}, ${value})`
+      if (segments.length === 1 || functionName === "json_replace") return edit(document)
+      const required = requiredJsonParent(base, segments)
+      if (!required) return edit(document)
+      const parent = renderSqliteJsonPath(segments.slice(0, required), state, dialect)
+      const guarded = (doc: string) =>
+        `(case when json_type(${doc}, ${parent}) is null then ${doc} else ${edit(doc)} end)`
+      const inline = dialect.renderLiteral === renderSqliteDdlLiteral || expression[Expression.TypeId].kind !== "scalar"
+      return renderJsonDocument(base, document, inline, guarded)
     }
     case "jsonPathExists": {
-      if (!isExpression(base)) {
+      if (!isExpressionValue(base)) {
         return undefined
       }
       const path = ast.path ?? ast.query ?? ast.right
       if (path === undefined) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        return `(${renderPostgresJsonValue(base, state, dialect)} @? ${renderJsonOpaquePath(path, state, dialect)})`
-      }
-      if (dialect.name === "sqlite") {
-        const document = renderExpression(base, state, dialect)
-        const target = renderJsonOpaquePath(path, state, dialect)
-        const missingPath = isExpression(path) ? ` or ${target} is null` : ""
-        return `(case when ${document} is null${missingPath} then null else json_type(${document}, ${target}) is not null end)`
-      }
-      return undefined
+      const document = renderExpression(base, state, dialect)
+      const target = renderJsonOpaquePath(path, state, dialect)
+      const missingPath = isExpressionValue(path) ? ` or ${target} is null` : ""
+      return `(case when ${document} is null${missingPath} then null else json_type(${document}, ${target}) is not null end)`
     }
     case "jsonPathMatch": {
-      if (!isExpression(base)) {
+      if (!isExpressionValue(base)) {
         return undefined
       }
       const path = ast.path ?? ast.query ?? ast.right
       if (path === undefined) {
         return undefined
       }
-      if (dialect.name === "postgres") {
-        return `(${renderPostgresJsonValue(base, state, dialect)} @@ ${renderJsonOpaquePath(path, state, dialect)})`
-      }
-      unsupportedJsonFeature(dialect, "jsonPathMatch")
+      return unsupportedJsonFeature(dialect, "jsonPathMatch")
     }
   }
 
@@ -810,7 +565,7 @@ const renderMutationAssignment = (
   dialect: SqlDialect,
   targetTableName?: string
 ): string => {
-  const column = entry.tableName && dialect.name === "sqlite"
+  const column = entry.tableName
     ? `${dialect.quoteIdentifier(casedTableReferenceName(entry.tableName, state))}.${quoteColumn(entry.columnName, state, dialect, entry.tableName)}`
     : quoteColumn(entry.columnName, state, dialect, targetTableName)
   return `${column} = ${renderExpression(entry.value, state, dialect)}`
@@ -843,11 +598,6 @@ const renderJoinPredicatesForMutation = (
       : [renderExpression(join.on, state, dialect)]
   )
 
-const renderDeleteTargets = (
-  targets: readonly QueryAst.FromClause[],
-  dialect: SqlDialect
-): string => targets.map((target) => dialect.quoteIdentifier(target.tableName)).join(", ")
-
 const renderTransactionClause = (
   clause: QueryAst.TransactionClause,
   dialect: SqlDialect
@@ -876,7 +626,7 @@ const renderTransactionClause = (
   return "begin"
 }
 
-export const renderQueryAst = scopedQuery((ast, state, dialect) => {
+export const renderQueryAst = /*#__PURE__*/ scopedQuery((ast, state, dialect) => {
   let sql = ""
   let projections: readonly Projection[] = []
 
@@ -912,26 +662,20 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
         const updateValues = (conflict.values ?? []).map((entry) =>
           `${quoteColumn(entry.columnName, state, dialect, targetSource.tableName)} = ${renderExpression(entry.value, conflictValueState, dialect)}`
         ).join(", ")
-        if (dialect.name === "postgres" || dialect.name === "sqlite") {
-          const predicate = conflict.target?.kind === "columns" && conflict.target.where
-            ? " where " + (conflict.target.indexPredicate
-                ? renderDdlExpression(conflict.target.where, { ...targetCasingState, rowLocalColumns: true }, dialect)
-                : renderExpression(conflict.target.where, state, dialect))
-            : ""
-          const targetSql = conflict.target?.kind === "constraint"
-            ? ` on conflict on constraint ${dialect.quoteIdentifier(Casing.applyCategory(targetCasingState.casing, "constraints", conflict.target.name))}`
-            : conflict.target?.kind === "columns"
-              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${predicate}`
-              : " on conflict"
-          sql += targetSql
-          sql += conflict.action === "doNothing"
-            ? " do nothing"
-            : ` do update set ${updateValues}${conflict.where ? ` where ${renderExpression(conflict.where, conflictValueState, dialect)}` : ""}`
-        } else if (conflict.action === "doNothing") {
-          sql = sql.replace(/^insert/, "insert ignore")
-        } else {
-          sql += ` on duplicate key update ${updateValues}`
-        }
+        const predicate = conflict.target?.kind === "columns" && conflict.target.where
+          ? " where " + (conflict.target.indexPredicate
+              ? renderDdlExpression(conflict.target.where, { ...targetCasingState, rowLocalColumns: true }, dialect)
+              : renderExpression(conflict.target.where, state, dialect))
+          : ""
+        const targetSql = conflict.target?.kind === "constraint"
+          ? ` on conflict on constraint ${dialect.quoteIdentifier(Casing.applyCategory(targetCasingState.casing, "constraints", conflict.target.name))}`
+          : conflict.target?.kind === "columns"
+            ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${predicate}`
+            : " on conflict"
+        sql += targetSql
+        sql += conflict.action === "doNothing"
+          ? " do nothing"
+          : ` do update set ${updateValues}${conflict.where ? ` where ${renderExpression(conflict.where, conflictValueState, dialect)}` : ""}`
       }
       // SQLite resolves RETURNING against the original table name, even with AS.
       const returning = renderSelectionList(insertAst, returningState, dialect)
@@ -952,47 +696,20 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       }
       const assignments = updateAst.set!.map((entry) =>
         renderMutationAssignment(entry, state, dialect, targetSource.tableName)).join(", ")
-      if (dialect.name === "mysql") {
-        const modifiers = ""
-        const extraSources = renderFromSources(fromSources, state, dialect)
-        const joinSources = updateAst.joins.map((join) =>
-          join.kind === "full"
-            ? (() => {
-              throw new Error("Unsupported sqlite full join")
-            })()
-            : join.kind === "cross"
-              ? `cross join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)}`
-              : `${join.kind} join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)} on ${renderExpression(join.on!, state, dialect)}`
-        ).join(" ")
-        const targetList = [
-          ...targets.map((entry) =>
-            renderSourceReference(entry.source, entry.tableName, entry.baseTableName, state, dialect)
-          ),
-          ...(extraSources.length > 0 ? [extraSources] : [])
-        ].join(", ")
-        sql = `update${modifiers} ${targetList}${joinSources.length > 0 ? ` ${joinSources}` : ""} set ${assignments}`
-      } else {
-        sql = `update ${target} set ${assignments}`
-        const mutationSources = [
-          ...(fromSources.length > 0 ? [renderFromSources(fromSources, state, dialect)] : []),
-          ...(updateAst.joins.length > 0 ? [renderJoinSourcesForMutation(updateAst.joins, state, dialect)] : [])
-        ].filter((part) => part.length > 0)
-        if (mutationSources.length > 0) {
-          sql += ` from ${mutationSources.join(", ")}`
-        }
+      sql = `update ${target} set ${assignments}`
+      const mutationSources = [
+        ...(fromSources.length > 0 ? [renderFromSources(fromSources, state, dialect)] : []),
+        ...(updateAst.joins.length > 0 ? [renderJoinSourcesForMutation(updateAst.joins, state, dialect)] : [])
+      ].filter((part) => part.length > 0)
+      if (mutationSources.length > 0) {
+        sql += ` from ${mutationSources.join(", ")}`
       }
       const whereParts = [
-        ...(dialect.name === "postgres" || dialect.name === "sqlite" ? renderJoinPredicatesForMutation(updateAst.joins, state, dialect) : []),
+        ...renderJoinPredicatesForMutation(updateAst.joins, state, dialect),
         ...updateAst.where.map((entry: QueryAst.WhereClause) => renderExpression(entry.predicate, state, dialect))
       ]
       if (whereParts.length > 0) {
         sql += ` where ${whereParts.join(" and ")}`
-      }
-      if (dialect.name === "mysql" && updateAst.orderBy.length > 0) {
-        sql += ` order by ${updateAst.orderBy.map((entry: QueryAst.OrderByClause) => `${renderExpression(entry.value, state, dialect)} ${entry.direction}`).join(", ")}`
-      }
-      if (dialect.name === "mysql" && updateAst.limit) {
-        sql += ` limit ${renderSqliteMutationLimit(updateAst.limit, state, dialect)}`
       }
       const returning = renderSelectionList(updateAst, state, dialect)
       projections = returning.projections
@@ -1009,46 +726,13 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       if (targets.length > 1) {
         throw new Error("Unsupported sqlite multi-table delete")
       }
-      if (dialect.name === "mysql") {
-        const modifiers = ""
-        const hasJoinedSources = deleteAst.joins.length > 0 || targets.length > 1
-        const targetList = renderDeleteTargets(targets, dialect)
-        const fromSources = targets.map((entry) =>
-          renderSourceReference(entry.source, entry.tableName, entry.baseTableName, state, dialect)
-        ).join(", ")
-        const joinSources = deleteAst.joins.map((join) =>
-          join.kind === "full"
-            ? (() => {
-              throw new Error("Unsupported sqlite full join")
-            })()
-            : join.kind === "cross"
-              ? `cross join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)}`
-              : `${join.kind} join ${renderSourceReference(join.source, join.tableName, join.baseTableName, state, dialect)} on ${renderExpression(join.on!, state, dialect)}`
-        ).join(" ")
-        sql = hasJoinedSources
-          ? `delete${modifiers} ${targetList} from ${fromSources}${joinSources.length > 0 ? ` ${joinSources}` : ""}`
-          : `delete${modifiers} from ${fromSources}`
-      } else {
-        if (dialect.name === "sqlite" && deleteAst.joins.length > 0) {
-          throw new Error("Unsupported sqlite joined delete")
-        }
-        sql = `delete from ${target}`
-        if (deleteAst.joins.length > 0) {
-          sql += ` using ${renderJoinSourcesForMutation(deleteAst.joins, state, dialect)}`
-        }
+      if (deleteAst.joins.length > 0) {
+        throw new Error("Unsupported sqlite joined delete")
       }
-      const whereParts = [
-        ...(dialect.name === "postgres" ? renderJoinPredicatesForMutation(deleteAst.joins, state, dialect) : []),
-        ...deleteAst.where.map((entry: QueryAst.WhereClause) => renderExpression(entry.predicate, state, dialect))
-      ]
+      sql = `delete from ${target}`
+      const whereParts = deleteAst.where.map((entry: QueryAst.WhereClause) => renderExpression(entry.predicate, state, dialect))
       if (whereParts.length > 0) {
         sql += ` where ${whereParts.join(" and ")}`
-      }
-      if (dialect.name === "mysql" && deleteAst.orderBy.length > 0) {
-        sql += ` order by ${deleteAst.orderBy.map((entry: QueryAst.OrderByClause) => `${renderExpression(entry.value, state, dialect)} ${entry.direction}`).join(", ")}`
-      }
-      if (dialect.name === "mysql" && deleteAst.limit) {
-        sql += ` limit ${renderSqliteMutationLimit(deleteAst.limit, state, dialect)}`
       }
       const returning = renderSelectionList(deleteAst, state, dialect)
       projections = returning.projections
@@ -1057,42 +741,10 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       }
       break
     }
-    case "truncate": {
-      const truncateAst = ast as QueryAst.Ast<Record<string, unknown>, any, "truncate">
+    case "truncate":
       throw new Error("Unsupported sqlite truncate statement")
-      break
-    }
-    case "merge": {
-      if (dialect.name !== "postgres") {
-        throw new Error(`Unsupported merge statement for ${dialect.name}`)
-      }
-      const mergeAst = ast as QueryAst.Ast<Record<string, unknown>, any, "merge">
-      const targetSource = mergeAst.target!
-      const usingSource = mergeAst.using!
-      const merge = mergeAst.merge!
-      sql = `merge into ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)} using ${renderSourceReference(usingSource.source, usingSource.tableName, usingSource.baseTableName, state, dialect)} on ${renderExpression(merge.on, state, dialect)}`
-      if (merge.whenMatched) {
-        sql += " when matched"
-        if (merge.whenMatched.predicate) {
-          sql += ` and ${renderExpression(merge.whenMatched.predicate, state, dialect)}`
-        }
-        if (merge.whenMatched.kind === "delete") {
-          sql += " then delete"
-        } else {
-          sql += ` then update set ${merge.whenMatched.values.map((entry) =>
-            `${dialect.quoteIdentifier(entry.columnName)} = ${renderExpression(entry.value, state, dialect)}`
-          ).join(", ")}`
-        }
-      }
-      if (merge.whenNotMatched) {
-        sql += " when not matched"
-        if (merge.whenNotMatched.predicate) {
-          sql += ` and ${renderExpression(merge.whenNotMatched.predicate, state, dialect)}`
-        }
-        sql += ` then insert (${merge.whenNotMatched.values.map((entry) => dialect.quoteIdentifier(entry.columnName)).join(", ")}) values (${merge.whenNotMatched.values.map((entry) => renderExpression(entry.value, state, dialect)).join(", ")})`
-      }
-      break
-    }
+    case "merge":
+      throw new Error("Unsupported merge statement for sqlite")
     case "transaction":
     case "commit":
     case "rollback":
@@ -1187,14 +839,7 @@ export const renderSourceReference = (
     return `(${renderNestedQuery(derived.plan, state, dialect).sql}) as ${dialect.quoteIdentifier(derived.name)}`
   }
   if (typeof source === "object" && source !== null && "kind" in source && (source as { readonly kind?: string }).kind === "lateral") {
-    const lateral = source as unknown as {
-      readonly name: string
-      readonly plan: Query.Plan.Any
-    }
-    if (dialect.name === "sqlite") {
-      throw new Error("Unsupported sqlite lateral source")
-    }
-    return `lateral (${renderNestedQuery(lateral.plan, state, dialect).sql}) as ${dialect.quoteIdentifier(lateral.name)}`
+    throw new Error("Unsupported sqlite lateral source")
   }
   if (typeof source === "object" && source !== null && (source as { readonly kind?: string }).kind === "values") {
     const values = source as unknown as {
@@ -1211,28 +856,13 @@ export const renderSourceReference = (
     return renderUnnestRows(unnest.arrays, Object.keys(unnest.columns))
   }
   if (typeof source === "object" && source !== null && (source as { readonly kind?: string }).kind === "tableFunction") {
-    const tableFunction = source as unknown as {
-      readonly name: string
-      readonly columns: Record<string, Expression.Any>
-      readonly functionName: string
-      readonly args: readonly Expression.Any[]
-    }
-    if (dialect.name !== "postgres") {
-      throw new Error("Unsupported table function source for SQL rendering")
-    }
-    const functionName = renderFunctionName(tableFunction.functionName)
-    const columnNames = Object.keys(tableFunction.columns)
-    return `${functionName}(${tableFunction.args.map((arg) => renderExpression(arg, state, dialect)).join(", ")}) as ${dialect.quoteIdentifier(tableFunction.name)}(${columnNames.map((columnName) => dialect.quoteIdentifier(columnName)).join(", ")})`
+    throw new Error("Unsupported table function source for SQL rendering")
   }
   return renderPhysicalTable(source, tableName, baseTableName, state, dialect)
 }
 
 /**
- * Renders a scalar expression AST into SQL text.
- *
- * This is parameterized by a runtime dialect so the same expression walker can
- * be reused across dialect-specific renderers while still delegating quoting
- * and literal serialization to the concrete dialect implementation.
+ * Renders a scalar expression AST into SQLite text.
  */
 export const renderExpression = (
   expression: Expression.Any,
@@ -1247,111 +877,36 @@ export const renderExpression = (
     return jsonSql
   }
   const ast = rawAst as ExpressionAst.Any
-  const renderComparisonOperator = (operator: unknown): "=" | "<>" | "<" | "<=" | ">" | ">=" =>
-    ({
-      eq: "=",
-      neq: "<>",
-      lt: "<",
-      lte: "<=",
-      gt: ">",
-      gte: ">="
-    } as const)[operator as "eq" | "neq" | "lt" | "lte" | "gt" | "gte"]!
   switch (ast.kind) {
     case "cast":
       return `cast(${renderExpression(expectValueExpression("cast", ast.value), state, dialect)} as ${renderCastType(dialect, ast.target)})`
     case "function":
       return renderFunctionCall(ast.name, ast.args, state, dialect)
     case "add":
-      return renderBinaryExpression("add", "+", ast.left, ast.right, state, dialect)
     case "subtract":
-      return renderBinaryExpression("subtract", "-", ast.left, ast.right, state, dialect)
     case "multiply":
-      return renderBinaryExpression("multiply", "*", ast.left, ast.right, state, dialect)
     case "divide":
-      return renderBinaryExpression("divide", "/", ast.left, ast.right, state, dialect)
     case "modulo":
-      return renderBinaryExpression("modulo", "%", ast.left, ast.right, state, dialect)
+      return renderBinaryExpression(ast.kind, numericOperators[ast.kind], ast.left, ast.right, state, dialect)
     case "ilike": {
       const [left, right] = expectBinaryExpressions("ilike", ast.left, ast.right)
-      return dialect.name === "postgres"
-        ? `(${renderExpression(left, state, dialect)} ilike ${renderExpression(right, state, dialect)})`
-        : `(lower(${renderExpression(left, state, dialect)}) like lower(${renderExpression(right, state, dialect)}))`
+      return `(lower(${renderExpression(left, state, dialect)}) like lower(${renderExpression(right, state, dialect)}))`
     }
     case "regexMatch":
-      expectBinaryExpressions("regexMatch", ast.left, ast.right)
-      if (dialect.name === "sqlite") {
-        throw new Error("Unsupported sqlite regex operator")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(ast.left, state, dialect)} ~ ${renderExpression(ast.right, state, dialect)})`
-        : `(${renderExpression(ast.left, state, dialect)} regexp ${renderExpression(ast.right, state, dialect)})`
     case "regexIMatch":
-      expectBinaryExpressions("regexIMatch", ast.left, ast.right)
-      if (dialect.name === "sqlite") {
-        throw new Error("Unsupported sqlite regex operator")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(ast.left, state, dialect)} ~* ${renderExpression(ast.right, state, dialect)})`
-        : `(${renderExpression(ast.left, state, dialect)} regexp ${renderExpression(ast.right, state, dialect)})`
     case "regexNotMatch":
-      expectBinaryExpressions("regexNotMatch", ast.left, ast.right)
-      if (dialect.name === "sqlite") {
-        throw new Error("Unsupported sqlite regex operator")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(ast.left, state, dialect)} !~ ${renderExpression(ast.right, state, dialect)})`
-        : `(${renderExpression(ast.left, state, dialect)} not regexp ${renderExpression(ast.right, state, dialect)})`
     case "regexNotIMatch":
-      expectBinaryExpressions("regexNotIMatch", ast.left, ast.right)
-      if (dialect.name === "sqlite") {
-        throw new Error("Unsupported sqlite regex operator")
-      }
-      return dialect.name === "postgres"
-        ? `(${renderExpression(ast.left, state, dialect)} !~* ${renderExpression(ast.right, state, dialect)})`
-        : `(${renderExpression(ast.left, state, dialect)} not regexp ${renderExpression(ast.right, state, dialect)})`
+      expectBinaryExpressions(ast.kind, ast.left, ast.right)
+      throw new Error("Unsupported sqlite regex operator")
     case "isDistinctFrom":
       return renderBinaryExpression("isDistinctFrom", "is distinct from", ast.left, ast.right, state, dialect)
     case "isNotDistinctFrom":
       return renderBinaryExpression("isNotDistinctFrom", "is not distinct from", ast.left, ast.right, state, dialect)
-    case "contains": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("contains", ast.left, ast.right)
-      if (dialect.name === "postgres") {
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} @> ${right})`
-      }
+    case "contains":
+    case "containedBy":
+    case "overlaps":
+      expectBinaryExpressions(ast.kind, ast.left, ast.right)
       throw new Error("Unsupported container operator for SQL rendering")
-    }
-    case "containedBy": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("containedBy", ast.left, ast.right)
-      if (dialect.name === "postgres") {
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} <@ ${right})`
-      }
-      throw new Error("Unsupported container operator for SQL rendering")
-    }
-    case "overlaps": {
-      const [leftExpression, rightExpression] = expectBinaryExpressions("overlaps", ast.left, ast.right)
-      if (dialect.name === "postgres") {
-        const left = isJsonExpression(leftExpression)
-          ? renderPostgresJsonValue(leftExpression, state, dialect)
-          : renderExpression(leftExpression, state, dialect)
-        const right = isJsonExpression(rightExpression)
-          ? renderPostgresJsonValue(rightExpression, state, dialect)
-          : renderExpression(rightExpression, state, dialect)
-        return `(${left} && ${right})`
-      }
-      throw new Error("Unsupported container operator for SQL rendering")
-    }
     case "sum":
     case "avg":
       return renderAggregate(ast.kind, [renderExpression(ast.value, state, dialect)], ast.modifiers, state, dialect)
@@ -1361,70 +916,12 @@ export const renderExpression = (
       return `round(${renderExpression(expectValueExpression("round", ast.value), state, dialect)})`
     case "negate":
       return `(-${renderExpression(expectValueExpression("negate", ast.value), state, dialect)})`
-    case "comparisonAny": {
-      const left = expectValueExpression("compareAny", ast.left)
-      const operator = renderComparisonOperator(ast.operator)
-      if (dialect.name === "sqlite") {
-        throw new Error("Unsupported sqlite quantified comparison")
-      }
-      return `(${renderExpression(left, state, dialect)} ${operator} any (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
-    }
-    case "comparisonAll": {
-      const left = expectValueExpression("compareAll", ast.left)
-      const operator = renderComparisonOperator(ast.operator)
-      if (dialect.name === "sqlite") {
-        throw new Error("Unsupported sqlite quantified comparison")
-      }
-      return `(${renderExpression(left, state, dialect)} ${operator} all (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
-    }
-    case "window": {
-      const partitionBy = ast.partitionBy as readonly Expression.Any[]
-      const orderBy = ast.orderBy as readonly {
-        readonly value: Expression.Any
-        readonly direction: string
-      }[]
-      const renderSpecification = (): string => {
-        const clauses: string[] = []
-        if (partitionBy.length > 0) {
-          clauses.push(`partition by ${partitionBy.map((value) => renderExpression(value, state, dialect)).join(", ")}`)
-        }
-        if (orderBy.length > 0) {
-          clauses.push(`order by ${orderBy.map((entry) =>
-            `${renderExpression(entry.value, state, dialect)} ${entry.direction}`
-          ).join(", ")}`)
-        }
-        if (ast.frame !== undefined) {
-          clauses.push(renderWindowFrame(ast.frame))
-        }
-        return clauses.join(" ")
-      }
-      switch (ast.function) {
-        case "rowNumber":
-          return `row_number() over (${renderSpecification()})`
-        case "rank":
-          return `rank() over (${renderSpecification()})`
-        case "denseRank":
-          return `dense_rank() over (${renderSpecification()})`
-        case "over":
-          return `${renderExpression(ast.value as Expression.Any, state, dialect)} over (${renderSpecification()})`
-        case "lag":
-        case "lead": {
-          const args = [renderExpression(ast.value as Expression.Any, state, dialect)]
-          if (ast.offset !== undefined) {
-            args.push(renderExpression(ast.offset, state, dialect))
-          }
-          if (ast.defaultValue !== undefined) {
-            args.push(renderExpression(ast.defaultValue, state, dialect))
-          }
-          return `${ast.function}(${args.join(", ")}) over (${renderSpecification()})`
-        }
-        case "firstValue":
-          return `first_value(${renderExpression(ast.value as Expression.Any, state, dialect)}) over (${renderSpecification()})`
-        case "lastValue":
-          return `last_value(${renderExpression(ast.value as Expression.Any, state, dialect)}) over (${renderSpecification()})`
-      }
-      break
-    }
+    case "comparisonAny":
+    case "comparisonAll":
+      expectValueExpression(ast.kind, ast.left)
+      throw new Error("Unsupported sqlite quantified comparison")
+    case "window":
+      return renderWindow(ast, state, dialect)
   }
   return renderCommonExpression(expression, state, dialect)
 }

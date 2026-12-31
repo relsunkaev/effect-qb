@@ -3,15 +3,20 @@ import { renderProjectedExpression } from "./common-query.js"
 import * as Casing from "../casing.js"
 import type { AnyColumnDefinition } from "../column-state.js"
 import * as Query from "../query/plan.js"
+import { isExpressionValue } from "../query/is-expression.js"
 import { renderNestedQuery } from "./query-scope.js"
 import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
 import type { RenderState, SqlDialect } from "../dialect.js"
+import { renderWindowFrame } from "../window-renderer.js"
 import { renderCustomSql } from "../custom-sql-renderer.js"
 import { assertInsertColumn } from "../query/mutations.js"
 import { quoteColumn, casedTableReferenceName, stateWithTableCasing } from "./source-context.js"
 import { isDomain } from "../datatypes/guards.js"
 import { isJsonDbType } from "../runtime/driver-value-mapping.js"
+
+export const isJsonExpression = (value: unknown): value is Expression.Any =>
+  isExpressionValue(value) && isJsonDbType(value[Expression.TypeId].dbType)
 
 export const isJsonb = (dbType: Expression.DbType.Any): boolean =>
   isDomain(dbType) ? isJsonb(dbType.base)
@@ -27,6 +32,9 @@ export const expectBinaryExpressions = (
   left: unknown,
   right: unknown
 ): readonly [Expression.Any, Expression.Any] => [left as Expression.Any, right as Expression.Any]
+
+export const numericOperators = { add: "+", subtract: "-", multiply: "*", divide: "/", modulo: "%" }
+export const comparisonOperators = { eq: "=", neq: "<>", lt: "<", lte: "<=", gt: ">", gte: ">=" }
 
 export const renderBinaryExpression = (
   functionName: string,
@@ -70,6 +78,58 @@ export const renderAggregate = (
     }).join(", ")
   }
   return sql + ")" + renderFilter(modifiers, state, dialect)
+}
+
+/** Arguments bind before PARTITION BY, ORDER BY, and the frame. */
+export const renderWindow = (
+  ast: ExpressionAst.WindowNode,
+  state: RenderState,
+  dialect: SqlDialect,
+  argument: (value: Expression.Any, role: "value" | "offset" | "default") => string =
+    value => dialect.renderExpression(value, state, dialect)
+): string => {
+  let call: string
+  switch (ast.function) {
+    case "rowNumber":
+      call = "row_number()"
+      break
+    case "rank":
+      call = "rank()"
+      break
+    case "denseRank":
+      call = "dense_rank()"
+      break
+    case "over":
+      call = argument(ast.value!, "value")
+      break
+    case "lag":
+    case "lead": {
+      const args = [argument(ast.value!, "value")]
+      if (ast.offset !== undefined) args.push(argument(ast.offset, "offset"))
+      if (ast.defaultValue !== undefined) args.push(argument(ast.defaultValue, "default"))
+      call = `${ast.function}(${args.join(", ")})`
+      break
+    }
+    case "firstValue":
+      call = `first_value(${argument(ast.value!, "value")})`
+      break
+    case "lastValue":
+      call = `last_value(${argument(ast.value!, "value")})`
+      break
+    default:
+      throw new Error("Unsupported expression for SQL rendering")
+  }
+  const clauses: string[] = []
+  if (ast.partitionBy.length > 0) {
+    clauses.push(`partition by ${ast.partitionBy.map(value => dialect.renderExpression(value, state, dialect)).join(", ")}`)
+  }
+  if (ast.orderBy.length > 0) {
+    clauses.push(`order by ${ast.orderBy.map(entry =>
+      `${dialect.renderExpression(entry.value, state, dialect)} ${entry.direction}`
+    ).join(", ")}`)
+  }
+  if (ast.frame !== undefined) clauses.push(renderWindowFrame(ast.frame))
+  return `${call} over (${clauses.join(" ")})`
 }
 
 export const renderFilter = (
@@ -161,17 +221,12 @@ export const renderCommonExpression = (
       }
       return renderCustomSql(ast, state, dialect, dialect.renderExpression)
     case "eq":
-      return renderBinaryExpression("eq", "=", ast.left, ast.right, state, dialect)
     case "neq":
-      return renderBinaryExpression("neq", "<>", ast.left, ast.right, state, dialect)
     case "lt":
-      return renderBinaryExpression("lt", "<", ast.left, ast.right, state, dialect)
     case "lte":
-      return renderBinaryExpression("lte", "<=", ast.left, ast.right, state, dialect)
     case "gt":
-      return renderBinaryExpression("gt", ">", ast.left, ast.right, state, dialect)
     case "gte":
-      return renderBinaryExpression("gte", ">=", ast.left, ast.right, state, dialect)
+      return renderBinaryExpression(ast.kind, comparisonOperators[ast.kind], ast.left, ast.right, state, dialect)
     case "like":
       return renderBinaryExpression("like", "like", ast.left, ast.right, state, dialect)
     case "isNull":

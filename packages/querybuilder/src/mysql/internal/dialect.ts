@@ -8,7 +8,7 @@ const quoteIdentifier = quoteBacktickIdentifier
 export const mysqlDialect: SqlDialect<"mysql"> = {
   name: "mysql",
   quoteIdentifier,
-  renderLiteral: boundLiteral("mysql"),
+  renderLiteral: /*#__PURE__*/ boundLiteral("mysql"),
   renderTableReference(tableName, baseTableName, schemaName) {
     const renderedBase = schemaName && schemaName !== "public"
       ? `${quoteIdentifier(schemaName)}.${quoteIdentifier(baseTableName)}`

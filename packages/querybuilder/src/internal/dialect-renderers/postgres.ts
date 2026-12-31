@@ -2,27 +2,26 @@
 import { renderJsonDocument, unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
 import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource, validateGrouping } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
-import { isJsonb, renderBinaryExpression, expressionDriverContext, renderAggregate, renderFilter, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
+import { isJsonb, renderBinaryExpression, isJsonExpression, expressionDriverContext, renderAggregate, renderWindow, numericOperators, comparisonOperators, renderFilter, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
 import { renderPhysicalTable, casingForTable, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
 import { isDomain, isArray, hasSubtype } from "../datatypes/guards.js"
 
+import { isExpressionValue } from "../query/is-expression.js"
 import type * as Query from "../query/plan.js"
 import * as Expression from "../scalar.js"
 import * as Table from "../table-state.js"
-import * as QueryAst from "../query/ast.js"
+import type * as QueryAst from "../query/ast.js"
 import { equivalentFragments } from "../sql-fragment.js"
 import { isParameter } from "../parameter.js"
 import { sqlText, renderDbTypeName, type RenderState, type RenderValueContext, type SqlDialect } from "../dialect.js"
 import { renderPortableDatatypeCastType, renderPortableDatatypeDdlType } from "../datatypes/matrix.js"
 import { postgresColumnType, postgresParameterType } from "../datatypes/postgres-type.js"
 import * as ExpressionAst from "../expression-ast.js"
-import { renderWindowFrame } from "../window-renderer.js"
-import * as JsonPath from "../json/path.js"
+import type * as JsonPath from "../json/path.js"
 import { renderSelectLockMode } from "../query/modifiers.js"
 import { conflictConstraintName, expectConflictClause } from "../query/mutations.js"
 import { expectDdlClauseKind, expectTruncateClause, normalizeStatementFlag, normalizeStatementIdentifier, renderTransactionIsolationLevel } from "../query/statements.js"
 import {
-  isJsonDbType,
   postgresMappedArrayElement,
   type PostgresArrayMapping,
   postgresArrayMapper,
@@ -261,12 +260,6 @@ const renderDropIndexSql = (
   return `drop index ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSource(targetSource, state, dialect)}`
 }
 
-const isExpression = (value: unknown): value is Expression.Any =>
-  value !== null && typeof value === "object" && Expression.TypeId in value
-
-const isJsonExpression = (value: unknown): value is Expression.Any =>
-  isExpression(value) && isJsonDbType(value[Expression.TypeId].dbType)
-
 const renderNumericExpression = (
   expression: Expression.Any,
   state: RenderState,
@@ -282,7 +275,6 @@ const renderNumericExpression = (
     : rendered
 }
 
-const numericOperators = { add: "+", subtract: "-", multiply: "*", divide: "/", modulo: "%" }
 const regexOperators = { regexMatch: "~", regexIMatch: "~*", regexNotMatch: "!~", regexNotIMatch: "!~*" }
 const containerOperators = { contains: "@>", containedBy: "<@", overlaps: "&&" }
 
@@ -390,7 +382,7 @@ const renderPostgresJsonValue = (
   state: RenderState,
   dialect: SqlDialect
 ): string => {
-  if (!isExpression(value)) {
+  if (!isExpressionValue(value)) {
     throw new Error("Expected a JSON expression")
   }
   const ast = (value as Expression.Any & {
@@ -447,7 +439,7 @@ const renderJsonOpaquePath = (
     }
     return dialect.renderLiteral(value, state)
   }
-  if (isExpression(value)) {
+  if (isExpressionValue(value)) {
     const ast = (value as Expression.Any & {
       readonly [ExpressionAst.TypeId]: ExpressionAst.Any
     })[ExpressionAst.TypeId]
@@ -535,7 +527,7 @@ const renderJsonExpression = (
     case "jsonPathText":
     case "jsonAccessText":
     case "jsonTraverseText": {
-      if (!isExpression(base) || segments.length === 0) {
+      if (!isExpressionValue(base) || segments.length === 0) {
         return undefined
       }
       const baseSql = renderExpression(base, state, dialect)
@@ -556,7 +548,7 @@ const renderJsonExpression = (
     case "jsonKeyExists":
     case "jsonHasAnyKeys":
     case "jsonHasAllKeys": {
-      if (!isExpression(base)) {
+      if (!isExpressionValue(base)) {
         return undefined
       }
       const baseSql = dialect.name === "postgres"
@@ -586,7 +578,7 @@ const renderJsonExpression = (
       if (required !== dialect.name) {
         throw new Error(`JSON merge and concat require the ${required} renderer`)
       }
-      if (!isExpression(ast.left) || !isExpression(ast.right)) {
+      if (!isExpressionValue(ast.left) || !isExpressionValue(ast.right)) {
         return undefined
       }
       if (dialect.name === "postgres") {
@@ -615,7 +607,7 @@ const renderJsonExpression = (
     }
     case "jsonToJson":
     case "jsonToJsonb": {
-      if (!isExpression(base) || dialect.name !== "postgres") return undefined
+      if (!isExpressionValue(base) || dialect.name !== "postgres") return undefined
       const fn = kind === "jsonToJsonb" ? "to_jsonb" : "to_json"
       return `${fn}(${renderJsonInputExpression(base, state, dialect)})`
     }
@@ -623,7 +615,7 @@ const renderJsonExpression = (
     case "jsonLength":
     case "jsonKeys":
     case "jsonStripNulls": {
-      if (!isExpression(base)) return undefined
+      if (!isExpressionValue(base)) return undefined
       if (dialect.name !== "postgres") {
         if (kind === "jsonStripNulls") unsupportedJsonFeature(dialect, kind)
         return undefined
@@ -642,7 +634,7 @@ const renderJsonExpression = (
     case "jsonDelete":
     case "jsonDeletePath":
     case "jsonRemove": {
-      if (!isExpression(base) || segments.length === 0) {
+      if (!isExpressionValue(base) || segments.length === 0) {
         return undefined
       }
       if (dialect.name === "postgres") {
@@ -659,11 +651,11 @@ const renderJsonExpression = (
     }
     case "jsonSet":
     case "jsonInsert": {
-      if (!isExpression(base) || segments.length === 0) {
+      if (!isExpressionValue(base) || segments.length === 0) {
         return undefined
       }
       const nextValue = extractJsonValue(ast)
-      if (!isExpression(nextValue)) {
+      if (!isExpressionValue(nextValue)) {
         return undefined
       }
       const createMissing = ast.createMissing === true
@@ -688,7 +680,7 @@ const renderJsonExpression = (
     }
     case "jsonPathExists":
     case "jsonPathMatch": {
-      if (!isExpression(base)) return undefined
+      if (!isExpressionValue(base)) return undefined
       const path = ast.path ?? ast.query ?? ast.right
       if (path === undefined) return undefined
       if (dialect.name !== "postgres") {
@@ -750,7 +742,7 @@ const renderTransactionClause = (
   return "start transaction"
 }
 
-export const renderQueryAst = scopedQuery((ast, state, dialect) => {
+export const renderQueryAst = /*#__PURE__*/ scopedQuery((ast, state, dialect) => {
   let sql = ""
 
   switch (ast.kind) {
@@ -1174,15 +1166,6 @@ const renderExpressionSql = (
     }
     return mapArray(renderExpressionSql(expression, state, dialect), mapArrayItem)
   }
-  const renderComparisonOperator = (operator: unknown): "=" | "<>" | "<" | "<=" | ">" | ">=" =>
-    ({
-      eq: "=",
-      neq: "<>",
-      lt: "<",
-      lte: "<=",
-      gt: ">",
-      gte: ">="
-    } as const)[operator as "eq" | "neq" | "lt" | "lte" | "gt" | "gte"]!
   const renderCollation = (collation: unknown): string => {
     return (collation as readonly string[]).map((segment) => dialect.quoteIdentifier(segment)).join(".")
   }
@@ -1278,70 +1261,27 @@ const renderExpressionSql = (
     case "comparisonAny":
     case "comparisonAll": {
       const quantifier = ast.kind === "comparisonAny" ? "any" : "all"
-      const operator = renderComparisonOperator(ast.operator)
+      const operator = comparisonOperators[ast.operator]
       if (dialect.name === "standard") {
         throw new Error("Unsupported standard quantified comparison")
       }
       return `(${renderExpression(ast.left, state, dialect)} ${operator} ${quantifier} (${renderSubqueryExpressionPlan(ast.plan, state, dialect)}))`
     }
-    case "window": {
-      const argument = (value: Expression.Any) => mapArrayItem
-        ? renderExpressionSql(value, state, dialect, mapArrayItem)
-        : renderExpression(value, state, dialect)
-      const partitionBy = ast.partitionBy as readonly Expression.Any[]
-      const orderBy = ast.orderBy as readonly {
-        readonly value: Expression.Any
-        readonly direction: string
-      }[]
-      const renderSpecification = (): string => {
-        const clauses: string[] = []
-        if (partitionBy.length > 0) {
-          clauses.push(`partition by ${partitionBy.map((value) => renderExpression(value, state, dialect)).join(", ")}`)
-        }
-        if (orderBy.length > 0) {
-          clauses.push(`order by ${orderBy.map((entry) =>
-            `${renderExpression(entry.value, state, dialect)} ${entry.direction}`
-          ).join(", ")}`)
-        }
-        if (ast.frame !== undefined) {
-          clauses.push(renderWindowFrame(ast.frame))
-        }
-        return clauses.join(" ")
-      }
-      switch (ast.function) {
-        case "rowNumber":
-          return `row_number() over (${renderSpecification()})`
-        case "rank":
-          return `rank() over (${renderSpecification()})`
-        case "denseRank":
-          return `dense_rank() over (${renderSpecification()})`
-        case "over":
-          return `${argument(ast.value as Expression.Any)} over (${renderSpecification()})`
-        case "lag":
-        case "lead": {
-          const args = [argument(ast.value as Expression.Any)]
-          if (ast.offset !== undefined) {
-            args.push(renderExpression(ast.offset, state, dialect))
+    case "window":
+      return renderWindow(ast, state, dialect, (value, role) => {
+        if (role === "offset") return renderExpression(value, state, dialect)
+        if (role === "default") {
+          const node = expressionNode(value)
+          const db = value[Expression.TypeId].dbType
+          if (node.kind === "literal" && !node.encodingFailure && arrayElement(db) && !postgresMappedArrayElement(db)) {
+            const context = expressionDriverContext(value, state, dialect)
+            const bind = mapArrayItem ? bindArray : bindWindowArray
+            const sql = bind(toDriverValue(node.value, context), db, state, dialect)
+            return mapArrayItem ? mapArray(sql, mapArrayItem) : sql
           }
-          if (ast.defaultValue !== undefined) {
-            const node = expressionNode(ast.defaultValue)
-            const db = ast.defaultValue[Expression.TypeId].dbType
-            if (node.kind === "literal" && !node.encodingFailure && arrayElement(db) && !postgresMappedArrayElement(db)) {
-              const context = expressionDriverContext(ast.defaultValue, state, dialect)
-              const bind = mapArrayItem ? bindArray : bindWindowArray
-              const sql = bind(toDriverValue(node.value, context), db, state, dialect)
-              args.push(mapArrayItem ? mapArray(sql, mapArrayItem) : sql)
-            } else args.push(argument(ast.defaultValue))
-          }
-          return `${ast.function}(${args.join(", ")}) over (${renderSpecification()})`
         }
-        case "firstValue":
-          return `first_value(${argument(ast.value as Expression.Any)}) over (${renderSpecification()})`
-        case "lastValue":
-          return `last_value(${argument(ast.value as Expression.Any)}) over (${renderSpecification()})`
-      }
-      break
-    }
+        return mapArrayItem ? renderExpressionSql(value, state, dialect, mapArrayItem) : renderExpression(value, state, dialect)
+      })
   }
   return renderCommonExpression(expression, state, dialect)
 }

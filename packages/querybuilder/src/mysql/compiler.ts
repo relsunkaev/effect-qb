@@ -11,5 +11,5 @@ export {
   type CompileError
 } from "../internal/compiler.js"
 
-export const compile: ReturnType<typeof make<"mysql">> = make(mysql)
-export const compileEffect: ReturnType<typeof effect<"mysql">> = effect<"mysql">(compile)
+export const compile: ReturnType<typeof make<"mysql">> = /*#__PURE__*/ make(mysql)
+export const compileEffect: ReturnType<typeof effect<"mysql">> = /*#__PURE__*/ effect<"mysql">(compile)

@@ -55,4 +55,4 @@ export const make = (options: MakeOptions = {}): Renderer =>
   makeWithState({ valueMappings: options.valueMappings })
 
 /** Shared built-in Postgres renderer instance. */
-export const postgres = make()
+export const postgres = /*#__PURE__*/ make()

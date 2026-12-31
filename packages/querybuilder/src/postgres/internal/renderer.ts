@@ -4,7 +4,7 @@ import type * as Casing from "../../internal/casing.js"
 import { renderPostgresDdlLiteral } from "../../internal/dialect-renderers/postgres.js"
 import { renderPlan } from "../../internal/sql-fragment.js"
 import { postgresDialect } from "./dialect.js"
-import { type Projection } from "../../internal/projections.js"
+import type { Projection } from "../../internal/projections.js"
 
 /**
  * Minimal rendered-query payload produced by the built-in Postgres renderer.

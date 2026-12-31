@@ -3,7 +3,7 @@ import { analyze } from "./query/analysis.js"
 import { assertComplete } from "./query/completeness.js"
 import { assertBound, templateAnalysis } from "./parameter.js"
 import { supportsFeature, supportsStandardFeature, UnsupportedCapabilityError } from "./query/requirements.js"
-import * as Expression from "./scalar.js"
+import type * as Expression from "./scalar.js"
 import { flattenSelection, type Projection, validateProjections } from "./projections.js"
 
 /** Symbol used to attach rendered-query phantom row metadata. */
@@ -63,10 +63,11 @@ const projectionPathKey = (path: readonly string[]): string => JSON.stringify(pa
 
 const formatProjectionPath = (path: readonly string[]): string => path.join(".")
 
-const validateProjectionPathsMatchSelection = (
+const validateCustomProjections = (
   plan: Query.Plan.Any,
   projections: readonly Projection[]
 ): void => {
+  validateProjections(projections)
   const expected = flattenSelection(Query.getAst(plan).select as Record<string, unknown>)
   const expectedPaths = new Set(expected.map((projection) => projectionPathKey(projection.path)))
   const actualPaths = new Set(projections.map((projection) => projectionPathKey(projection.path)))
@@ -93,7 +94,7 @@ export function make<Dialect extends string>(
   dialect: Dialect,
   render: CustomRender<Dialect>
 ): Renderer<Dialect> {
-  return makeRenderer(dialect, render, true)
+  return makeRenderer(dialect, render, validateCustomProjections)
 }
 
 /** Internal renderer factory for built-in renderers that derive projections from typed plans. */
@@ -105,13 +106,13 @@ export function makeTrusted<Dialect extends string>(
   dialect: Dialect,
   render: CustomRender<Dialect>
 ): Renderer<Dialect> {
-  return makeRenderer(dialect, render, false)
+  return makeRenderer(dialect, render)
 }
 
 const makeRenderer = <Dialect extends string>(
   dialect: Dialect,
   render: CustomRender<Dialect>,
-  validate: boolean
+  validate?: typeof validateCustomProjections
 ): Renderer<Dialect> => {
   if (typeof render !== "function") {
     throw new Error(`Renderer.make requires an explicit render implementation for dialect: ${dialect}`)
@@ -141,10 +142,7 @@ const makeRenderer = <Dialect extends string>(
       assertBound(plan, rendered.params)
       if (incompatible) throw new UnsupportedCapabilityError(dialect, "dialect")
       const projections = rendered.projections ?? []
-      if (validate) {
-        validateProjections(projections)
-        validateProjectionPathsMatchSelection(plan as Query.Plan.Any, projections)
-      }
+      validate?.(plan as Query.Plan.Any, projections)
       return {
         sql: rendered.sql,
         params: rendered.params ?? [],

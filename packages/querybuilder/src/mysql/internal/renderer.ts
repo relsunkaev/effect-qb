@@ -3,7 +3,7 @@ import type * as Expression from "../../internal/scalar.js"
 import type * as Casing from "../../internal/casing.js"
 import { renderPlan } from "../../internal/sql-fragment.js"
 import { mysqlDialect } from "./dialect.js"
-import { type Projection } from "../../internal/projections.js"
+import type { Projection } from "../../internal/projections.js"
 
 /**
  * Internal rendered-query payload produced by the built-in MySQL renderer.

@@ -55,4 +55,4 @@ export const make = (options: MakeOptions = {}): Renderer =>
   makeWithState({ valueMappings: options.valueMappings })
 
 /** Shared built-in SQLite renderer instance. */
-export const sqlite = make()
+export const sqlite = /*#__PURE__*/ make()
