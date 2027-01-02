@@ -154,7 +154,8 @@ const bindParameters = (
   for (const name of Object.keys(input)) {
     if (!parameters.has(name)) throw new ParameterEncodingError(name, "unexpected")
   }
-  const params = copyParameters(template)
+  // Each slot replaces at least one position. Equal counts leave no constants to copy.
+  const params = slots.length === template.length ? new Array<unknown>(template.length) : copyParameters(template)
   for (const { name, encode, sql, json } of slots) {
     if (!Object.hasOwn(input, name)) throw new ParameterEncodingError(name, "missing")
     try {
