@@ -36,10 +36,11 @@ const consumerInstallEnv = (home: string) => ({
   SystemRoot: process.env.SystemRoot
 })
 
-const verifySourceMaps = async (consumerDir: string) => {
-  const fixture = "packed-source-maps.mjs"
-  await Bun.write(join(consumerDir, fixture), Bun.file(join(cwd, "scripts", "fixtures", fixture)))
-  await run(["node", "--enable-source-maps", fixture], consumerDir)
+const verifyNodeFixtures = async (consumerDir: string) => {
+  for (const fixture of ["packed-source-maps.mjs", "packed-imports.mjs"]) {
+    await Bun.write(join(consumerDir, fixture), Bun.file(join(cwd, "scripts", "fixtures", fixture)))
+    await run(["node", "--enable-source-maps", fixture], consumerDir)
+  }
 }
 
 const verifyTypeExports = async (packageDir: string) => {
@@ -81,7 +82,7 @@ const verifyDeclarations = async (consumerDir: string, includeDatabase = false) 
 }
 
 const verifyCompositeConsumer = async (consumerDir: string) => {
-  const producers = ["schema", "table-options", "writes", "statement", "query", "optins", "optins-standalone", "bulk-report", "ecosystem", "extensions"]
+  const producers = ["direct-imports", "schema", "table-options", "writes", "statement", "query", "optins", "optins-standalone", "bulk-report", "ecosystem", "extensions"]
   const consumers = ["schema", "table-options", "statement", "query", "optins", "dialect-calls", "bulk-report", "ecosystem", "extensions"]
   for (const name of producers) {
     await Bun.write(join(consumerDir, `${name}.ts`), Bun.file(join(cwd, "scripts", "fixtures", `packed-${name}.ts`)))
@@ -238,7 +239,7 @@ overrides:
       "install", "--registry=https://registry.npmjs.org"
     ], consumerDir, consumerInstallEnv(installHome))
 
-    await verifySourceMaps(consumerDir)
+    await verifyNodeFixtures(consumerDir)
     await verifyDeclarations(consumerDir)
     await verifyCompositeConsumer(consumerDir)
 
@@ -451,7 +452,7 @@ const verifyConsumer = async (effectVersion: string, packedTarball: string, pack
     }
     console.log(`Checking packed consumers on Effect ${effectVersion}`)
     const installedQuerybuilder = join(consumerDir, "node_modules", "effect-qb")
-    await verifySourceMaps(consumerDir)
+    await verifyNodeFixtures(consumerDir)
     await verifyDeclarations(consumerDir, true)
     console.log(await verifyRuntimeBundles(installedQuerybuilder))
     console.log(await verifyDatabaseEntries(join(consumerDir, "node_modules", "effect-db")))

@@ -20,6 +20,16 @@ const optionalModules = ["/dist/selection.js", "/dist/errors.js", "/json-schema-
   "/dist/lint.js", "/dist/testing.js", "/dist/relations.js", "/postgres/copy.js",
   "/dist/aggregate.js", "/postgres/bulk.js", "/postgres/bulk-stream.js", "/postgres/bulk-write.js", "/function/collections.js", "/function/ordered-set.js"]
 const fixtures: readonly BundleFixture[] = [
+  { name: "direct mysql error guard", includeEffect: true, maxBytes: 750, entry: "./mysql/errors", member: "isMysqlErrorLike",
+    args: "globalThis.failure", forbidden: ["/errors/catalog", "/errors/normalize", "-data.js"] },
+  { name: "direct bound query guard", includeEffect: true, maxBytes: 500, entry: "./postgres/compiler", member: "isBoundQuery",
+    args: "globalThis.query", forbidden: [...constructionOnly, "/row-decoder.js", "/postgres/renderer.js"] },
+  { name: "direct executor cardinality", maxBytes: 3000, entry: "./mysql/executor", member: "exactlyOne",
+    args: "globalThis.rows", forbidden: [...constructionOnly, "/mysql/renderer.js"] },
+  { name: "direct postgres array type", includeEffect: true, maxBytes: 750, entry: "./postgres/type", member: "array",
+    args: "globalThis.element", forbidden: [...constructionOnly, "/postgres/datatypes/index.js"] },
+  { name: "direct text type", includeEffect: true, maxBytes: 5000, entry: "./type", member: "text",
+    forbidden: [...constructionOnly, "/runtime/schema.js", "/effect/dist/Schema.js"] },
   { name: "driver conformance", maxBytes: 75000, entry: "./testing", member: "driverConformance",
     args: "globalThis.executor", forbidden: constructionOnly, required: ["/dist/errors.js"] },
   { name: "relation predicate", maxBytes: 60000, entry: "./relations", member: "exists",
