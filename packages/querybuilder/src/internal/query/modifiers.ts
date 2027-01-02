@@ -48,15 +48,15 @@ const makeFilter = (kind: "where" | "having", toExpression: (value: Query.Predic
       const currentQuery = getQueryState(plan)
       const predicateExpression = toExpression(predicate)
       const predicateRequired = Object.keys(predicateExpression[Expression.TypeId].dependencies)
+      const ast = kind === "where"
+        ? { ...currentAst, where: [...currentAst.where, { kind, predicate: predicateExpression }] }
+        : { ...currentAst, having: [...currentAst.having, { kind, predicate: predicateExpression }] }
       return makeRuntimePlan({
         selection: current.selection,
         required: outstandingSources(current.required, current.available, predicateRequired),
         available: current.available,
         dialect: concreteDialect(current.dialect, predicateExpression[Expression.TypeId].dialect)
-      }, {
-        ...currentAst,
-        [kind]: [...currentAst[kind], { kind, predicate: predicateExpression }]
-      }, {
+      }, ast, {
         ...currentQuery,
         assumptions: assumeFormulaTrue(
           currentQuery.assumptions,

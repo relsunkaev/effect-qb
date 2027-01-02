@@ -197,8 +197,5 @@ export const makeSelect = ({ dialect }: Profile) =>
     }, {
       kind: "select",
       select: snapshot.selection
-    }, {
-      capabilities: "read",
-      statement: "select"
     })
   }
