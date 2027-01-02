@@ -296,12 +296,13 @@ export type FromApi<EngineDialect extends string, MutationTable extends Table.An
   source: Source
 ) => FromPlan<MutationTable, ClauseSource<Source>, EngineDialect>
 
-// Check the entire input before distributing the result. A duplicate alias
-// on just one branch must reject the join.
+// Infer the plan from the input alone. Reusable joins can otherwise expand
+// every possible binding while inferring a pipe callback. Check the whole
+// input before distributing the result, including duplicates on one branch.
 type JoinScope<
   Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
   Predicate extends CoreQuery.PredicateInput
-> = Input & (
+> = Input & NoInfer<
   CoreQuery.StatementOfPlan<Input> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
     ? keyof CoreQuery.AvailableOfPlan<Input> extends never ? never
       : Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<Input>> extends never
@@ -309,7 +310,7 @@ type JoinScope<
           ? DistinctSource<Input, Source> : never
         : never
     : never
-)
+>
 
 export type JoinInputPlan<
   Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
