@@ -65,15 +65,13 @@ export const orFormula = (left: PredicateFormula, right: PredicateFormula): Pred
 const unknownTag = <Tag extends string>(tag: Tag): AtomFormula<UnknownAtom<Tag>> =>
   atomFormula({ kind: "unknown", tag })
 
-const cloneSets = (sets?: Map<string, Set<string>>) =>
-  new Map(sets && Array.from(sets, ([key, values]) => [key, new Set(values)] as const))
-
 const makeContext = (from?: MutableContext): MutableContext => ({
   nonNullKeys: new Set(from?.nonNullKeys),
   nullKeys: new Set(from?.nullKeys),
   eqLiterals: new Map(from?.eqLiterals),
-  neqLiterals: cloneSets(from?.neqLiterals),
-  literalSets: cloneSets(from?.literalSets),
+  // Exclusions are extended in place. Allowed sets are always replaced.
+  neqLiterals: new Map(from && Array.from(from.neqLiterals, ([key, values]) => [key, new Set(values)] as const)),
+  literalSets: new Map(from?.literalSets),
   sourceNames: new Set(from?.sourceNames),
   contradiction: from?.contradiction ?? false,
   unknown: from?.unknown ?? false
@@ -82,7 +80,7 @@ const makeContext = (from?: MutableContext): MutableContext => ({
 export const columnPredicateKey = (tableName: string, columnName: string): string =>
   JSON.stringify([tableName, columnName])
 
-const sourceNameOfKey = (key: string): string => {
+export const sourceNameOfKey = (key: string): string => {
   const separator = key.indexOf("#json:")
   try {
     const parts: unknown = JSON.parse(separator === -1 ? key : key.slice(0, separator))
@@ -155,23 +153,6 @@ const addLiteralSet = (context: MutableContext, key: string, values: Set<string>
   if (!allowed.size) context.contradiction = true
 }
 
-const applyEqColumn = (context: MutableContext, left: string, right: string): void => {
-  const a = context.eqLiterals.get(left)
-  const b = context.eqLiterals.get(right)
-  if (a === undefined) {
-    if (b !== undefined) return addEqLiteral(context, left, b)
-    addNonNull(context, left)
-    addNonNull(context, right)
-  } else if (b === undefined) {
-    addEqLiteral(context, right, a)
-  } else if (a === b) {
-    addEqLiteral(context, left, a)
-    addEqLiteral(context, right, b)
-  } else {
-    context.contradiction = true
-  }
-}
-
 const applyAtom = (context: MutableContext, atom: PredicateAtom, negated: boolean): void => {
   switch (atom.kind) {
     case "is-null":
@@ -188,31 +169,29 @@ const applyAtom = (context: MutableContext, atom: PredicateAtom, negated: boolea
       if (negated) addNonNull(context, atom.key)
       else addLiteralSet(context, atom.key, new Set(atom.values))
       return
-    case "eq-column":
-      if (negated) {
-        addNonNull(context, atom.left)
-        addNonNull(context, atom.right)
-      } else applyEqColumn(context, atom.left, atom.right)
+    case "eq-column": {
+      const { left, right } = atom
+      // Both equality and inequality reject NULL. Only equality propagates literals.
+      const known = negated ? undefined : context.eqLiterals
+      const a = known?.get(left)
+      const b = known?.get(right)
+      if (a === undefined) {
+        if (b !== undefined) return addEqLiteral(context, left, b)
+        addNonNull(context, left)
+        addNonNull(context, right)
+      } else if (b === undefined) {
+        addEqLiteral(context, right, a)
+      } else if (a !== b) {
+        context.contradiction = true
+      }
       return
+    }
     case "strict-comparison":
       for (const key of atom.keys) addNonNull(context, key)
       return
     case "unknown":
       context.unknown = true
   }
-}
-
-const intersectEqLiterals = (
-  left: ReadonlyMap<string, string>,
-  right: ReadonlyMap<string, string>
-): Map<string, string> => {
-  const result = new Map<string, string>()
-  for (const [key, value] of left) {
-    if (right.get(key) === value) {
-      result.set(key, value)
-    }
-  }
-  return result
 }
 
 const intersect = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
@@ -241,7 +220,7 @@ const mergeLiteralSets = (
 const intersectContexts = (left: MutableContext, right: MutableContext): MutableContext => ({
   nonNullKeys: intersect(left.nonNullKeys, right.nonNullKeys),
   nullKeys: intersect(left.nullKeys, right.nullKeys),
-  eqLiterals: intersectEqLiterals(left.eqLiterals, right.eqLiterals),
+  eqLiterals: new Map([...left.eqLiterals].filter(([key, value]) => right.eqLiterals.get(key) === value)),
   neqLiterals: mergeLiteralSets(left.neqLiterals, right.neqLiterals, intersect),
   literalSets: mergeLiteralSets(left.literalSets, right.literalSets, union),
   sourceNames: intersect(left.sourceNames, right.sourceNames),
@@ -303,9 +282,7 @@ const astOf = (value: Expression.Any): ExpressionAst.Any =>
 
 const columnKeys = new WeakMap<ExpressionAst.ColumnNode, string>()
 
-const columnKeyOfExpression = (value: Expression.Any): string | undefined => {
-  const ast = astOf(value)
-  if (ast.kind !== "column") return
+const columnKey = (ast: ExpressionAst.ColumnNode): string => {
   let key = columnKeys.get(ast)
   if (key === undefined) {
     key = columnPredicateKey(ast.tableName, ast.columnName)
@@ -314,56 +291,31 @@ const columnKeyOfExpression = (value: Expression.Any): string | undefined => {
   return key
 }
 
-const sameDbType = (left: Expression.DbType.Any, right: Expression.DbType.Any): boolean =>
-  left.dialect === right.dialect && left.kind === right.kind
-
-const escapeJsonPathPredicateKeySegment = (value: string): string =>
-  value.replaceAll("\\", "\\\\").replaceAll(".", "\\.")
-
-const jsonPathPredicateKeyOfExpression = (value: Expression.Any): string | undefined => {
+export const predicateKeyOfExpression = (value: Expression.Any): string | undefined => {
   const ast = astOf(value)
   switch (ast.kind) {
+    case "column":
+      return columnKey(ast)
+    case "cast": {
+      const source = ast.value[Expression.TypeId].dbType
+      if (source.dialect === ast.target.dialect && source.kind === ast.target.kind) return predicateKeyOfExpression(ast.value)
+      return
+    }
     case "jsonGetText":
     case "jsonPathText":
     case "jsonAccessText":
     case "jsonTraverseText": {
-      const jsonAst = ast as ExpressionAst.JsonAccessNode
-      const segments = jsonAst.segments
-      if (segments.length === 0 || segments.length > 8) {
-        return undefined
-      }
-      const path: Array<string> = []
+      const { base, segments } = ast as ExpressionAst.JsonAccessNode
+      if (!segments.length || segments.length > 8) return
+      const path: string[] = []
       for (const segment of segments) {
-        if (typeof segment !== "object" || segment === null || segment.kind !== "key") {
-          return undefined
-        }
-        path.push(segment.key)
+        if (typeof segment !== "object" || segment?.kind !== "key") return
+        path.push(segment.key.replaceAll("\\", "\\\\").replaceAll(".", "\\."))
       }
-      if (path.length === 0) {
-        return undefined
-      }
-      const baseKey = columnKeyOfExpression(jsonAst.base)
-      return baseKey === undefined
-        ? undefined
-        : `${baseKey}#json:${path.map(escapeJsonPathPredicateKeySegment).join(".")}`
+      const column = astOf(base)
+      if (column.kind === "column") return `${columnKey(column)}#json:${path.join(".")}`
     }
-    default:
-      return undefined
   }
-}
-
-export const predicateKeyOfExpression = (value: Expression.Any): string | undefined =>
-  columnKeyOfExpression(value) ?? castPredicateKeyOfExpression(value) ?? jsonPathPredicateKeyOfExpression(value)
-
-const castPredicateKeyOfExpression = (value: Expression.Any): string | undefined => {
-  const ast = astOf(value)
-  if (ast.kind !== "cast") {
-    return undefined
-  }
-  const source = ast.value as Expression.Any
-  return sameDbType(source[Expression.TypeId].dbType, ast.target)
-    ? predicateKeyOfExpression(source)
-    : undefined
 }
 
 export const valueKeyOfLiteral = (value: unknown): string => {
@@ -487,9 +439,9 @@ export const formulaOfExpression = (value: Expression.Any): PredicateFormula => 
     case "isDistinctFrom":
       return notFormula(formulaOfEq(ast.left, ast.right, true))
     case "and":
-      return allFormula(ast.values.map((value: Expression.Any) => formulaOfExpression(value)))
+      return allFormula(ast.values.map(formulaOfExpression))
     case "or":
-      return anyFormula(ast.values.map((value: Expression.Any) => formulaOfExpression(value)))
+      return anyFormula(ast.values.map(formulaOfExpression))
     case "in": {
       const [left, ...rest] = ast.values
       if (left === undefined) {
@@ -546,13 +498,13 @@ export const assumeFormulaTrue = (assumptions: PredicateFormula, formula: Predic
   assumptions.kind === "true" ? formula : andFormula(assumptions, formula)
 
 export const assumeFormulaFalse = (assumptions: PredicateFormula, formula: PredicateFormula): PredicateFormula =>
-  assumptions.kind === "true" ? notFormula(formula) : andFormula(assumptions, notFormula(formula))
+  assumeFormulaTrue(assumptions, notFormula(formula))
 
 export const contradictsFormula = (assumptions: PredicateFormula, formula: PredicateFormula): boolean =>
-  analyzeFormula(andFormula(assumptions, formula)).contradiction
+  analyzeFormula(assumeFormulaTrue(assumptions, formula)).contradiction
 
 export const impliesFormula = (assumptions: PredicateFormula, formula: PredicateFormula): boolean =>
-  analyzeFormula(andFormula(assumptions, notFormula(formula))).contradiction
+  analyzeFormula(assumeFormulaFalse(assumptions, formula)).contradiction
 
 export const guaranteedSourceNames = (assumptions: PredicateFormula): ReadonlySet<string> =>
   analyzeFormula(assumptions).sourceNames
