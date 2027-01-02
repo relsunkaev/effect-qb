@@ -68,9 +68,11 @@ type SelectionIssue<Selection, IsRoot extends boolean> =
     : Selection extends Record<string, any>
       ? PresenceIssue<Selection>
         | (IsRoot extends true ? never : MayBeEmpty<Selection> extends true ? "empty" : never)
-        | {
-          [K in Extract<keyof Selection, string | number>]: SelectionIssue<Selection[K], false>
-        }[Extract<keyof Selection, string | number>]
+        | ([CoreQuery.FlatFields<Selection>] extends [never]
+            ? {
+                [K in Extract<keyof Selection, string | number>]: SelectionIssue<Selection[K], false>
+              }[Extract<keyof Selection, string | number>]
+            : never)
       : never
 
 export type SelectionNestedNonEmptyConstraint<Selection> =

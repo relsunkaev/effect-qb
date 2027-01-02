@@ -517,21 +517,26 @@ export type SelectionShape =
       readonly [key: string]: SelectionShape
     }
 
+// Read a flat projection's leaves together. Never merge erased or nested
+// fields because a broad sibling could hide a known column's dependencies.
+export type FlatFields<Selection> = 0 extends (1 & Selection[keyof Selection]) ? never
+  : [Selection[keyof Selection]] extends [Expression.Any] ? Selection[keyof Selection] : never
+
 /** Walks a selection tree and unions the table names referenced by its leaves. */
 export type ExtractRequired<Selection> = Selection extends Expression.Any
   ? RequiredFromDependencies<DependenciesOf<Selection>>
   : Selection extends Record<string, any>
-    ? {
-        [K in keyof Selection]-?: ExtractRequired<Selection[K]>
-      }[keyof Selection]
+    ? [FlatFields<Selection>] extends [never]
+      ? { [K in keyof Selection]-?: ExtractRequired<Selection[K]> }[keyof Selection]
+      : RequiredFromDependencies<DependenciesOf<FlatFields<Selection>>>
     : never
 
 type ExtractDialectRaw<Selection> = Selection extends Expression.Any
   ? DialectOf<Selection>
   : Selection extends Record<string, any>
-    ? {
-        [K in keyof Selection]: ExtractDialectRaw<Selection[K]>
-      }[keyof Selection]
+    ? [FlatFields<Selection>] extends [never]
+      ? { [K in keyof Selection]: ExtractDialectRaw<Selection[K]> }[keyof Selection]
+      : DialectOf<FlatFields<Selection>>
     : never
 
 /** Walks a selection tree and extracts the effective dialects referenced by its leaves. */
@@ -1543,14 +1548,17 @@ export type ExpressionRequirements<Value> = Value extends SimpleNonPgExpression
     ? ExpressionAst.Any["kind"] extends Node["kind"] ? never
       : Node extends ExpressionAst.ExcludedNode ? { readonly excluded: Value }
       : ExpressionExtensions<Value> | (Node extends ExpressionAst.JsonAccessNode
-          ? Exclude<keyof Node, keyof ExpressionAst.JsonAccessNode> extends never
+          ? keyof Node extends keyof ExpressionAst.JsonAccessNode
             ? JsonRequirements<Node> | ExpressionRequirements<Node["base"]> : NodeRequirements<Node>
           : NodeRequirements<Node>)
     : never
 
 export type SelectionRequirements<Value> = 0 extends (1 & Value) ? never
   : Value extends Expression.Any ? ExpressionRequirements<Value>
-  : Value extends Record<string, unknown> ? SelectionRequirements<Value[keyof Value]> : never
+  : Value extends Record<string, unknown>
+    ? [FlatFields<Value>] extends [never]
+      ? SelectionRequirements<Value[keyof Value]> : ExpressionRequirements<FlatFields<Value>>
+    : never
 
 export type SelectionLockRestriction<Value> = 0 extends (1 & Value) ? never
   : Value extends Expression.Any ? KindOf<Value> extends "aggregate" | "window" ? "localLockRestriction" : never
