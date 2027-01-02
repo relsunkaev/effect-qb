@@ -24,6 +24,8 @@ import type {
 export type * from "./plan-types.js"
 export { union_query_capabilities } from "./requirements.js"
 
+type Mutable<T> = { -readonly [K in keyof T]: T[K] }
+
 /** Internal symbol used to preserve query-only phantom metadata through inference. */
 export const QueryTypeId: unique symbol = Symbol.for("effect-qb/Query/internal")
 
@@ -57,17 +59,21 @@ export const makePlan = <
     readonly facts?: Facts
   } = {}
 ): QueryPlan<Selection, Required, Available, Dialect, Grouped, ScopedNames, Outstanding, Assumptions, Capabilities, Statement, Target, InsertState, Facts> => {
-  const plan = Object.create(PipeProto)
+  const plan = new PipeValue() as Mutable<QueryPlan<
+    Selection, Required, Available, Dialect, Grouped, ScopedNames, Outstanding, Assumptions, Capabilities, Statement, Target, InsertState, Facts
+  >>
   plan[RowSet.TypeId] = state
   // Modifiers already pass a new complete AST. Only initial plans need defaults.
-  plan[QueryAst.TypeId] = ast.where && ast.having && ast.joins && ast.groupBy && ast.orderBy ? ast : {
-    ...ast,
-    where: ast.where ?? [],
-    having: ast.having ?? [],
-    joins: ast.joins ?? [],
-    groupBy: ast.groupBy ?? [],
-    orderBy: ast.orderBy ?? []
-  } satisfies QueryAst.Ast<Selection, Grouped, Statement>
+  plan[QueryAst.TypeId] = ast.where && ast.having && ast.joins && ast.groupBy && ast.orderBy
+    ? ast as QueryAst.Ast<Selection, Grouped, Statement>
+    : {
+      ...ast,
+      where: ast.where ?? [],
+      having: ast.having ?? [],
+      joins: ast.joins ?? [],
+      groupBy: ast.groupBy ?? [],
+      orderBy: ast.orderBy ?? []
+    }
   plan[QueryTypeId] = {
     required: undefined as unknown as Outstanding,
     availableNames: undefined as unknown as ScopedNames,
@@ -173,7 +179,9 @@ export const makeExpression = <
 ): Expression.Scalar<Runtime, Db, Nullable, Dialect, Kind, Deps, GroupKey> & {
   readonly [ExpressionAst.TypeId]: Ast
 } => {
-  const expression = Object.create(PipeProto)
+  const expression = new PipeValue() as Mutable<Expression.Scalar<Runtime, Db, Nullable, Dialect, Kind, Deps, GroupKey>> & {
+    [ExpressionAst.TypeId]: Ast
+  }
   expression[Expression.TypeId] = {
     runtime: state.runtime,
     dbType: state.dbType,
@@ -190,14 +198,17 @@ export const makeExpression = <
 
 // Most intermediate plans and operands are never piped. Bind on first
 // access so an extracted pipe still operates on its original receiver.
-const PipeProto = /*#__PURE__*/ Object.defineProperty({}, "pipe", {
-  get(this: Pipeable) {
-    const self = this
-    const pipe = function() { return pipeArguments(self, arguments) }
-    if (Object.isExtensible(self)) Object.defineProperty(self, "pipe", { configurable: true, writable: true, value: pipe })
-    return pipe
+const bindPipe = (self: Pipeable): Pipeable["pipe"] =>
+  function() { return pipeArguments(self, arguments) }
+
+class PipeValue {
+  #pipe?: Pipeable["pipe"]
+  get pipe(): Pipeable["pipe"] {
+    if (#pipe in this) return this.#pipe ??= bindPipe(this)
+    // A renderer template inherits from its plan and needs its own receiver.
+    return bindPipe(this)
   }
-})
+}
 
 /** Merges two expression dependency records into a single normalized record. */
 export const mergeDependencies = <
