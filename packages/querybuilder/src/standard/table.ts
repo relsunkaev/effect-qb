@@ -1,9 +1,12 @@
-import type { AnyColumnDefinition } from "../internal/column-state.js"
+import { closeTables } from "../internal/closed-schema.js"
+import type { MatchingConflictArbiter } from "../internal/query/dsl-source-types.js"
+import type { TableFieldMap } from "../internal/schema-derivation.js"
+import type { AnyBoundColumn, BoundColumnTypeId } from "../internal/column-state.js"
 import * as BaseTable from "../internal/table.js"
 
 type Dialect = string
 
-type DialectColumn = AnyColumnDefinition
+type DialectColumn = import("../internal/column-state.js").AnyColumnDefinition
 
 type DialectFieldMap = Record<string, DialectColumn>
 
@@ -119,3 +122,72 @@ export const updateSchema = BaseTable.updateSchema
 export type SelectOf<Table extends BaseTable.RowSource> = BaseTable.SelectOf<Table>
 export type InsertOf<Table extends BaseTable.RowSource> = BaseTable.InsertOf<Table>
 export type UpdateOf<Table extends BaseTable.RowSource> = BaseTable.UpdateOf<Table>
+
+type Tables<DB> = Readonly<Record<keyof DB, BaseTable.AnyTable>>
+type State<T extends BaseTable.AnyTable> = T[typeof BaseTable.TypeId]
+
+type InlineTarget<R, Local extends string> = R extends { readonly target: () => infer C extends AnyBoundColumn }
+  ? C extends AnyBoundColumn
+    ? readonly [
+        C[typeof BoundColumnTypeId]["schemaName"], C[typeof BoundColumnTypeId]["baseTableName"],
+        readonly [C[typeof BoundColumnTypeId]["columnName"]], readonly [Local]
+      ]
+    : never
+  : never
+
+type Targets<T extends BaseTable.AnyTable, Fields extends TableFieldMap = State<T>["fields"]> = {
+  [K in keyof Fields & string]: InlineTarget<Fields[K]["metadata"]["references"], K>
+}[keyof Fields & string] | BaseTable.ForeignKeyTargetsOf<T>
+  | (T extends { readonly [BaseTable.options]: infer Options extends BaseTable.DeclaredTableOptions }
+      ? BaseTable.ForeignKeyTargetOf<Options[number]["option"]> : never)
+
+type Reference = readonly [schema: unknown, name: string, columns: readonly string[], local: readonly string[]]
+type SchemaName<S> = [NonNullable<S>] extends [never] ? "public" : NonNullable<S>
+
+type Eligible<T extends BaseTable.AnyTable, Source extends BaseTable.AnyTable, Ref extends Reference> =
+  T extends unknown
+    ? Ref[1] extends State<T>["baseName"]
+      ? SchemaName<Ref[0]> extends SchemaName<State<T>["schemaName"]>
+        ? string extends keyof State<T>["fields"] ? true
+          : true extends MatchingConflictArbiter<BaseTable.AnyTable, T, Ref[2], false>
+            ? string extends Ref[3][number] ? true : BaseTable.CompatibleForeignKey<State<Source>["fields"], Ref[3], T, Ref[2]>
+            : false
+        : false
+      : false
+    : never
+
+// Index by table name once. Looking through every table for every reference
+// makes the type cost quadratic in the number of declarations.
+type Owners<DB extends Tables<DB>> = {
+  [K in keyof DB as State<DB[K]>["baseName"]]: K
+}
+type HasKey<DB extends Tables<DB>, K, Source extends BaseTable.AnyTable, Ref extends Reference> =
+  K extends keyof DB ? [Eligible<DB[K], Source, Ref>] extends [true] ? true : false : never
+
+// Dynamic names and selectors are resolved once every table has been declared.
+type MissingKey<
+  DB extends Tables<DB>,
+  Source extends BaseTable.AnyTable,
+  Target = Targets<Source>,
+  Index extends Record<string, unknown> = Owners<DB>
+> =
+  Target extends Reference
+    ? string extends Target[0] | Target[1] | Target[2][number] ? never
+      : true extends HasKey<DB, Index[Target[1]], Source, Target> ? never : Target
+    : never
+
+type CheckTable<DB extends Tables<DB>, T extends BaseTable.AnyTable, Missing = T extends unknown ? MissingKey<DB, T> : never> =
+  [Extract<T, { readonly [BaseTable.TypeId]: { readonly kind: "alias" } }>] extends [never]
+    ? [Missing] extends [never] ? unknown : {
+        readonly __effect_qb_error__: "A foreign key requires a complete, type-compatible immediate key in the closed schema"
+        readonly __effect_qb_target__: Missing
+      }
+    : never
+
+/**
+ * Validate all lazy foreign keys against this complete set of tables.
+ * The returned tables retain the validated targets. Input declarations stay lazy.
+ */
+export const closedSchema: <const DB extends Tables<DB>>(
+  tables: DB & NoInfer<{ [K in keyof DB]: CheckTable<DB, DB[K]> }>
+) => DB = closeTables

@@ -35,10 +35,7 @@ export function references<Table extends BaseTable.SchemaTableDefinition, Target
     BaseTable.resolveSelection(table, target)
     const columns: readonly string[] = BaseTable.selectedColumnList(target)
     if (new Set(columns).size !== columns.length) throw new Error("Key columns must be distinct")
-    if (options?.key !== "external" && !table[BaseTable.TypeId].conflictArbiters.some(
-      (key: BaseTable.ConflictArbiter) => key.scope === "unconditional" &&
-        key.columns.length === columns.length && key.columns.every(name => columns.includes(name))
-    )) {
+    if (options?.key !== "external" && !BaseTable.hasReferenceKey(table, columns)) {
       throw new Error("A referenced key must be an immediate primary key, unique constraint, or full unique index")
     }
     return target

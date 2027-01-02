@@ -83,6 +83,73 @@ Table.make("answers", { n: Column.int().pipe(Column.generated(immutable())) })
 // @ts-expect-error a generated value may not call a volatile function
 Table.make("random", { n: Column.int().pipe(Column.generated(volatile())) })
 
+const sample = Pg.Function.define({
+  ...current.declaration, name: "sample", parameters: [], returns: Pg.Type.int4(), readOnly: true, nullability: "never"
+})
+const compare = Pg.Operator.binary({
+  ...current.declaration, operator: "#=", left: Pg.Type.int4(), right: Pg.Type.int4(), result: Type.boolean()
+})
+Query.select({ sample: sample(), same: compare(1, 2) })
+Column.int().pipe(Column.default(sample()))
+// @ts-expect-error read-only routines need explicit immutability to generate a column
+Column.int().pipe(Column.generated(sample()))
+// @ts-expect-error wrapping the call in arithmetic cannot establish immutability
+Table.option({ kind: "index", keys: [{ kind: "expression", expression: Query.add(sample(), 1) }] })
+// @ts-expect-error a partial index also requires an immutable operator
+Pg.Column.index({ predicate: compare(1, 2) })
+Pg.Column.index({ predicate: op(1, 2) })
+declare const volatility: "stable" | "immutable"
+const uncertain = Pg.Function.define({ name: "uncertain", parameters: [], returns: Pg.Type.int4(), volatility })
+// @ts-expect-error an uncertain volatility category cannot guarantee immutability
+Column.int().pipe(Column.generated(uncertain()))
+// @ts-expect-error an opaque function name has no immutability declaration either
+Pg.Column.index({ predicate: Query.isNotNull(Pg.Function.call("hidden", 1)) })
+
+declare const optional: { volatility?: "immutable"; readOnly?: true; nullability?: "never" }
+const settings = { name: "sample", parameters: [], returns: Pg.Type.int4(), ...optional } as const
+const dynamic = Pg.Function.define(settings)
+const aggregate = Pg.Function.defineAggregate(settings)
+const operator = Pg.Operator.binary({ operator: "#=", left: token, right: token, result: Type.boolean(), ...optional })
+const calls = Query.select({ n: dynamic(), same: operator(1, 2) })
+const totals = Query.select({ n: aggregate() })
+const nullable: Query.ResultRow<typeof calls> = { n: null, same: null }
+const empty: Query.ResultRow<typeof totals> = { n: null }
+const reader = Pg.Executor.make().pipe(Pg.Executor.readOnly)
+reader.execute(Query.select({ n: sample() }))
+// @ts-expect-error optional read-only settings cannot authorize a routine
+reader.execute(calls)
+// @ts-expect-error aggregates have the same conservative default
+reader.execute(totals)
+// @ts-expect-error optional volatility might be missing at runtime
+Column.int().pipe(Column.generated(dynamic()))
+// @ts-expect-error an operator also needs a definite declaration
+Pg.Column.index({ predicate: operator(1, 2) })
+
+declare const flag: boolean
+const base = { name: "sample", parameters: [], returns: Pg.Type.int4() } as const
+const mixed = flag
+  ? { readOnly: true, volatility: "immutable", nullability: "never" } as const
+  : { readOnly: false, volatility: "stable", nullability: "maybe" } as const
+const choose = Pg.Function.define({ ...base, ...mixed })
+const sum = Pg.Function.defineAggregate({ ...base, ...mixed })
+const equal = Pg.Operator.binary({ operator: "#=", left: token, right: token, result: Type.boolean(), ...mixed })
+const chosen = Query.select({ n: choose(), same: equal(1, 2) })
+const possibleNulls: Query.ResultRow<typeof chosen> = { n: null, same: null }
+// @ts-expect-error a conditional spread can select a writing routine
+reader.execute(chosen)
+// @ts-expect-error a conditional aggregate can also write
+reader.execute(Query.select({ n: sum() }))
+// @ts-expect-error a stable branch prevents use in generated columns
+Column.int().pipe(Column.generated(choose()))
+const annotated = { ...base, readOnly: true, description: "sample" } as const
+reader.execute(Query.select({ n: Pg.Function.define(annotated)() }))
+const disjoint = flag ? annotated : { ...base, volatility: "immutable" } as const
+const either = Pg.Function.define(disjoint)
+// @ts-expect-error one branch omits the read-only declaration
+reader.execute(Query.select({ n: either() }))
+// @ts-expect-error fresh literals still reject misspelled flags
+Pg.Function.define({ ...base, readOny: true })
+
 Table.make("scores", { n: Pg.Column.float4().pipe(Column.generated(Trigram.similarity("cat", "cats"))) })
 // @ts-expect-error a trigram threshold depends on the current session's settings
 Table.make("threshold", { n: Column.boolean().pipe(Column.generated(Trigram.matches("cat", "cats"))) })

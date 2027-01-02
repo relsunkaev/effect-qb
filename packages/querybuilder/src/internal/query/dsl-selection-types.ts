@@ -1,3 +1,4 @@
+import type { Disconnected } from "./connected.js"
 import type { SetCount, SetRow, SetSelection } from "./set-operation.js"
 import type { PostgresGroupable, PostgresSortable } from "../datatypes/capabilities.js"
 import type { IntegerInRange } from "../literal-number.js"
@@ -420,6 +421,7 @@ interface JoinBranch<
       | (CoreQuery.StatementOfPlan<PlanValue> extends "update" ? "joinedUpdate" | WriteSource<Source, Predicate>
           : CoreQuery.StatementOfPlan<PlanValue> extends "delete" ? "joinedDelete" | WriteSource<Source, Predicate> : never)
       | CoreQuery.ExpressionRequirements<Predicate>
+      | Disconnected<Predicate, keyof this["available"], this["name"]>
       | (Kind extends "left" | "right" | "full" ? "localLockRestriction" : never)
       | (Kind extends "full" ? "fullJoin" : Kind extends "right" ? "rightJoin" : never),
     CoreQuery.StatementOfPlan<PlanValue>,
@@ -453,7 +455,7 @@ export type JoinPlan<
   Source extends { readonly kind: "lateral"; readonly columns: infer Columns }
     ? Source & { readonly [ClauseTableTypeId]: CoreQuery.LateralWitnessKeys<Columns, PlanValue> }
     : Source,
-  DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>>
+  Predicate extends Expression.Any ? Predicate : DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>>
 
 export type JoinApi<
   Dialect extends string,
@@ -535,11 +537,14 @@ export type OrderingResult<PlanValue extends CoreQuery.Plan.Any, Clause extends 
     CoreQuery.FactsOfPlan<PlanValue>
   > : never
 
+export type PageConstraint<P extends CoreQuery.Plan.Any, Clause extends string, Value extends Expression.Any> =
+  Clause extends "orderBy" ? unknown :
+    [Extract<CoreQuery.PlanRequirements<P>, { readonly page: Clause }> |
+      Extract<CoreQuery.DependenciesOf<Value>, keyof CoreQuery.AvailableOfPlan<P>>] extends [never] ? unknown : never
+
 export interface OrderingModifier<Clause extends "orderBy" | "limit" | "offset", Dialect extends string, Value extends Expression.Any, Direction extends CoreQuery.OrderDirection = CoreQuery.OrderDirection> {
   <PlanValue extends CoreQuery.Plan.Any>(
-    plan: OrderingInputPlan<PlanValue, Clause, Dialect> & (Clause extends "orderBy" ? unknown :
-      [Extract<CoreQuery.PlanRequirements<PlanValue>, { readonly page: Clause }> |
-        Extract<CoreQuery.DependenciesOf<Value>, keyof CoreQuery.AvailableOfPlan<PlanValue>>] extends [never] ? unknown : never)
+    plan: OrderingInputPlan<PlanValue, Clause, Dialect> & PageConstraint<PlanValue, Clause, Value>
   ): NoInfer<OrderingResult<PlanValue, Clause, Value, Direction>>
 }
 

@@ -1,5 +1,4 @@
 import { fullJoin, innerJoin, leftJoin, rightJoin } from "../../standard/internal/dsl.js"
-import type * as Expr from "../expression-ast.js"
 import { groupingKeyOfExpression } from "../grouping-key.js"
 import { type CoversKey, type EqualityColumns, type HasImmediateKey, equalityColumns, matchesKey } from "../key-proof.js"
 import { flattenSelection } from "../projections.js"
@@ -12,43 +11,10 @@ import type { ClauseSource, ClauseTableTypeId, JoinIssue, TableBinding } from ".
 import * as Q from "./plan.js"
 import type { Write } from "./preserved-write.js"
 import { rowBounds, selectionCardinality } from "./row-count.js"
-import { expressionNode } from "./visitor.js"
+import { connects, type Disconnected } from "./connected.js"
 
 type Kind = Exclude<Ast.JoinKind, "cross">
 type Predicate = Scalar.BooleanExpression<"scalar">
-
-// Each OR branch must connect both sides. In a conjunction a single such
-// condition suffices. Two independent filters do not establish a connection.
-type Linked<Deps, Left, Right> =
-  [Extract<Deps, Left>] extends [never] ? false : [Right] extends [Deps] ? true : false
-
-type BinaryLink<A, B, Left, Right> = A extends Scalar.Any ? B extends Scalar.Any
-  ? Linked<Scalar.DependenciesOf<A | B>, Left, Right> : false : false
-
-type Connects<P, Left, Right, Negated extends boolean = false> =
-  P extends { readonly [Expr.TypeId]: Expr.UnaryNode<"not", infer V> }
-    ? Connects<V, Left, Right, Negated extends true ? false : true> :
-  P extends { readonly [Expr.TypeId]: Expr.VariadicNode<infer Op extends "and" | "or", infer Terms> }
-    ? number extends Terms["length"] ? false
-      : { [I in keyof Terms]: [Connects<Terms[I], Left, Right, Negated>] extends [true] ? true : false }[number] extends infer Tests
-        ? Op extends (Negated extends true ? "or" : "and")
-          ? true extends Tests ? true : false
-          : false extends Tests ? false : true
-        : false
-    : P extends { readonly [Expr.TypeId]: Expr.BinaryNode<Expr.BinaryKind, infer A, infer B> }
-      ? BinaryLink<A, B, Left, Right>
-      : P extends Scalar.Any ? Linked<Scalar.DependenciesOf<P>, Left, Right> : false
-
-const connects = (on: Scalar.Any, left: object, right: string, negated = false): boolean => {
-  const node = expressionNode(on)
-  if (node.kind === "not") return connects(node.value, left, right, !negated)
-  if (node.kind === "and" || node.kind === "or") {
-    const test = (term: Scalar.Any) => connects(term, left, right, negated)
-    return (node.kind === "and") !== negated ? node.values.some(test) : node.values.every(test)
-  }
-  const dependencies = on[Scalar.TypeId].dependencies
-  return Object.hasOwn(dependencies, right) && Object.keys(dependencies).some(name => Object.hasOwn(left, name))
-}
 
 type JoinedSource<S, P extends Q.Plan.Any> =
   S extends { readonly kind: "lateral"; readonly columns: infer Columns }
@@ -62,7 +28,7 @@ export function connectedJoin<K extends Kind, S extends Q.SourceLike, On extends
 ): <P extends Q.Plan.Any>(
   plan: JoinInputPlan<P, ClauseSource<S>, "standard", On> &
     (Extract<K, "right" | "full"> extends never ? unknown : [Q.SourceRequiredOf<S>] extends [never] ? unknown : never) &
-    ([Connects<On, keyof Q.AvailableOfPlan<P>, Q.SourceNameOf<S>>] extends [true] ? unknown : never)
+    ([Disconnected<On, keyof Q.AvailableOfPlan<P>, Q.SourceNameOf<S>>] extends [never] ? unknown : never)
 ) => JoinResult<P, K, JoinedSource<ClauseSource<S>, P>, On>
 export function connectedJoin(kind: Kind, source: Q.SourceLike, on: Predicate): unknown {
   const join = { inner: innerJoin, left: leftJoin, right: rightJoin, full: fullJoin }[kind] as

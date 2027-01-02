@@ -49,6 +49,24 @@ test("widened installation and overload attributes are checked on construction a
   expect(() => Table.make("bad", { n: Column.int().pipe(Column.generated(expression)) })).toThrow("immutable")
 })
 
+test("custom routines require explicit immutability only in generated and indexed expressions", () => {
+  const sample = Pg.Function.define({
+    ...current.declaration, name: "sample", parameters: [], returns: Pg.Type.int4(), readOnly: true, nullability: "never"
+  })
+  const compare = Pg.Operator.binary({
+    ...current.declaration, operator: "#=", left: Pg.Type.int4(), right: Pg.Type.int4(), result: Type.boolean()
+  })
+  expect(pg.render(Query.select({ sample: sample() })).sql).toContain('"Index Data"."sample"()')
+  const table = Table.make("samples", { n: Column.int().pipe(Column.default(sample())) })
+  const expression: Scalar.Any = Query.add(sample(), 1)
+  const predicate: Scalar.Any = compare(1, 2)
+  expect(() => Column.int().pipe(Column.generated(expression))).toThrow("immutable")
+  expect(() => table.pipe(Table.option({ kind: "index", keys: [{ kind: "expression", expression }] }))).toThrow("immutable")
+  expect(() => Pg.Column.index({ predicate })).toThrow("immutable")
+  const opaque: Scalar.Any = Query.isNotNull(Pg.Function.call("hidden", 1))
+  expect(() => Pg.Column.index({ predicate: opaque })).toThrow("immutable")
+})
+
 test("the custom wire codec sits between driver data and the stored value", () => {
   const amount = Pg.Type.checked({
     name: "app.amount", schema: Schema.Number, storage: Pg.Type.int4(), wire: Schema.NumberFromString

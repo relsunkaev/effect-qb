@@ -78,9 +78,15 @@ const start = (
     try: () => {
       const analysis = call.analysis()
       const disallowedWrite = requiresRead && hasWriteCapability(analysis)
-      for (const { name, allow } of settings.policies) {
+      for (const policy of settings.policies) {
+        const { name } = policy
         try {
-          const allowed = allow(analysis)
+          if ("inspect" in policy) {
+            const issue = policy.inspect(plan, dialect)
+            if (issue === undefined) continue
+            return { _tag: "QueryPolicyError", policy: issue, statement } satisfies QueryPolicyError
+          }
+          const allowed = policy.allow(analysis)
           if (allowed === true) continue
           ignoreRejection(allowed)
           return { _tag: "QueryPolicyError", policy: name, statement } satisfies QueryPolicyError

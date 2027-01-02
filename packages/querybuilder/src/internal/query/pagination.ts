@@ -1,10 +1,11 @@
 import * as Schema from "effect/Schema"
 import type { BoundColumnTypeId } from "../column-state.js"
-import type { HasImmediateKey } from "../key-proof.js"
+import type { CoversKey, HasImmediateKey } from "../key-proof.js"
 import type * as Scalar from "../scalar.js"
 import * as Table from "../table.js"
 import { analyze } from "./analysis.js"
-import type { ClauseSource, IsUnion, TableBinding } from "./dsl-source-types.js"
+import type { ClauseSource, ConflictArbitersOf, IsUnion, TableBinding } from "./dsl-source-types.js"
+import type { Page } from "./page-lint.js"
 import { orderedTable } from "./order-proof.js"
 import * as Q from "./plan.js"
 import type { SupportedDialect } from "./requirements.js"
@@ -15,25 +16,30 @@ type Orders<P extends Q.Plan.Any> = Extract<Q.PlanRequirements<P>, { readonly or
   { readonly terms: infer Terms extends readonly Order[] } ? Terms : never
 
 type Binding<T extends Table.AnyTable> = T[typeof Table.TypeId]
-type Key<T extends Table.AnyTable, Value> = Value extends {
+type Identity = Pick<Binding<Table.AnyTable>, "name" | "baseName" | "schemaName">
+type Key<B extends Identity, Value> = Value extends {
   readonly [BoundColumnTypeId]: {
-    readonly tableName: Binding<T>["name"]
-    readonly baseTableName: Binding<T>["baseName"]
-    readonly schemaName?: Binding<T>["schemaName"]
+    readonly tableName: B["name"]
+    readonly baseTableName: B["baseName"]
+    readonly schemaName?: B["schemaName"]
     readonly columnName: infer K extends string
   }
 } ? K : never
 
-// Prove one fixed order at a time. Neither two alternative keys nor a
-// repeated term may supply the remaining parts of a composite key.
-type CoversKey<T extends Table.AnyTable, Terms, Seen extends string = never> =
+// Keep each possible order separate. A repeated or ambiguous column cannot
+// supply the remaining parts of a composite key.
+type OrderKeys<B extends Identity, Terms, Seen extends string = never, Required extends string = never> =
   Terms extends readonly [infer Head extends Order, ...infer Rest]
-    ? Key<T, Head[0]> extends infer K extends string
+    ? Key<B, Head[0]> extends infer K extends string
       ? [K] extends [never] ? false : string extends K ? false
         : true extends IsUnion<Head[0]> | IsUnion<K> ? false
-        : K extends Seen ? false : CoversKey<T, Rest, Seen | K>
+        : K extends Seen ? false : OrderKeys<B, Rest, Seen | K,
+            Scalar.NullabilityOf<Head[0]> extends "never" ? Required | K : Required>
       : false
-    : Terms extends readonly [] ? HasImmediateKey<T, Seen, true> : false
+    : Terms extends readonly [] ? { all: Seen; required: Required } : false
+
+type Witnessed<T extends Table.AnyTable, Order> =
+  Order extends { all: infer Names extends string } ? HasImmediateKey<T, Names, true> : false
 
 type Strict<T extends Table.AnyTable, P extends Q.Plan.Any> =
   P extends unknown ? Q.StatementOfPlan<P> extends "select"
@@ -41,15 +47,50 @@ type Strict<T extends Table.AnyTable, P extends Q.Plan.Any> =
       ? [keyof Q.AvailableOfPlan<P>] extends [Binding<T>["name"]]
         ? Q.AvailableOfPlan<P>[Binding<T>["name"]] extends {
             readonly _boundTable?: TableBinding<ClauseSource<T>>
-          } ? [Orders<P>] extends [never] ? false : CoversKey<T, Orders<P>> : false
+          } ? [Orders<P>] extends [never] ? false : Witnessed<T, OrderKeys<Binding<T>, Orders<P>>> : false
         : false
       : false
     : false : never
 
+// Compute failures so a valid member of a union cannot mask one with ties.
+// FROM already stores the table keys. Resolve lazy options only for pages.
+type Arbiters<K> = K extends Table.AnyTable ? ConflictArbitersOf<Table.AnyTable, K> : K
+type Ties<Keys, Order> =
+  Order extends { all: infer All; required: infer Required }
+    ? CoversKey<Keys, Required> extends true ? never
+      : CoversKey<Extract<Keys, { readonly nullsNotDistinct: true }>, All> extends true
+        ? Exclude<SupportedDialect, "postgres"> : SupportedDialect
+    : SupportedDialect
+
+type SourceTies<B, P extends Q.Plan.Any> =
+  [B] extends [never] ? SupportedDialect :
+  B extends Identity & { readonly uniqueKeys: infer Keys }
+    ? Ties<Arbiters<Keys>, OrderKeys<B, Orders<P>>> : SupportedDialect
+
+type PageFailures<P extends Q.Plan.Any, Names = keyof Q.AvailableOfPlan<P>> =
+  Q.StatementOfPlan<P> extends "select"
+    ? [Names] extends [never] ? never
+      : true extends IsUnion<Names> ? SupportedDialect
+      : [Q.GroupedOfBranch<P>] extends [never]
+        ? [Extract<Q.PlanRequirements<P>, { readonly orderBy: unknown }>] extends [never] ? SupportedDialect
+          : SourceTies<NonNullable<Q.AvailableOfPlan<P>[keyof Q.AvailableOfPlan<P>]["_boundTable"]>, P>
+        : SupportedDialect
+    : SupportedDialect
+
+// Only carry failed dialects across scope boundaries. Prepared statements
+// no longer have the local table and ordering available.
+type Ambiguous<Dialect> = Dialect extends unknown ? { readonly ambiguousPage: Dialect } : never
+export type PageIssue<P extends Q.Plan.Any> = [Page<Q.PlanRequirements<P>>] extends [0] ? never
+  : Ambiguous<PageFailures<P>>
+
+export type DeterministicPage<P extends Q.Plan.Any, Dialect extends string> =
+  [Extract<Q.PlanRequirements<P> | (P extends unknown ? PageIssue<P> : never),
+    { readonly ambiguousPage: Dialect }>] extends [never] ? unknown : never
+
 // A nullable PostgreSQL UNIQUE NULLS NOT DISTINCT key is safe only on
 // PostgreSQL. A second, non-null key makes the same order portable again.
 type NonNullKey<T extends Table.AnyTable, V> = V extends Scalar.Any
-  ? Scalar.NullabilityOf<V> extends "never" ? Key<T, V> : never : never
+  ? Scalar.NullabilityOf<V> extends "never" ? Key<Binding<T>, V> : never : never
 
 type CursorDialect<T extends Table.AnyTable, P extends Q.Plan.Any> =
   HasImmediateKey<T, NonNullKey<T, Orders<P>[number][0]>, true> extends true ? SupportedDialect : "postgres"

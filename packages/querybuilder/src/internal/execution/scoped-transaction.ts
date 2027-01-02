@@ -11,7 +11,7 @@ import type { InsertMany } from "../../postgres/bulk-insert.js"
 import type { LiteralStringInput } from "../table-options.js"
 import type { IsUnion } from "../query/dsl-source-types.js"
 import type { Configurable, TransactionOperations, WithoutLocks } from "./contract.js"
-import { readOnly, withPolicy } from "./options.js"
+import { addPolicy, readOnly, withPolicy } from "./options.js"
 
 export interface TransactionScopeError {
   readonly _tag: "TransactionScopeError"
@@ -23,7 +23,7 @@ const fail = (reason: TransactionScopeError["reason"]) =>
 
 /** Apply to an ordinary executor to reserve locking statements for active transaction handles. */
 export const requireScopeForLocks = <E extends Configurable>(executor: E): WithoutLocks<E> =>
-  withPolicy(query => !query.capabilities.includes("locking"), "requireScopeForLocks")(executor) as WithoutLocks<E>
+  addPolicy(query => !query.capabilities.includes("locking"), "requireScopeForLocks")(executor) as WithoutLocks<E>
 
 // Each callback introduces a fresh invariant parameter. An operation may use
 // ordinary application services, but cannot bring its own SQL client or a
@@ -110,14 +110,16 @@ interface Setup {
   readonly insertMany?: InsertMany
 }
 
-// The single erased boundary replaces the executor's ambient SqlClient
-// requirement with the callback's fresh Active<Id>. Each subscription still
-// checks both service identity and the exact driver transaction level.
-export function runScoped<E extends Client, D, ReadOnly extends boolean, A, F, R>(
-  setup: Setup & { readonly executor: { readonly dialect: E["dialect"] } },
-  body: Body<E, D, ReadOnly, never, A, F, R>
-): Outcome<A, F, R, D>
-export function runScoped(setup: Setup, body: unknown) {
+// Replace the ambient SQL client with a fresh scope for every callback.
+// Each subscription checks service identity and transaction level.
+export function scopedTransaction<E extends Client, D, Settings extends { readonly readOnly?: boolean } = Options, SetupError = never>(
+  configure: (options: Partial<Settings>) => Setup & { readonly executor: { readonly dialect: E["dialect"] } }
+): Run<E, D, Settings, SetupError>
+export function scopedTransaction(configure: (options: Options) => Setup): unknown {
+  return (body: unknown, options: Options = {}) => runScoped(configure(options), body)
+}
+
+function runScoped(setup: Setup, body: unknown) {
   return Effect.gen(function*() {
     const { executor, transact, nested = transact } = setup
     const sql = yield* SqlClient.SqlClient

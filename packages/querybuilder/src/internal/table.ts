@@ -20,7 +20,7 @@ import type { TrueFormula } from "./predicate/formula.js"
 import type { CompatibleReference } from "./column.js"
 import { validateIndex, validateIndexSchema, type ValidInlineIndexFields, type ValidTableIndex } from "./index-validation.js"
 import type { BoundColumnFrom, BrandState } from "./column-state.js"
-import { bindColumn, BoundColumnTypeId, type AnyBoundColumn, type AnyColumnDefinition } from "./column-state.js"
+import { bindColumn, BoundColumnTypeId, remapColumnDefinition, type AnyBoundColumn, type AnyColumnDefinition } from "./column-state.js"
 import {
   checkedReference,
   allowsForeignKey,
@@ -66,6 +66,7 @@ const DeclaredOptionsSymbol: unique symbol = Symbol.for("effect-qb/Table/factory
 const ResolveOptionSymbol: unique symbol = Symbol.for("effect-qb/Table/resolveOption")
 declare const CheckDialectsTypeId: unique symbol
 declare const DeclaredNamesTypeId: unique symbol
+declare const ForeignKeysTypeId: unique symbol
 declare const OptionContext: unique symbol
 
 type FieldDialects<Fields extends TableFieldMap> = Fields[keyof Fields][typeof import("./column-state.js").ColumnTypeId]["dbType"]["dialect"]
@@ -469,6 +470,21 @@ type FieldsWithReferences<Fields extends TableFieldMap, Spec, Pairs = Referenced
       ? Pair extends { readonly id: infer Id } ? Id : never : never>
   }
 
+// Retain only the identity and columns of a reference. Capturing entire
+// target tables would expand recursive declarations when emitting types.
+export type ForeignKeyTargetOf<Spec> = Spec extends {
+  readonly kind: "foreignKey"
+  readonly columns: infer Local extends readonly string[]
+  readonly references: () => infer R extends {
+    readonly tableName: string
+    readonly schemaName?: string
+    readonly columns: readonly string[]
+  }
+} ? readonly ["schemaName" extends keyof R ? R["schemaName"] : "public", R["tableName"], R["columns"], Local] : never
+
+export type ForeignKeyTargetsOf<T> =
+  T extends { readonly [ForeignKeysTypeId]?: (target: infer Target) => void } ? Target : never
+
 // Naming an inline primary key replaces its anonymous witness as well.
 type ExistingArbiters<Table extends SchemaTableDefinition, Spec> =
   [Extract<Spec, { readonly kind: "primaryKey"; readonly name: string }>] extends [never] ? TableConflictArbitersOf<Table>
@@ -489,7 +505,8 @@ type ApplyOption<
       ExistingArbiters<Table, Spec> | ConflictArbiterFromOption<Spec>,
       TableCheckDialects<Table> | OptionRequirements<Spec>,
       TableNameOf<Table>,
-      DeclaredNames<Table> | OptionLabel<Spec>
+      DeclaredNames<Table> | OptionLabel<Spec>,
+      ForeignKeyTargetsOf<Table> | ForeignKeyTargetOf<Spec>
     >>
     : never
   : never
@@ -642,7 +659,8 @@ export type TableDefinition<
   ConflictArbiters extends ConflictArbiter = InlineConflictArbiters<Fields>,
   CheckDialects extends string = string,
   BaseName extends string = Name,
-  Names extends string = string
+  Names extends string = string,
+  ForeignKeys = never
 > = (Kind extends "schema" ? TableOptionPipe : {}) & {
   readonly name: "name" extends keyof Fields ? unknown : Name
   readonly columns: BoundColumns<Name, Fields, SchemaName, BaseName>
@@ -650,6 +668,8 @@ export type TableDefinition<
   readonly [TypeId]: TableState<Name, Fields, PrimaryKeyColumns, Kind, SchemaName, ConflictArbiters, CheckDialects, BaseName, Names>
   readonly [OptionsSymbol]: readonly TableOptionSpec[]
   readonly [DeclaredOptionsSymbol]: readonly TableOptionSpec[]
+  // Adding references must remain assignable to the original table, e.g. for cycles.
+  readonly [ForeignKeysTypeId]?: (target: ForeignKeys) => void
 } & DirectColumns<Name, Fields, SchemaName, BaseName> & Plan.RowSet<
     BoundColumns<Name, Fields, SchemaName, BaseName>,
     never,
@@ -815,9 +835,14 @@ type BuildArtifacts<
 > = {
   readonly columns: BoundColumns<Name, Fields, SchemaName>
   readonly normalizedOptions: readonly TableOptionSpec[]
+  readonly declaredOptions: readonly TableOptionSpec[]
   readonly primaryKey: readonly PrimaryKeyColumns[]
   readonly conflictArbiters: readonly ConflictArbiter[]
 }
+
+export const hasReferenceKey = (table: AnyTable, columns: readonly string[]): boolean =>
+  table[TypeId].conflictArbiters.some(key => key.scope === "unconditional" &&
+    key.columns.length === columns.length && key.columns.every(name => columns.includes(name)))
 
 const conflictArbitersFromOptions = (
   options: readonly TableOptionSpec[]
@@ -883,6 +908,7 @@ const buildArtifacts = <
   return {
     columns,
     normalizedOptions,
+    declaredOptions,
     primaryKey,
     conflictArbiters
   }
@@ -1169,6 +1195,7 @@ const ensureClassArtifacts = <
   const artifacts = {
     columns: table[Plan.TypeId].selection,
     normalizedOptions: table[OptionsSymbol],
+    declaredOptions: table[DeclaredOptionsSymbol],
     primaryKey: table[TypeId].primaryKey as readonly PrimaryKeyColumns[],
     conflictArbiters: table[TypeId].conflictArbiters
   } satisfies BuildArtifacts<Name, Fields, PrimaryKeyColumns>
@@ -1177,6 +1204,39 @@ const ensureClassArtifacts = <
     value: artifacts
   })
   return artifacts
+}
+
+// Resolve user callbacks once on a private copy. Rebinding a closed table
+// (for example, adding a constraint) must not re-run an open reference.
+export const snapshotReferences = (table: AnyTable): AnyTable => {
+  if (!table[OptionsSymbol].some(option => option.kind === "foreignKey")) return table
+  const state = table[TypeId]
+  const fields = { ...state.fields }
+  for (const [name, column] of Object.entries(fields)) {
+    const reference = column.metadata.references
+    if (!reference) continue
+    const target = reference.target()
+    fields[name] = remapColumnDefinition(column, {
+      metadata: { ...column.metadata, references: { ...reference, target: () => target } }
+    })
+  }
+  const declared = (table as SchemaTableDefinition)[DeclaredOptionsSymbol].map(option => {
+    if (option.kind !== "foreignKey") return option
+    const ref = option.references()
+    const target = { ...ref, columns: [...ref.columns] as ColumnList }
+    return { ...option, columns: [...option.columns] as ColumnList, references: () => target }
+  })
+  const { name, baseName, schemaName, casing } = state
+  if (typeof table === "function") {
+    // A subclass keeps the original constructor, methods and static column getters.
+    class Closed extends (table as AnyTable & (new () => object)) {}
+    Object.defineProperties(Closed, {
+      [TypeId]: { value: { ...state, fields } },
+      [CacheSymbol]: { value: buildArtifacts(name, fields, declared, schemaName, baseName, casing) }
+    })
+    return Closed
+  }
+  return makeTable(name, fields, declared, baseName, "schema", schemaName, "explicit", casing)
 }
 
 const appendOption = <
@@ -1350,7 +1410,8 @@ export const withSchema = <
   Table[typeof TypeId]["conflictArbiters"][number],
   TableCheckDialects<Table>,
   Table[typeof TypeId]["baseName"],
-  DeclaredNames<Table>
+  DeclaredNames<Table>,
+  ForeignKeyTargetsOf<Table>
 > => {
   const state = table[TypeId]
   return makeTable(
@@ -1371,7 +1432,8 @@ export const withSchema = <
     Table[typeof TypeId]["conflictArbiters"][number],
     TableCheckDialects<Table>,
     Table[typeof TypeId]["baseName"],
-    DeclaredNames<Table>
+    DeclaredNames<Table>,
+    ForeignKeyTargetsOf<Table>
   >
 }
 
@@ -1526,6 +1588,10 @@ export function Class<
             },
             dialect: resolveFieldDialect(fields)
           }
+        }
+
+        static get [DeclaredOptionsSymbol]() {
+          return ensureClassArtifacts(this as any).declaredOptions
         }
 
         static get [OptionsSymbol]() {
@@ -1840,6 +1906,15 @@ type IncompatiblePairs<Fields extends TableFieldMap, Columns extends readonly st
       : never
     : never
 
+export type CompatibleForeignKey<
+  Fields extends TableFieldMap,
+  Local extends readonly string[],
+  Target extends AnyTable,
+  Keys extends readonly string[]
+> = [IncompatiblePairs<Fields, Local, {
+  [I in keyof Keys]: Target[typeof Plan.TypeId]["selection"][Keys[I]]
+}>] extends [never] ? true : false
+
 type ValidateReference<Fields extends TableFieldMap, Spec> =
   Spec extends { readonly columns: infer Local extends ColumnList; readonly references: () => {
     readonly targetColumns?: infer Targets extends readonly AnyBoundColumn[]
@@ -1851,8 +1926,8 @@ type ForeignKeySelectionSpec<LocalSelection extends AnyColumnSelection, TargetSe
   readonly kind: "foreignKey"
   readonly columns: SelectedColumns<LocalSelection>
   readonly references: () => {
-    readonly tableName: string
-    readonly schemaName?: string
+    readonly tableName: BoundList<TargetSelection>[number][typeof BoundColumnTypeId]["baseTableName"]
+    readonly schemaName?: NonNullable<BoundList<TargetSelection>[number][typeof BoundColumnTypeId]["schemaName"]>
     readonly casing?: Casing.Options
     readonly columns: SelectedColumns<TargetSelection>
     readonly targetColumns?: BoundList<TargetSelection>

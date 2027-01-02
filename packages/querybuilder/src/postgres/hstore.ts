@@ -49,7 +49,7 @@ type Store<S extends string> = DefinedType<Qualified<S, "hstore">, typeof entrie
 type Text = ReturnType<typeof Type.text>
 type Bool = ReturnType<typeof Pg.bool>
 type Operator<S extends string, Op extends string, Right extends PgType, Result extends PgType> =
-  Routine<readonly [Store<S>, Right], Result, Op extends "->" ? "maybe" : "propagate", false, true, Op, S, "hstore">
+  Routine<readonly [Store<S>, Right], Result, Op extends "->" ? "maybe" : "propagate", false, true, Op, S, "hstore", string, "immutable">
 
 // A structural object can hide undeclared properties. Only the explicit
 // entry list proves a closed key set. Later entries overwrite earlier ones.
@@ -83,7 +83,7 @@ type Refine<E extends Call, Op extends string, Left, Right> =
 type Tracked<S extends string, Op extends string, Right extends PgType, Result extends PgType,
   Args extends readonly PgType[] = readonly [Store<S>, Right]> =
   <const Values extends readonly unknown[]>(...args: Values & Inputs<Args, false>) =>
-    Refine<RoutineExpression<Values, Result, Op extends "->" ? "maybe" : "propagate", false, true, Op, S, Args, "hstore">,
+    Refine<RoutineExpression<Values, Result, Op extends "->" ? "maybe" : "propagate", false, true, Op, S, Args, "hstore", string, "immutable">,
       Op, Values[0], Values[1]>
 
 // Carry only immutable, literal-only maps. A column, dynamic SQL key or
@@ -153,6 +153,7 @@ export function make<S extends string = "">(schema?: IdentifierInput<S>): Hstore
     ...(schema === undefined ? {} : { schema }),
     extension: "hstore",
     readOnly: true,
+    volatility: "immutable",
     nullability: "propagate",
     left: store
   } as const

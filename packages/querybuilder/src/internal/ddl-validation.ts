@@ -12,8 +12,8 @@ import type { DdlExpressionLike, TableOptionSpec } from "./table-options.js"
 
 type Context = "default" | "mysqlDefault" | "generated" | "check" | "index" | "predicate"
 
-// Unknown routines and raw schema SQL remain caller assertions. Known calls
-// can be legal defaults while being unusable in a stored value or index.
+// Defaults may use volatile calls. Custom routines need an explicit
+// immutability declaration for stored expressions and indexes.
 const nonImmutable = [
   "nextval", "currval", "lastval", "setval", "uuid_generate_v4", "gen_random_uuid",
   "now", "current_date", "current_time", "current_timestamp", "localtime", "localtimestamp",
@@ -51,8 +51,10 @@ type Facts<Value, Depth extends readonly 0[] = []> =
       : Node extends Ast.ColumnNode<infer Name, infer Key, infer Schema, infer Base>
         ? ColumnReference<Known<Name> | Known<Base>, Known<Key>, StorageFamily<Scalar.DbTypeOf<Value>>, Known<Schema>>
       : (Node extends { readonly kind: "function"; readonly name: infer N extends string }
-          ? Lowercase<N> extends NonImmutable ? "volatile" : never
-          : Node extends { readonly volatility: "stable" | "volatile" } ? "volatile" : never)
+          ? Node extends { readonly readOnly: false } ? "volatile"
+            : Lowercase<N> extends NonImmutable ? "volatile" : never
+          : Node extends { readonly volatility: "immutable" } ? never
+          : Node extends { readonly routineName: string } | { readonly volatility: string } ? "volatile" : never)
         | Facts<ExpressionChildren<Node>, [...Depth, 0]>
       : Value extends { readonly [ColumnTypeId]: unknown } ? "invalid" : never
     : never
@@ -202,9 +204,11 @@ export const validateDdlExpression = (
     if (state.kind !== "scalar" || node.kind === "window" || Ast.isAggregateCall(node)) invalid("expected a scalar")
     if (node.kind === "parameter") invalid("unbound statement parameters")
     if (node.kind === "excluded") invalid(node.kind)
-    if (immutable && ((node.kind === "function" && nonImmutable.includes(node.name.toLowerCase() as NonImmutable)) ||
-      ("volatility" in node && (node.volatility === "stable" || node.volatility === "volatile")))) {
-      invalid("requires an immutable expression")
+    if (immutable) {
+      const unsafe = node.kind === "function"
+        ? node.readOnly === false || nonImmutable.includes(node.name.toLowerCase() as NonImmutable)
+        : "volatility" in node ? node.volatility !== "immutable" : "routineName" in node
+      if (unsafe) invalid("requires an immutable expression")
     }
     if (node.kind !== "column") return expressionChildren(node, visit, () => invalid("subquery"))
     if (kind === "default") invalid("column references are not allowed")

@@ -1,17 +1,56 @@
 # Choosing stronger query guarantees
 
-Ordinary queries check the SQL the library can model. Use `Checked` when
-a particular operation needs a stronger promise, such as returning at most
-one row or sorting pages without ties. These checks use the constraints you
-declared. Keep those declarations consistent with the deployed database.
+Queries infer their results from your declarations. Keep those declarations
+consistent with the deployed database. Choose project settings once for
+rules that depend on how your application uses SQL.
 
-## Read one value
+| Guarantee | When it applies |
+| --- | --- |
+| SQL validity and result inference | Ordinary queries check modeled clauses, column scope, types and nullability. |
+| Dialect compatibility | Compilers and executors reject features unsupported by their engine. |
+| Literal bounds and assignment compatibility | Ordinary writes check known values and types. Use `Column.strictInput` for additional checks on dynamic input. |
+| Mutation filters | Enable `mutationFilter` for updates and deletes. Use `allowAllRows` to confirm a whole-table change. |
+| Connected joins | Enable `connectedJoins` to require a link between sources. Use `crossJoin` for an intentional product. |
+| Deterministic pagination | Enable `deterministicPagination` to require a unique order for pages. |
+| Scalar subqueries | Enable `strictScalar` to require proof of at most one row. |
+| Foreign-key targets | `Table.closedSchema` checks every declared reference against the supplied tables. |
+| Transaction scope | Opt in with a dialect’s `Transaction.run` or `Transaction.forProject`. |
+| Exact string equality | Declare `Column.exactStringEquality` only when the database guarantees it. |
+| Custom extensions | Declare the semantics the library may assume, including volatility, read-only behavior and nullability. |
+
+## Set project rules once
+
+Export the builders and database handle from one module. Each setting defaults
+to false. Omit any you do not need. Separate projects can use different rules
+in the same process.
 
 ```ts
 import { Checked, Column, Query, Statement, Table } from "effect-qb"
 import * as Pg from "effect-qb/postgres"
 import * as Relation from "effect-qb/relations"
 
+const project = Checked.project({
+  mutationFilter: true,
+  connectedJoins: true,
+  deterministicPagination: true,
+  strictScalar: true
+})
+export const SQL = project.Query
+export const db = Pg.Executor.make().pipe(project.executor)
+export const inTransaction = Pg.Transaction.forProject(project)
+```
+
+Import these exports throughout the application. The builders check joins,
+page order and scalar subqueries during composition. The executor checks
+the finished plan, including queries built elsewhere, nested statements
+and prepared calls. Dynamic violations throw during construction or fail
+with `QueryPolicyError` before reaching the driver. The settings never
+rewrite SQL. Independently created executors and `Transaction.run` use
+their own defaults.
+
+## Close a schema
+
+```ts
 const users = Table.make("users", {
   id: Column.int().pipe(Column.primaryKey),
   name: Column.text()
@@ -22,11 +61,47 @@ const posts = Table.make("posts", {
   score: Column.int().pipe(Column.nullable)
 })
 
+const schema = Table.closedSchema({ users, posts })
+```
+
+Use the returned tables for DDL. Closure resolves lazy references after
+all tables exist, including cycles. Every target must belong to the set,
+match the local column types and cover an immediate primary or unique key.
+The returned tables keep those targets even if a callback later changes.
+Leave the schema open when another application owns a referenced table.
+
+```ts
+const authors = SQL.select({ name: users.name, score: posts.score }).pipe(
+  SQL.from(users),
+  SQL.leftJoin(posts, SQL.eq(posts.authorId, users.id))
+)
+const firstPage = SQL.select(users.columns).pipe(
+  SQL.from(users),
+  SQL.orderBy(users.name),
+  SQL.orderBy(users.id),
+  SQL.limit(20)
+)
+const rows = db.execute(firstPage)
+const remove = inTransaction(tx => tx.execute(
+  SQL.delete(posts).pipe(SQL.where(SQL.eq(posts.authorId, 7)))
+))
+```
+
+Order before applying a limit or offset. The current proof covers one
+table and requires distinct order terms covering a key without NULL ties.
+A zero limit and a constant SELECT without sources need no tie-breaker.
+Connected joins check operands across both sides in each alternative.
+They cannot prove a predicate is selective or that a related row exists.
+
+## Read one value
+
+```ts
 const byId = Query.select({ name: users.name }).pipe(
   Query.from(users),
   Query.where(Query.eq(users.id, 7))
 )
-const name = Checked.strictScalar(byId)
+const name = SQL.scalar(byId)
+const localCheck = Checked.strictScalar(byId)
 ```
 
 The primary key establishes an upper bound of one row. If no user matches,
@@ -123,6 +198,9 @@ const transaction = Pg.Transaction.run(tx =>
 Use the callback's executor for every operation that depends on that
 connection. The outer transaction owns isolation, commit and rollback.
 Read-only scopes restrict modeled writes and locking. Opaque SQL and custom
-functions require accurate caller declarations. See [query compilation](query-compilation.md)
+functions require accurate caller declarations. PostgreSQL generated
+columns, index expressions and partial indexes require explicit
+`volatility: "immutable"` for custom routines and operators. An optional
+flag cannot establish that guarantee. See [query compilation](query-compilation.md)
 for driver capabilities and [PostgreSQL extensions](postgres-extensions.md)
 for custom storage and function contracts.
