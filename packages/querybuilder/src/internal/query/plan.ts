@@ -299,15 +299,18 @@ export const sourceInputs = /*#__PURE__*/ new WeakMap<object, readonly Record<st
 /** Collect the inputs and engine of a projection in one walk. */
 export const selectionMetadata = (selection: SelectionShape, dialect = "standard") => {
   if (hasPresence(selection)) throw new Error("Selection.optional must be nested under a result key")
-  let first: string | undefined
-  let required: Set<string> | undefined
+  // Most projections mention only one table or a pair of joined tables.
+  const required: string[] = []
+  let seen: Set<string> | undefined
   const visit = (value: SelectionShape): SelectionShape => {
     if (Expression.TypeId in value) {
       const state = value[Expression.TypeId]
       if (dialect === "standard") dialect = state.dialect
       for (const name of Object.keys(state.dependencies)) {
-        if (first === undefined) first = name
-        else if (name !== first) (required ??= new Set([first])).add(name)
+        if (seen ? seen.has(name) : required.includes(name)) continue
+        required.push(name)
+        if (seen) seen.add(name)
+        else if (required.length === 8) seen = new Set(required)
       }
       return value
     }
@@ -322,7 +325,7 @@ export const selectionMetadata = (selection: SelectionShape, dialect = "standard
     return Object.freeze(snapshot)
   }
   const fields = visit(selection)
-  return { selection: fields, required: required ? [...required] : first === undefined ? [] : [first], dialect }
+  return { selection: fields, required, dialect }
 }
 
 /** Extracts the single top-level expression from a scalar subquery selection. */

@@ -89,8 +89,7 @@ export const makeFrom = (ctx: DslPlanRuntimeContext) =>
     const select = query.statement === "select"
     if (!select && query.statement !== "update") return plan
     if (select && ast.from) throw new Error("SELECT accepts only one FROM source. Use a join for additional sources.")
-    const available = {
-      ...(select ? {} : current.available),
+    const binding = {
       [sourceName]: {
         name: sourceName,
         mode: "required" as const,
@@ -99,6 +98,7 @@ export const makeFrom = (ctx: DslPlanRuntimeContext) =>
         _presenceWitnesses: witnesses
       }
     }
+    const available = select ? binding : { ...current.available, ...binding }
     const clause = { kind: "from" as const, tableName: sourceName, baseTableName: sourceBaseName, source }
     return makeRuntimePlan({
       selection: current.selection,
@@ -180,6 +180,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       const { sourceName, sourceBaseName } = ctx.sourceDetails(table)
       const presenceWitnesses = ctx.presenceWitnessesOfSourceLike(table, current.available, currentQuery.assumptions)
       const sourceRequired = sourceRequiredList(table)
+      const onRequired = onExpression ? Object.keys(onExpression[Expression.TypeId].dependencies) : []
       if ((kind === "right" || kind === "full") && sourceRequired.some(name => Object.hasOwn(current.available, name))) {
         throw new TypeError("A RIGHT or FULL JOIN source cannot depend on its left side")
       }
@@ -200,7 +201,7 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
       }
       return makeRuntimePlan({
         selection: current.selection,
-        required: outstandingSources(current.required, nextAvailable, [...sourceRequired, ...Object.keys(onExpression?.[Expression.TypeId].dependencies ?? {})]),
+        required: outstandingSources(current.required, nextAvailable, sourceRequired.length ? [...sourceRequired, ...onRequired] : onRequired),
         available: nextAvailable,
         dialect: concreteDialect(current.dialect, table[Plan.TypeId]?.dialect ?? table.dialect, onExpression?.[Expression.TypeId].dialect)
       }, {
@@ -210,18 +211,16 @@ export const makeDslPlanRuntime = (ctx: DslPlanRuntimeContext) => {
           tableName: sourceName,
           baseTableName: sourceBaseName,
           source: table,
-          ...(onExpression && { on: onExpression })
+          on: onExpression
         }]
-      }, {
+      }, kind === "left" || kind === "cross" ? currentQuery : {
         ...currentQuery,
         assumptions: kind === "inner"
           ? assumeFormulaTrue(currentQuery.assumptions, onFormula)
-          : kind === "right" || kind === "full"
-            ? [...currentAst.where, ...currentAst.having].reduce(
-                (prior, clause) => assumeFormulaTrue(prior, resultPredicate(currentAst, clause.predicate)),
-                trueFormula() as ReturnType<typeof resultPredicate>
-              )
-            : currentQuery.assumptions
+          : [...currentAst.where, ...currentAst.having].reduce(
+              (prior, clause) => assumeFormulaTrue(prior, resultPredicate(currentAst, clause.predicate)),
+              trueFormula() as ReturnType<typeof resultPredicate>
+            )
       })
     }
 

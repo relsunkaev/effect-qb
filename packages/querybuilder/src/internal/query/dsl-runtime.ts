@@ -491,8 +491,10 @@ export const bindPredicateBuilders = <D extends Profile>(
   ): any => {
     const [leftExpression, rightExpression] = align(left, right)
     if (kind === "lt" || kind === "lte" || kind === "gt" || kind === "gte") {
-      assertInequality(leftExpression[Expression.TypeId].dbType)
-      assertInequality(rightExpression[Expression.TypeId].dbType)
+      const leftType = leftExpression[Expression.TypeId].dbType
+      const rightType = rightExpression[Expression.TypeId].dbType
+      assertInequality(leftType)
+      if (rightType !== leftType) assertInequality(rightType)
     }
     return CoreQuery.makeExpression({
       runtime: true,
