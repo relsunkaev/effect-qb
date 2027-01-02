@@ -51,6 +51,12 @@ const wrongFirst: Query.ResultRow<typeof first> = { id: 2 }
 const conditional = (enabled: boolean) => read.pipe(maybeFirst(enabled))
 const second: Query.ResultRow<ReturnType<typeof conditional>> = { id: 2 }
 Pg.Renderer.make().render(grouped)
+const withJoin = first.pipe(withExtra(true))
+const joinedFirst: 1 = ({} as Query.ResultRow<typeof withJoin>).id
+// @ts-expect-error a reusable FROM cannot replace an existing source
+read.pipe(fromDocs)
+// @ts-expect-error the conditional join may already have supplied extra
+withJoin.pipe(withExtra(true))
 Pg.Renderer.make().render(read.pipe(withExtra(true)))
 Pg.Renderer.make().render(Query.insert(docs).pipe(Query.from(rows), returnId))
 Pg.Renderer.make().render(Query.insert(docs).pipe(Query.from(arrays), returnId))

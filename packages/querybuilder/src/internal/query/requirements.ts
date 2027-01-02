@@ -1,57 +1,3 @@
-import * as Expression from "../scalar.js"
-import { flattenSelection } from "../projections.js"
-import * as Ast from "./ast.js"
-import type { Plan } from "./plan.js"
-import type { QueryScope } from "./visitor.js"
-
-export const statementCapability = {
-  select: "read", set: "read",
-  insert: "write", update: "write", delete: "write", merge: "write", truncate: "write",
-  createTable: "ddl", createIndex: "ddl", dropTable: "ddl", dropIndex: "ddl", alterTable: "ddl",
-  transaction: "transaction", commit: "transaction", rollback: "transaction", savepoint: "transaction",
-  rollbackTo: "transaction", releaseSavepoint: "transaction"
-} as const satisfies Record<Ast.QueryStatement, QueryCapability>
-
-// PostgreSQL propagates row locks through FROM subqueries and lateral sources,
-// but not into a WITH definition or a subquery evaluated as an expression.
-const restrictsRowLock = (ast: QueryScope["ast"]): boolean => {
-  if (ast.kind === "set" || ast.distinct || ast.distinctOn?.length || ast.groupBy.length ||
-    ast.having.length || ast.joins.some(({ kind }) => kind === "left" || kind === "right" || kind === "full") ||
-    ast.orderBy.some(({ value }) => value[Expression.TypeId].kind !== "scalar") ||
-    flattenSelection(ast.select).some(({ expression }) => expression[Expression.TypeId].kind !== "scalar")) return true
-  const restricted = ({ source }: Ast.FromClause | Ast.JoinClause): boolean =>
-    typeof source === "object" && source !== null && "kind" in source &&
-    (source.kind === "derived" || source.kind === "lateral") && "plan" in source &&
-    restrictsRowLock((source.plan as Plan.Any)[Ast.TypeId])
-  return (ast.from !== undefined && restricted(ast.from)) || ast.joins.some(restricted)
-}
-
-export const collectRequirements = (ast: QueryScope["ast"], features: Set<SqlFeature>): void => {
-  if (ast.distinctOn?.length) features.add("distinctOn")
-  if (ast.lock) features.add(ast.kind === "select" ? "rowLocking" : "mysqlMutationModifier")
-  if (ast.kind === "select" && ast.lock && restrictsRowLock(ast)) features.add("extendedRowLocking")
-  if (ast.setBase && (ast.setBase as Plan.Any)[Ast.TypeId].lock) features.add("extendedRowLocking")
-  if (ast.joins.some((join) => join.kind === "full")) features.add("fullJoin")
-  if (ast.joins.some((join) => join.kind === "right")) features.add("rightJoin")
-  for (const operation of ast.setOperations ?? []) {
-    if ((operation.query as Plan.Any)[Ast.TypeId].lock) features.add("extendedRowLocking")
-    if (operation.kind !== "union") features.add(operation.all ? "setAll" : "setIntersection")
-  }
-  if (ast.kind === "merge") features.add("merge")
-  if (ast.conflict) {
-    features.add("insertConflict")
-    if (ast.conflict.target?.kind === "constraint") features.add("conflictConstraint")
-    if (ast.conflict.where || (ast.conflict.target?.kind === "columns" && ast.conflict.target.where)) features.add("conflictWhere")
-  }
-  if (ast.kind === "update" || ast.kind === "delete") {
-    if (ast.limit) features.add("mysqlMutationLimit")
-    if (ast.orderBy.length) features.add("mysqlMutationOrder")
-    if (ast.targets && ast.targets.length > 1) features.add(ast.kind === "update" ? "multiUpdate" : "multiDelete")
-    if (ast.joins.length || ast.fromSources?.length) features.add(ast.kind === "update" ? "joinedUpdate" : "joinedDelete")
-  }
-  if (statementCapability[ast.kind] === "write" && Object.keys(ast.select).length) features.add("returning")
-}
-
 /** Query capabilities directly modeled by the current plan AST. */
 export type QueryCapability = "read" | "write" | "ddl" | "transaction" | "locking" | "opaque"
 
@@ -59,6 +5,8 @@ export const supportedDialects = ["postgres", "mysql", "sqlite"] as const
 export type SupportedDialect = typeof supportedDialects[number]
 
 const postgresOnly = { postgres: true, mysql: false, sqlite: false } as const
+const exceptPostgres = { postgres: false, mysql: true, sqlite: true } as const
+const sqliteOnly = { postgres: false, mysql: false, sqlite: true } as const
 const mysqlOnly = { postgres: false, mysql: true, sqlite: false } as const
 const servers = { postgres: true, mysql: true, sqlite: false } as const
 const exceptMysql = { postgres: true, mysql: false, sqlite: true } as const
@@ -66,9 +14,14 @@ const allEngines = { postgres: true, mysql: true, sqlite: true } as const
 
 /** Engine support for SQL syntax, independent of a query's read/write behavior. */
 export const sqlFeatures = {
+  nonPostgresAssignment: exceptPostgres,
+  nonPostgresGrouping: exceptPostgres,
+  nonPostgresOrdering: exceptPostgres,
   aggregateFilter: exceptMysql,
   aggregateOrder: exceptMysql,
   orderedSet: postgresOnly,
+  windowGroups: exceptMysql,
+  sqliteWindowFrame: sqliteOnly,
   returning: exceptMysql,
   rowLocking: servers,
   extendedRowLocking: mysqlOnly,
@@ -78,6 +31,18 @@ export const sqlFeatures = {
   merge: postgresOnly,
   setAll: servers,
   regex: servers,
+  jsonContainment: servers,
+  jsonInsertArrayIndex: servers,
+  jsonInsertAfter: servers,
+  jsonWildcard: servers,
+  jsonWideIndex: exceptPostgres,
+  jsonLargeIndex: sqliteOnly,
+  jsonDescendingSlice: postgresOnly,
+  jsonUnboundedDescend: postgresOnly,
+  jsonSlice: servers,
+  jsonDescend: servers,
+  jsonPathMatch: postgresOnly,
+  jsonStripNulls: postgresOnly,
   quantifiedComparison: servers,
   lateral: servers,
   modifyingCte: postgresOnly,
@@ -88,8 +53,14 @@ export const sqlFeatures = {
   createIndexIfNotExists: exceptMysql,
   dropIndexIfExists: exceptMysql,
   createTableIfNotExists: allEngines,
+  mysqlRowDefault: mysqlOnly,
+  chainedGenerated: exceptPostgres,
+  forwardGenerated: exceptMysql,
   identityColumn: postgresOnly,
   arrayColumn: postgresOnly,
+  zeroLengthColumn: exceptPostgres,
+  extendedColumnParameters: exceptMysql,
+  sqliteColumnParameters: sqliteOnly,
   deferrablePrimaryKey: postgresOnly,
   deferrableUnique: postgresOnly,
   uniqueNullsNotDistinct: postgresOnly,
@@ -141,49 +112,53 @@ export type UnsupportedFeatures<Dialect extends string> =
     ? { [Feature in SqlFeature]: typeof sqlFeatures[Feature][Dialect] extends false ? Feature : never }[SqlFeature]
     : Dialect extends "standard" ? Exclude<SqlFeature, typeof standardFeatures[number]> : never
 
-const labels: Record<SqlFeature, string> = {
+// Most diagnostics name a feature verbatim. Keep exceptions for SQL terms
+// and cases where the feature name alone would be ambiguous.
+const labels: Partial<Record<SqlFeature, string>> = {
+  nonPostgresGrouping: "grouping or deduplication without a PostgreSQL equality operator",
+  nonPostgresOrdering: "ordering without a PostgreSQL sort operator",
+  jsonWildcard: "wildcard",
+  jsonWideIndex: "JSON index outside the signed 32-bit range",
+  jsonLargeIndex: "JSON index outside the 32-bit offset range",
+  jsonSlice: "slice",
+  jsonDescend: "recursive descent",
   aggregateFilter: "aggregate FILTER",
   aggregateOrder: "aggregate ORDER BY",
   orderedSet: "ordered-set aggregate",
-  returning: "returning",
-  rowLocking: "row locking",
+  windowGroups: "GROUPS window frame",
+  sqliteWindowFrame: "SQLite window frame",
   extendedRowLocking: "row locking on this SELECT or set operand",
-  fullJoin: "full join",
-  rightJoin: "right join",
   setIntersection: "set operator",
-  merge: "merge statement",
   setAll: "set operator all variant",
   regex: "regex operator",
-  quantifiedComparison: "quantified comparison",
   lateral: "lateral source",
   modifyingCte: "data-modifying cte",
   truncate: "truncate statement",
-  truncateOptions: "truncate options",
-  transactionOptions: "transaction options",
-  transactionIsolation: "transaction isolation",
   createIndexIfNotExists: "create index options",
   dropIndexIfExists: "drop index options",
   createTableIfNotExists: "create table options",
+  mysqlRowDefault: "column references in default expressions",
+  chainedGenerated: "generated columns referencing generated columns",
+  forwardGenerated: "forward references to computed columns",
   identityColumn: "identity column options",
   arrayColumn: "array column options",
+  zeroLengthColumn: "zero-length character column",
+  extendedColumnParameters: "column parameters outside MySQL limits",
+  sqliteColumnParameters: "column parameters outside PostgreSQL and MySQL limits",
   deferrablePrimaryKey: "primary key constraint options",
   deferrableUnique: "unique constraint options",
   uniqueNullsNotDistinct: "unique constraint options",
   deferrableForeignKey: "foreign key constraint options",
   dropTableIfExists: "drop table options",
-  insertConflict: "insert conflict",
+  nonPostgresAssignment: "assignment without an explicit cast",
   conflictWhere: "conflict predicate",
   conflictConstraint: "named conflict target",
-  joinedUpdate: "joined update",
-  joinedDelete: "joined delete",
   multiUpdate: "multi-table update",
   multiDelete: "multi-table delete",
-  mysqlMutationModifier: "mutation modifier",
-  mysqlMutationOrder: "mutation order",
-  mysqlMutationLimit: "mutation limit",
-  distinctOn: "distinct on",
-  generateSeries: "generate_series"
 }
+
+const featureLabel = (feature: SqlFeature) =>
+  labels[feature] ?? feature.replace(/^mysql/, "").replace(/[A-Z]/g, letter => " " + letter.toLowerCase()).trim()
 
 export class UnsupportedCapabilityError extends Error {
   readonly _tag = "UnsupportedCapabilityError"
@@ -191,9 +166,14 @@ export class UnsupportedCapabilityError extends Error {
     super(feature === "merge" ? `Unsupported merge statement for ${dialect}`
       : feature === "generateSeries" ? "Unsupported table function source for SQL rendering"
       : feature === "dialect" ? `Query is incompatible with the ${dialect} dialect`
+      : feature === "jsonContainment" ? "Unsupported container operator for SQL rendering"
+      : dialect === "sqlite" && (feature === "jsonWildcard" || feature === "jsonSlice" || feature === "jsonDescend")
+        ? `SQLite JSON paths do not support ${labels[feature]} segments`
+      : feature === "jsonWideIndex" || feature === "jsonLargeIndex" ? `Unsupported ${dialect} ${labels[feature]}`
+      : feature.startsWith("json") ? `Unsupported JSON feature for ${dialect}: ${feature}`
       : dialect === "standard" && feature === "regex" ? "Unsupported standard regular-expression predicates"
       : dialect === "standard" && (feature === "joinedUpdate" || feature === "joinedDelete") ? "Unsupported standard joined mutation"
-      : `Unsupported ${dialect} ${labels[feature]}`)
+      : `Unsupported ${dialect} ${featureLabel(feature)}`)
   }
 }
 

@@ -176,10 +176,12 @@ test("bind errors are typed, scoped to the offending parameter and omit values f
 })
 
 test("compilation rejects unused declarations and foreign markers, including the same name from a different statement", async () => {
+  // @ts-expect-error Test runtime validation for untyped callers.
   const unused = Statement.make({ ignored: Column.text() }, () => Query.select({ id: Query.literal(1) }))
   const error = await Effect.runPromise(Effect.flip(Sq.Compiler.compileEffect(unused)))
   expect(error).toBeInstanceOf(Sq.Compiler.QueryRenderError)
   expect(error.cause).toBeInstanceOf(Error)
+  // @ts-expect-error Existing plans keep their own slots.
   const foreign = Statement.make({ id: records.id }, () => read.plan)
   expect(() => Sq.Compiler.compile(foreign as never)).toThrow("Unbound statement parameter 'id'")
   expect(() => Sq.Compiler.compile(read.plan as never)).toThrow("Unbound statement parameter 'id'")
@@ -188,4 +190,35 @@ test("compilation rejects unused declarations and foreign markers, including the
   expect(() => Sq.Renderer.make().render(read.plan as never)).toThrow("Unbound statement parameter 'id'")
   expect(() => Sq.Renderer.make().render(read.plan.pipe(Query.limit(2)) as never)).toThrow("Unbound statement parameter 'id'")
   expect(Sq.Compiler.compile(read).bind({ id: 7 }).params).toEqual([7])
+})
+
+test("named inputs in nested queries and JSON keep their names across binding", async () => {
+  const statement = Statement.make({ id: records.id, text: Column.text() }, ({ id, text }) =>
+    Query.select({
+      id: Query.scalar(Query.select({ id })),
+      info: Json.buildObject({ text, id })
+    }))
+  for (const compiled of [Pg.Compiler.compile(statement), My.Compiler.compile(statement), Sq.Compiler.compile(statement)]) {
+    expect(compiled.parameterNames).toEqual(["id", "text"])
+    expect(compiled.parameterized).toBeTrue()
+    const bound = compiled.bind({ id: 7, text: "seven" })
+    expect(compiled.parameterCount).toBe(bound.params.length)
+    expect(bound.params.length).toBeGreaterThan(compiled.parameterNames.length)
+  }
+  const rows = await Effect.runPromise(Sq.Executor.make().prepare(statement).execute({ id: 7, text: "seven" }).pipe(
+    Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))
+  ))
+  expect(rows).toEqual([{ id: 7, info: { text: "seven", id: 7 } }])
+})
+
+test("equal parameter declarations never share a runtime marker", () => {
+  const shape = { id: records.id }
+  const identity = Symbol()
+  const statement = Statement.make(shape, ({ id }) => {
+    const foreign = Statement.make(shape, ({ id: local }) =>
+      Query.select({ local, foreign: Query.scalar(Query.select({ id })) }), identity)
+    expect(() => Pg.Compiler.compile(foreign)).toThrow("Unbound statement parameter 'id'")
+    return Query.select({ id })
+  }, identity)
+  expect(Pg.Compiler.compile(statement).bind({ id: 4 }).params).toEqual([4])
 })

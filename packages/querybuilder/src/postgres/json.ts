@@ -228,7 +228,8 @@ type JsonPathPredicateResult<
   Query,
   Nullable extends Expression.Nullability = Query extends Expression.Any
     ? MergeNullabilityTuple<[Base, Query]>
-    : Expression.NullabilityOf<Base>
+    : Expression.NullabilityOf<Base>,
+  Kind extends ExpressionAst.JsonQueryPredicateKind = "jsonPathExists"
 > = AstBackedExpression<
   Nullable extends "never" ? boolean : boolean | null,
   PostgresBoolDb,
@@ -236,7 +237,8 @@ type JsonPathPredicateResult<
   Query extends Expression.Any ? MergeDialect<"postgres", DialectOf<Query>> : "postgres",
   Query extends Expression.Any ? MergeAggregation<Expression.KindOf<Base>, Expression.KindOf<Query>> : Expression.KindOf<Base>,
   Expression.DependenciesOf<Base> | (Query extends Expression.Any ? Expression.DependenciesOf<Query> : never),
-  ExpressionAst.JsonQueryPredicateNode<ExpressionAst.JsonQueryPredicateKind, Base, Extract<Query, Expression.Any | string>>
+  ExpressionAst.JsonQueryPredicateNode<Kind, Base,
+    Query extends JsonPath.CanonicalSegment | JsonPath.Path<any> ? JsonPath.Path<JsonPathSegmentsOf<Query>> : Extract<Query, Expression.Any | string>>
 >
 
 type JsonbPathInput = JsonPath.Path<any> | JsonPath.CanonicalSegment | string
@@ -250,8 +252,8 @@ type JsonbPathExistsResult<Args extends JsonbPathExistsArgs> =
   Args extends readonly [infer Base extends PostgresJsonbExpression<any>, infer Query]
     ? JsonPathPredicateResult<Base, Query>
     : Args extends readonly [infer Access extends PostgresJsonbExpression<any>]
-      ? JsonPathPredicateResult<JsonAccessBase<Access>, undefined>
-      : <Base extends PostgresJsonbExpression<any>>(base: Base) => JsonPathPredicateResult<Base, undefined>
+      ? JsonPathPredicateResult<JsonAccessBase<Access>, JsonPath.Path<JsonAccessSegments<Access>>>
+      : <Base extends PostgresJsonbExpression<any>>(base: Base) => JsonPathPredicateResult<Base, Args[0]>
 
 type JsonbDeleteResult<
   Base extends PostgresJsonbExpression<any>,
@@ -476,7 +478,7 @@ const jsonPathOperators = {
   >(
     base: Base,
     query: Query & JsonPathPredicateQueryInput<Query>
-  ) => postgresJson.pathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe">,
+  ) => postgresJson.pathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe", "jsonPathMatch">,
   delete: <
     Base extends PostgresJsonExpression<any>,
     Target extends JsonPath.CanonicalSegment | JsonPath.Path<any>
@@ -539,18 +541,18 @@ const jsonbPaths = {
 
   key: <const Key extends string>(value: Key): JsonbSegmentOperation<JsonPath.KeySegment<Key>> =>
     jsonbSegmentOperation(JsonPath.key(value)),
-  index: <const Index extends number>(value: Index): JsonbSegmentOperation<JsonPath.IndexSegment<Index>> =>
-    jsonbSegmentOperation(JsonPath.index(value)),
+  index: <const Index extends number>(value: JsonPath.IndexInput<Index, -2147483648, 2147483647>): JsonbSegmentOperation<JsonPath.IndexSegment<Index>> =>
+    jsonbSegmentOperation(JsonPath.index<Index>(value)),
   wildcard: (): JsonbSegmentOperation<JsonPath.WildcardSegment> =>
     jsonbSegmentOperation(JsonPath.wildcard()),
   slice: <
     const Start extends number | undefined = undefined,
     const End extends number | undefined = undefined
   >(
-    start?: Start,
-    end?: End
+    start?: JsonPath.IndexInput<Start, -2147483648, 2147483647>,
+    end?: JsonPath.IndexInput<End, -2147483648, 2147483647>
   ): JsonbSegmentOperation<JsonPath.SliceSegment<Start, End>> =>
-    jsonbSegmentOperation(JsonPath.slice(start, end)),
+    jsonbSegmentOperation(JsonPath.slice<Start, End>(start, end)),
   descend: (): JsonbSegmentOperation<JsonPath.DescendSegment> =>
     jsonbSegmentOperation(JsonPath.descend()),
   get: ((...args: readonly [unknown] | readonly [unknown, unknown]) => {
@@ -810,7 +812,7 @@ const jsonbPathFunctions = {
   >(
     base: Base & JsonbBaseGuard<Base, "jsonb.pathMatch">,
     query: Query & JsonPathPredicateQueryInput<Query>
-  ) => postgresJsonb.pathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe">
+  ) => postgresJsonb.pathMatch<Base, Query>(base, query as JsonPathPredicateQueryInput<Query>) as unknown as JsonPathPredicateResult<Base, Query, "maybe", "jsonPathMatch">
 }
 
 const jsonb: typeof jsonbPaths & typeof jsonbPredicates & typeof jsonbMutations & typeof jsonbFunctions & typeof jsonbPathFunctions = {

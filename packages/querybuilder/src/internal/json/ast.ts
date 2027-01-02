@@ -43,6 +43,7 @@ export interface JsonNode<
   Kind extends JsonKind = JsonKind
 > {
   readonly kind: Kind
+  readonly jsonSchema?: typeof import("../runtime/schema.js").jsonSchema
   readonly value?: Expression.Any
   readonly base?: Expression.Any
   readonly left?: Expression.Any

@@ -39,6 +39,7 @@ Pg.Executor.make().execute(compiled.plan)
 Pg.Executor.make().prepare(bound.plan)
 // @ts-expect-error piping another clause cannot erase unbound parameters
 Pg.Executor.make().execute(find.plan.pipe(Query.limit(1)))
+// @ts-expect-error foreign unbound plans are rejected at statement construction
 const foreign = Statement.make({ id: events.id }, () => find.plan)
 // @ts-expect-error a new statement cannot claim the inputs of an existing plan
 Pg.Compiler.compile(foreign)

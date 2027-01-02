@@ -1,4 +1,6 @@
-import { unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
+import { sqliteExtractFormats } from "../query/extract.js"
+import { requiredJsonParent } from "../runtime/schema.js"
+import { renderJsonDocument, unsupportedJsonFeature, extractJsonBase, isJsonPathValue, extractJsonPathSegments, extractJsonKeys, extractJsonValue, renderJsonPathSegment } from "../json/renderer.js"
 import { renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
 import { isJsonb, expressionDriverContext, renderAggregate, renderCommonExpression, comparisonOperators, renderBinaryExpression, renderSubqueryExpressionPlan } from "./common-expression.js"
@@ -25,7 +27,7 @@ import {
 } from "../runtime/driver-value-mapping.js"
 import type { Projection } from "../projections.js"
 import * as SchemaExpression from "../schema-expression-value.js"
-import { renderReferentialAction, validateOptions, type DdlExpressionLike, type TableOptionSpec } from "../table-options.js"
+import { renderReferentialAction, type DdlExpressionLike, type TableOptionSpec } from "../table-options.js"
 import * as Casing from "../casing.js"
 
 const renderDbType = (
@@ -155,14 +157,19 @@ const renderColumnDefinition = (
     quoteColumn(columnName, state, dialect, tableName),
     column.metadata.ddlType === undefined
       ? renderDbType(dialect, column.metadata.dbType)
-      : renderDbTypeName(column.metadata.ddlType)
+      : renderDbTypeName(column.metadata.dbType.dialect === "standard" && column.metadata.dbType.kind === "timestamp"
+        ? column.metadata.ddlType.replace(/^timestamp\(/, "datetime(")
+        : column.metadata.ddlType)
   ]
   if (column.metadata.identity) {
     throw new Error("Unsupported sqlite identity column options")
   } else if (column.metadata.generatedValue) {
     clauses.push(`generated always as (${renderDdlExpression(column.metadata.generatedValue, expressionState, dialect)}) stored`)
   } else if (column.metadata.defaultValue) {
-    clauses.push(`default ${renderDdlExpression(column.metadata.defaultValue, expressionState, dialect)}`)
+    const value = column.metadata.defaultValue
+    const sql = renderDdlExpression(value, expressionState, dialect)
+    const expression = !SchemaExpression.isSchemaExpression(value) && expressionNode(value).kind !== "literal"
+    clauses.push(expression ? `default (${sql})` : `default ${sql}`)
   }
   if (!column.metadata.nullable) {
     clauses.push("not null")
@@ -185,7 +192,7 @@ const renderCreateTableSql = (
   )
   const options = table[Table.OptionsSymbol] as unknown
   const tableOptions = (Array.isArray(options) ? options : [options]) as readonly TableOptionSpec[]
-  validateOptions(table[Table.TypeId].name, fields, tableOptions)
+  table[Table.TypeId].checks.validateOptions(table[Table.TypeId].name, fields, tableOptions, tableCasing)
   for (const option of tableOptions) {
     if (typeof option !== "object" || option === null || !("kind" in option)) {
       continue
@@ -459,13 +466,13 @@ const renderFunctionCall = (
 ): string => {
   const functionName = renderFunctionName(name)
   const functionArgs = args as readonly Expression.Any[]
-  if (functionName === "array") {
-    return `ARRAY[${functionArgs.map((arg) => renderExpression(arg, state, dialect)).join(", ")}]`
-  }
   if (functionName === "extract") {
     const field = functionArgs[0]!
     const source = functionArgs[1]!
-    return `extract(${renderExtractField(field)} from ${renderExpression(source, state, dialect)})`
+    const unit = renderExtractField(field).toLowerCase()
+    if (!Object.hasOwn(sqliteExtractFormats, unit)) throw new TypeError("Invalid SQLite EXTRACT field")
+    const format = sqliteExtractFormats[unit as keyof typeof sqliteExtractFormats]
+    return `cast(strftime('${format}', ${renderExpression(source, state, dialect)}) as integer)`
   }
   const renderedArgs = functionArgs.map((arg) => renderExpression(arg, state, dialect)).join(", ")
   if (functionArgs.length === 0) {
@@ -745,7 +752,18 @@ const renderJsonExpression = (
           unsupportedJsonFeature(dialect, insertAfter ? "jsonInsertAfter" : "jsonInsertArrayIndex")
         }
         const functionName = kind === "jsonInsert" ? "json_insert" : createMissing ? "json_set" : "json_replace"
-        return `${functionName}(${renderExpression(base, state, dialect)}, ${renderSqliteJsonPath(segments, state, dialect)}, ${renderJsonInputExpression(nextValue, state, dialect)})`
+        const document = renderExpression(base, state, dialect)
+        const path = renderSqliteJsonPath(segments, state, dialect)
+        const value = renderJsonInputExpression(nextValue, state, dialect)
+        const edit = (doc: string) => `${functionName}(${doc}, ${path}, ${value})`
+        if (segments.length === 1 || functionName === "json_replace") return edit(document)
+        const required = requiredJsonParent(base, segments)
+        if (!required) return edit(document)
+        const parent = renderSqliteJsonPath(segments.slice(0, required), state, dialect)
+        const guarded = (doc: string) =>
+          `(case when json_type(${doc}, ${parent}) is null then ${doc} else ${edit(doc)} end)`
+        const inline = dialect.renderLiteral === renderSqliteDdlLiteral || expression[Expression.TypeId].kind !== "scalar"
+        return renderJsonDocument(base, document, inline, guarded)
       }
       return undefined
     }
@@ -869,7 +887,7 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
       sql = ast.distinctOn && ast.distinctOn.length > 0
         ? `select distinct on (${ast.distinctOn.map((value) => renderExpression(value, state, dialect)).join(", ")}) ${rendered.sql}`
         : `select${ast.distinct ? " distinct" : ""} ${rendered.sql}`
-      sql += renderSelectClauses(ast, state, dialect)
+      sql += renderSelectClauses(ast, state, dialect, rendered.distinctOrder)
       if (ast.lock) {
         throw new Error("Unsupported sqlite row locking")
       }
@@ -892,10 +910,15 @@ export const renderQueryAst = scopedQuery((ast, state, dialect) => {
           `${quoteColumn(entry.columnName, state, dialect, targetSource.tableName)} = ${renderExpression(entry.value, conflictValueState, dialect)}`
         ).join(", ")
         if (dialect.name === "postgres" || dialect.name === "sqlite") {
+          const predicate = conflict.target?.kind === "columns" && conflict.target.where
+            ? " where " + (conflict.target.indexPredicate
+                ? renderDdlExpression(conflict.target.where, { ...targetCasingState, rowLocalColumns: true }, dialect)
+                : renderExpression(conflict.target.where, state, dialect))
+            : ""
           const targetSql = conflict.target?.kind === "constraint"
             ? ` on conflict on constraint ${dialect.quoteIdentifier(Casing.applyCategory(targetCasingState.casing, "constraints", conflict.target.name))}`
             : conflict.target?.kind === "columns"
-              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${conflict.target.where ? ` where ${renderExpression(conflict.target.where, state, dialect)}` : ""}`
+              ? ` on conflict (${conflict.target.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})${predicate}`
               : " on conflict"
           sql += targetSql
           sql += conflict.action === "doNothing"

@@ -5,9 +5,11 @@ import * as Table from "../table.js"
 import * as RowSet from "../row-set.js"
 import { flattenSelection } from "../projections.js"
 import {
-  allDialects, collectUnboundedMutations, deterministicOrdering, tableName,
+  allDialects, collectUnboundedMutations, tableName,
   type QueryAnalysis, type SourceDependency, type TableAccess, type UnboundedMutation
 } from "./analysis.js"
+import { postgresSortable } from "../datatypes/capabilities.js"
+import { orderedTable } from "./order-proof.js"
 import type { Plan } from "./plan.js"
 import { supportedDialects, sqlFeatures } from "./requirements.js"
 import * as Ast from "./ast.js"
@@ -35,8 +37,42 @@ export const stableExpression = (
   }
 }
 
+// Scope zero has no outer bindings. Cache only immutable physical identities,
+// never a plan, a predicate, parameters or a mutable report.
+const dependencies = new WeakMap<ExpressionAst.ColumnNode, SourceDependency>()
+const dependencyOf = (node: ExpressionAst.ColumnNode) => {
+  let dependency = dependencies.get(node)
+  if (!dependency) {
+    dependency = Object.freeze({ scope: 0, sourceScope: 0, source: node.tableName, column: node.columnName })
+    dependencies.set(node, dependency)
+  }
+  return dependency
+}
+
+interface Access {
+  readonly tables: readonly TableAccess[]
+  readonly names: readonly string[]
+}
+const reads = new WeakMap<Table.AnyTable, Access>()
+const writes = new WeakMap<Table.AnyTable, Access>()
+const accessOf = (table: Table.AnyTable, alias: string, update: boolean): Access => {
+  const cache = update ? writes : reads
+  let access = cache.get(table)
+  if (!access || access.tables[0]!.alias !== alias) {
+    const { baseName: name, schemaName = "public" } = table[Table.TypeId]
+    const entry: TableAccess = Object.freeze({
+      scope: 0, name, schemaName, alias, access: update ? "write" : "read",
+      physicalSchemaName: schemaName, physicalName: name
+    })
+    access = { tables: Object.freeze([entry]), names: Object.freeze([tableName(name, schemaName)]) }
+    cache.set(table, access)
+  }
+  return access
+}
+
 interface PlanFacts {
-  readonly tables: TableAccess[]
+  primary?: Access
+  joins?: TableAccess[]
   readonly dependencies: SourceDependency[]
   parameters: number
   concrete?: boolean
@@ -48,7 +84,7 @@ export const simpleFields = (plan: Plan.Any, dialect: string, facts?: PlanFacts)
   const ast = plan[Ast.TypeId]
   const update = ast.kind === "update"
   const source = update ? ast.target : ast.from
-  if (!source || ast.lock || ast.distinct || ast.distinctOn ||
+  if (!source || ast.effectCtes?.length || ast.lock || ast.distinct || ast.distinctOn ||
       ast.fromSources?.length || ast.groupBy.length || ast.having.length || ast.setBase || ast.setOperations) return
   if (update) {
     if (ast.from || ast.joins.length || ast.targets?.length !== 1 || ast.targets[0] !== source ||
@@ -70,11 +106,9 @@ export const simpleFields = (plan: Plan.Any, dialect: string, facts?: PlanFacts)
     if (!state || state.casing || structuredSource(table) || sources?.has(clause.tableName) ||
         !compatible(table[RowSet.TypeId]?.dialect)) return false
     if (facts) {
-      const schemaName = state.schemaName ?? "public"
-      facts.tables.push(Object.freeze({
-        scope: 0, name: state.baseName, schemaName, alias: clause.tableName, access: update ? "write" : "read",
-        physicalSchemaName: schemaName, physicalName: state.baseName
-      }))
+      const access = accessOf(table, clause.tableName, update)
+      if (!facts.primary) facts.primary = access
+      else (facts.joins ??= [...facts.primary.tables]).push(access.tables[0]!)
     }
     sources?.add(clause.tableName)
     return true
@@ -87,9 +121,7 @@ export const simpleFields = (plan: Plan.Any, dialect: string, facts?: PlanFacts)
       const db = value[Expression.TypeId].dbType
       if ("extension" in db || "fields" in db || "subtype" in db) return false
       if (node.kind === "literal") facts.parameters++
-      if (node.kind === "column") facts.dependencies.push(Object.freeze({
-        scope: 0, sourceScope: 0, source: node.tableName, column: node.columnName
-      }))
+      if (node.kind === "column") facts.dependencies.push(dependencyOf(node))
     }
     return stableExpression(value, node, scalar)
   }
@@ -102,18 +134,25 @@ export const simpleFields = (plan: Plan.Any, dialect: string, facts?: PlanFacts)
   // Preserve visitor order for the public dependency list.
   const fields = flattenSelection(ast.select)
   if (update) {
-    Table.assertWritable(source.source)
     if (fields.length && !returningDialects.some(engine => engine === dialect)) return
   } else if (!fields.length) return
   for (const { expression } of fields) {
     if (expressionNode(expression)?.kind !== "column" || !scalar(expression)) return
   }
   if (update) {
-    for (const entry of ast.set!) if (entry.tableName !== undefined || !scalar(entry.value)) return
+    const target = source.source as Table.AnyTable
+    const checks = Table.writableChecks(target)
+    let expressions = false
+    for (const entry of ast.set!) {
+      if (entry.tableName !== undefined || !scalar(entry.value)) return
+      if (expressionNode(entry.value).kind !== "literal") expressions = true
+    }
+    // Literal inputs have already passed the target codec.
+    if (expressions && checks.invalidAssignment(ast, source, target[Table.TypeId].fields)) return
   }
   for (const term of ast.where) if (!scalar(term.predicate)) return
   for (const term of ast.orderBy) {
-    if ((term.direction !== "asc" && term.direction !== "desc") || !scalar(term.value)) return
+    if ((term.direction !== "asc" && term.direction !== "desc") || !scalar(term.value) || !postgresSortable(term.value[Expression.TypeId].dbType)) return
   }
   if ((ast.limit && !scalar(ast.limit)) || (ast.offset && !scalar(ast.offset))) return
   return fields
@@ -130,24 +169,25 @@ const readOnly = /*#__PURE__*/ Object.freeze(["read"] as const)
 export const inspectSimple = (plan: Plan.Any, dialect: string) => {
   const ast = plan[Ast.TypeId]
   if (ast.kind !== "select" && ast.kind !== "update") return
-  const facts: PlanFacts = { tables: [], dependencies: [], parameters: 0 }
+  const facts: PlanFacts = { dependencies: [], parameters: 0 }
   const fields = simpleFields(plan, dialect, facts)
   if (!fields) return
   const update = ast.kind === "update"
   const unbounded: UnboundedMutation[] | undefined = update ? [] : undefined
   if (unbounded) collectUnboundedMutations(ast, unbounded)
-  const names = facts.tables.map(table => tableName(table.name, table.schemaName))
-  const tables = Object.freeze(names.length === 1 ? names : [...new Set(names)])
+  const primary = facts.primary!
+  const tables = facts.joins ? Object.freeze(facts.joins) : primary.tables
+  const names = facts.joins ? Object.freeze([...new Set(tables.map(t => tableName(t.name, t.schemaName)))]) : primary.names
   const returnsRows = update && fields.length > 0
   const analysis: QueryAnalysis = Object.freeze({
-    statement: ast.kind, deterministicOrdering: deterministicOrdering(ast),
-    tables: Object.freeze(facts.tables), reads: update ? empty : tables, writes: update ? tables : empty,
+    statement: ast.kind, deterministicOrdering: orderedTable(ast) !== undefined,
+    tables, reads: update ? empty : names, writes: update ? names : empty,
     requirements: returnsRows ? returning : empty,
     dialects: facts.concrete ? Object.freeze(supportedDialects.filter(name => name === dialect)) :
       returnsRows ? returningDialects : allDialects,
     capabilities: update ? writeOnly : readOnly, extensions: empty,
     dependencies: Object.freeze(facts.dependencies), ctes: empty, parameters: facts.parameters, opaque: false,
-    unboundedMutations: unbounded ? Object.freeze(unbounded) : empty
+    unboundedMutations: unbounded?.length ? Object.freeze(unbounded) : empty
   })
   return { fields, analysis }
 }

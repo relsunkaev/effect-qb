@@ -18,18 +18,27 @@ export interface MysqlErrorLike {
   readonly hostname?: string
 }
 
-// A guard for one symbol shouldn't instantiate thousands of unrelated descriptors.
-type KnownErrorTag =
-  | `@mysql/client/${(typeof groups.client)[keyof typeof groups.client][1]}`
-  | `@mysql/global/${(typeof groups.global)[keyof typeof groups.global][1]}`
-  | `@mysql/server/${(typeof groups.server)[keyof typeof groups.server][1]}`
+// Missing symbols contribute never. Index each group directly so narrowing
+// one known error does not require expanding all catalog descriptors.
+type Missing = Record<string, never>
+type InnodbTags = {
+  [S in keyof typeof groups.innodb]: S extends `ER_IB_MSG_${infer Id}` ? `@mysql/server/ib-msg-${Id}` : never
+}
+type KnownErrorTag<S extends MysqlErrorSymbol = MysqlErrorSymbol> =
+  | `@mysql/client/${(typeof groups.client & Missing)[S][1]}`
+  | `@mysql/global/${(typeof groups.global & Missing)[S][1]}`
+  | `@mysql/server/${(typeof groups.server & typeof groups.log & Missing)[S][1]}`
+  | (InnodbTags & Missing)[S]
 
-/** Broad known-MySQL error surface used by the normalizer return type. */
-export interface MysqlKnownErrorBase extends Error, MysqlErrorFields {
-  readonly _tag: KnownErrorTag
+// Covariance lets the guard compare symbols instead of expanding every
+// possible tag and error number when checking the narrower result.
+export interface MysqlKnownErrorBase<out Symbol extends MysqlErrorSymbol = MysqlErrorSymbol> extends Error, MysqlErrorFields {
+  readonly _tag: KnownErrorTag<Symbol>
   readonly category: "server" | "client" | "global"
-  readonly number: MysqlErrorNumber
-  readonly symbol: MysqlErrorSymbol
+  readonly number:
+    | `${(typeof groups.server & typeof groups.client & typeof groups.global & Missing)[Symbol][0]}`
+    | `MY-0${(typeof groups.log & Missing)[Symbol][0] | (typeof groups.innodb & Missing)[Symbol]}`
+  readonly symbol: Symbol
   readonly documentedSqlState?: string | undefined
   readonly messageTemplate: string
   readonly message: string

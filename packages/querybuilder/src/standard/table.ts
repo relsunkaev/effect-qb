@@ -16,7 +16,7 @@ export type TableDefinition<
   Fields extends DialectFieldMap,
   PrimaryKeyColumns extends keyof Fields & string = InlinePrimaryKeyKeys<Fields>,
   Kind extends "schema" | "alias" = "schema",
-  SchemaName extends string = "public",
+  SchemaName extends string | undefined = "public",
   ConflictArbiters extends BaseTable.ConflictArbiter = BaseTable.TableDefinition<
     Name,
     Fields,
@@ -61,35 +61,11 @@ export const OptionsSymbol: typeof BaseTable.OptionsSymbol = BaseTable.OptionsSy
 export const options: typeof BaseTable.options = BaseTable.options
 export const option = BaseTable.option
 
-export function make<
-  Name extends string,
-  Fields extends DialectFieldMap
->(
-  name: BaseTable.NonEmptyStringInput<Name>,
-  fields: Fields & BaseTable.NonEmptyFieldMap<Fields>
-): ReturnType<typeof BaseTable.make<Name, Fields, "public">>
-export function make<
-  Name extends string,
-  Fields extends DialectFieldMap,
-  const SchemaName extends string
->(
-  name: BaseTable.NonEmptyStringInput<Name>,
-  fields: Fields & BaseTable.NonEmptyFieldMap<Fields>,
-  schemaName: BaseTable.NonEmptySchemaNameInput<SchemaName>
-): ReturnType<typeof BaseTable.make<Name, Fields, SchemaName>>
-export function make(
-  name: string,
-  fields: DialectFieldMap,
-  schemaName?: string
-): any {
-  return arguments.length >= 3
-    ? BaseTable.make(name, fields, schemaName as string) as TableDefinition<string, DialectFieldMap, string, "schema", string>
-    : BaseTable.make(name, fields) as TableDefinition<string, DialectFieldMap, string, "schema", string>
-}
+export const make = BaseTable.make
 
 export function alias<Table extends AnyTable, AliasName extends string>(
   table: Table, aliasName: BaseTable.LiteralStringInput<AliasName>
-): TableDefinition<
+): BaseTable.CarryCasing<Table, TableDefinition<
   AliasName,
   FieldsOfTable<Table>,
   PrimaryKeyOfTable<Table>,
@@ -98,7 +74,7 @@ export function alias<Table extends AnyTable, AliasName extends string>(
   ConflictArbiterOfTable<Table>,
   string,
   Table[typeof BaseTable.TypeId]["baseName"]
->
+>>
 export function alias<AliasName extends string>(table: AnyTable, aliasName: BaseTable.LiteralStringInput<AliasName>): unknown {
   return BaseTable.alias(table as any, aliasName)
 }
@@ -119,13 +95,15 @@ type ClassApi = {
       : [schemaName: BaseTable.NonEmptySchemaNameInput<SchemaName>]
   ): <
     Fields extends DialectFieldMap
-  >(fields: Fields & BaseTable.NonEmptyFieldMap<Fields>) => [Self] extends [never]
+  >(fields: Fields & BaseTable.NonEmptyFieldMap<Fields, Name, SchemaName>) => [Self] extends [never]
     ? BaseTable.MissingSelfGeneric
     : TableClassStatic<Name, Fields, InlinePrimaryKeyKeys<Fields>, SchemaName>
 }
 
 export const Class: ClassApi = ((name: string, schemaName = "public") =>
   BaseTable.Class(name as never, schemaName)) as ClassApi
+
+export { orderedFields, type OrderedFields } from "../internal/ddl-validation.js"
 
 export const primaryKey = BaseTable.primaryKey
 export const unique = BaseTable.unique
@@ -138,6 +116,6 @@ export const selectSchema = BaseTable.selectSchema
 export const insertSchema = BaseTable.insertSchema
 export const updateSchema = BaseTable.updateSchema
 
-export type SelectOf<Table extends AnyTable> = BaseTable.SelectOf<Table>
-export type InsertOf<Table extends AnyTable> = BaseTable.InsertOf<Table>
-export type UpdateOf<Table extends AnyTable> = BaseTable.UpdateOf<Table>
+export type SelectOf<Table extends BaseTable.RowSource> = BaseTable.SelectOf<Table>
+export type InsertOf<Table extends BaseTable.RowSource> = BaseTable.InsertOf<Table>
+export type UpdateOf<Table extends BaseTable.RowSource> = BaseTable.UpdateOf<Table>

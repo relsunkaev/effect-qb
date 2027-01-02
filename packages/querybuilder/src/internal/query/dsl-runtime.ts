@@ -1,16 +1,20 @@
+import { fitsInteger, literalNumber } from "../coercion/number.js"
+import { assertInequality } from "../datatypes/capabilities.js"
+import { branchDescriptor } from "../coercion/branch.js"
 import { pipeArguments,type Pipeable } from "effect/Pipeable"
-import * as Schema from "effect/Schema"
 import * as ExpressionAst from "../expression-ast.js"
 import * as JsonPath from "../json/path.js"
 import { isJsonExpression, withJsonPathAccess } from "../json/path-access.js"
-import { commonBranchType } from "../runtime/branch-type.js"
-import { normalizeDbValue } from "../runtime/normalize.js"
+import { changesRepresentation, commonBranchType } from "../runtime/branch-type.js"
+import { jsonSchema, runtimeSchemaForDbType } from "../runtime/schema.js"
+import { assignmentInput } from "../coercion/assignment-input.js"
 import { isJsonDbType } from "../runtime/driver-value-mapping.js"
 import * as Expression from "../scalar.js"
+import type { CanCompareDbTypes } from "../coercion/rules.js"
 import type {
   AstBackedExpression,
   BinaryPredicateExpression,
-  ComparableArgs,
+  ComparableInput,
   TextArgs,
   DialectAsExpression,
   DialectAsNumericExpression,
@@ -153,7 +157,7 @@ export function jsonInput(
   const { nullability, dialect, kind, dependencies } = value[Expression.TypeId]
   return withJsonPathAccess(CoreQuery.makeExpression({
     runtime: undefined, dbType, nullability, dialect, kind, dependencies
-  }, { kind: conversion ?? "jsonToJson", value }))
+  }, { kind: conversion ?? "jsonToJson", value, jsonSchema }))
 }
 
 /** Like the JSON document itself, a key test can be SQL NULL. */
@@ -197,8 +201,23 @@ export const jsonDbTypeOf = <Base extends JsonExpressionLike<any>>(
   base: Base
 ): JsonDbOfExpression<Base> => base[Expression.TypeId].dbType as JsonDbOfExpression<Base>
 
-export const branchType = (values: readonly Expression.Any[], fallback = values[0]!) =>
-  commonBranchType(values.map(value => value[Expression.TypeId]), fallback[Expression.TypeId])
+export const branchType = (values: readonly Expression.Any[], dialect: string, fallback = values[0]!) => {
+  let db = branchDescriptor(values, dialect)
+  if (values.some(value => literalNumber(value) !== undefined)) {
+    const anchor = branchDescriptor(values.filter(value => literalNumber(value) === undefined), dialect)
+    if (anchor && values.every(value => {
+      const n = literalNumber(value)
+      return n === undefined || fitsInteger(n, anchor.kind)
+    })) db = anchor
+  }
+  const states = values.map(value => value[Expression.TypeId])
+  const common = commonBranchType(states, fallback[Expression.TypeId], db)
+  // Even an always-NULL cast participates in SQL common-type resolution.
+  // Once the wire type changes, the old branch codec cannot read the result.
+  return states.some(state => changesRepresentation(state.dbType, common.dbType))
+    ? { ...common, runtimeSchema: runtimeSchemaForDbType(common.dbType), driverValueMapping: common.dbType.driverValueMapping }
+    : common
+}
 
 export const resolveCoalesceNullabilityRuntime = (
   values: readonly Expression.Any[]
@@ -238,21 +257,6 @@ export const toMutationValueExpression = <Value>(
   column: Expression.Any
 ): Expression.Any => {
   const columnState = column[Expression.TypeId]
-  const normalizeMutationValue = (candidate: unknown): unknown => {
-    if (candidate === null && columnState.nullability !== "never") {
-      return null
-    }
-    if (isPrimitiveValue(columnState.runtimeSchema, candidate)) return candidate
-    const runtimeSchemaAccepts = columnState.runtimeSchema !== undefined &&
-      (Schema.is(columnState.runtimeSchema) as (input: unknown) => boolean)(candidate)
-    if (runtimeSchemaAccepts) {
-      return candidate
-    }
-    const normalized = normalizeDbValue(columnState.dbType, candidate)
-    return columnState.runtimeSchema === undefined
-      ? normalized
-      : (Schema.decodeUnknownSync as any)(columnState.runtimeSchema)(normalized)
-  }
   let candidate: unknown = value
   if (value !== null && typeof value === "object" && Expression.TypeId in value) {
     const expression = value as unknown as Expression.Any
@@ -264,7 +268,9 @@ export const toMutationValueExpression = <Value>(
   // UNNEST inputs and driver mappings. Effect executors capture that boundary.
   let literal: ExpressionAst.LiteralNode
   try {
-    literal = { kind: "literal", value: normalizeMutationValue(candidate) }
+    const normalized = isPrimitiveValue(columnState.runtimeSchema, candidate) ? candidate
+      : assignmentInput(columnState.dbType, columnState.runtimeSchema, columnState.nullability !== "never")(candidate)
+    literal = { kind: "literal", value: normalized }
   } catch (cause) {
     literal = { kind: "literal", value: undefined, encodingFailure: { cause } }
   }
@@ -357,7 +363,9 @@ export const bindDialectInputs = <
   const literal = <const Value extends CoreQuery.LiteralValue>(value: Value): DialectLiteralExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
     makeDialectLiteral(profile, value)
 
-  const column = <Name extends string, Db extends Expression.DbType.Any>(name: Name, dbType: Db, nullable = false) =>
+  const column = <Name extends string, Db extends Expression.DbType.Any, Nullable extends boolean = false>(
+    name: Name, dbType: Db, nullable?: Nullable
+  ) =>
     makeDialectColumn(profile.dialect, name, dbType, nullable)
 
   const toDialectExpression = <Value extends CoreQuery.ExpressionInput>(
@@ -380,10 +388,13 @@ export const bindDialectInputs = <
 
   const toDialectStringExpression = <Value extends CoreQuery.StringExpressionInput>(
     value: Value
-  ): DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> =>
-    (typeof value === "string"
-      ? literal(value)
-      : value) as DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+  ): DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb> => {
+    if (typeof value !== "string" && !isExpressionValue(value)) {
+      throw new TypeError("Expected a string literal or SQL expression")
+    }
+    return (typeof value === "string" ? literal(value) : value) as
+      DialectAsStringExpression<Value, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>
+  }
 
   const toDialectNumericExpression = <Value extends CoreQuery.NumericExpressionInput>(
     value: Value, context?: "source" | "pagination"
@@ -402,12 +413,58 @@ type Profile = QueryDialectProfile<
 type OrdinaryComparison = QuantifiedComparisonOperator | "isDistinctFrom" | "isNotDistinctFrom"
 type TextComparison = "like" | "ilike" | "regexMatch" | "regexIMatch" | "regexNotMatch" | "regexNotIMatch"
 
-// Keep the dialect witnesses named in emitted declarations. Expanding them
-// at each comparison repeats the whole coercion matrix for every operator.
+// Only two columns bypass literal binding. A wrapped literal, even in a
+// union, still needs the opposite column's codec.
+type ColumnOperand = Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode }
+type CheckedOperand<L extends CoreQuery.ExpressionInput, R extends CoreQuery.ExpressionInput, D extends Profile, K extends OrdinaryComparison> =
+  ComparableInput<L, R, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
+
+// Resolve the dialect's literal witnesses only for actual literals. Already
+// typed operands keep their AST, dependencies and aggregation unchanged.
+type ComparisonOperand<Value extends CoreQuery.ExpressionInput, D extends Profile> =
+  Value extends Expression.Any ? Value : DialectLiteralExpression<
+    Extract<Value, CoreQuery.LiteralValue>, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"]
+  >
+
+// A pair of built-in numeric columns shares an operator family across all
+// three dialects. Neither operand is a literal requiring codec validation.
+type NumericColumn = ColumnOperand & {
+  readonly [Expression.TypeId]: {
+    readonly kind: "scalar"
+    readonly dialect: "standard"
+    readonly dbType: {
+      readonly dialect: "standard"
+      readonly compareGroup: "numeric"
+      readonly kind: "int" | "integer" | "bigint" | "numeric" | "decimal" | "real"
+    }
+  }
+}
+
 export interface Comparison<D extends Profile, K extends OrdinaryComparison, Mode extends "maybe" | "never" = "maybe"> {
+  // Keep the public two-argument type instantiation on the general signature.
+  <Operand extends NumericColumn, L extends Operand, R extends Operand>(
+    left: L, right: R
+  ): AstBackedExpression<
+    boolean, D["boolDb"], Mode, "standard", "scalar", Expression.ColumnDependencies<L> | Expression.ColumnDependencies<R>,
+    { readonly kind: K; readonly left: L; readonly right: R }
+  >
   <L extends CoreQuery.ExpressionInput, R extends CoreQuery.ExpressionInput>(
-    ...args: ComparableArgs<L, R, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
-  ): BinaryPredicateExpression<D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], L, R, K, Mode>
+    left: L,
+    right: R & NoInfer<
+      [L] extends [ColumnOperand]
+        ? [R] extends [ColumnOperand]
+          ? CanCompareDbTypes<Expression.DbTypeOf<L>, Expression.DbTypeOf<R>, D["dialect"], K> extends true
+            ? unknown : CheckedOperand<L, R, D, K>
+          : CheckedOperand<L, R, D, K>
+        : CheckedOperand<L, R, D, K>
+    >
+  ): AstBackedExpression<
+    boolean, D["boolDb"], Mode,
+    CoreQuery.DialectOf<ComparisonOperand<L, D> | ComparisonOperand<R, D>>,
+    CoreQuery.MergeAggregation<Expression.KindOf<ComparisonOperand<L, D>>, Expression.KindOf<ComparisonOperand<R, D>>>,
+    Expression.DependenciesOf<ComparisonOperand<L, D> | ComparisonOperand<R, D>>,
+    ExpressionAst.BinaryNode<K, ComparisonOperand<L, D>, ComparisonOperand<R, D>>
+  >
 }
 
 export interface TextPredicate<D extends Profile, K extends TextComparison> {
@@ -433,6 +490,10 @@ export const bindPredicateBuilders = <D extends Profile>(
     aggregation?: Expression.ScalarKind
   ): any => {
     const [leftExpression, rightExpression] = align(left, right)
+    if (kind === "lt" || kind === "lte" || kind === "gt" || kind === "gte") {
+      assertInequality(leftExpression[Expression.TypeId].dbType)
+      assertInequality(rightExpression[Expression.TypeId].dbType)
+    }
     return CoreQuery.makeExpression({
       runtime: true,
       dbType: profile.boolDb,
@@ -455,6 +516,9 @@ export const bindPredicateBuilders = <D extends Profile>(
     for (const value of values) {
       alignedExpressions.push(alignTail && alignedExpressions.length ? alignedOperand(value, alignedExpressions[0]!) : toExpression(value))
     }
+    if (kind === "between") {
+      for (const value of alignedExpressions) assertInequality(value[Expression.TypeId].dbType)
+    }
     return CoreQuery.makeExpression({
       runtime: true,
       dbType: profile.boolDb,
@@ -467,7 +531,8 @@ export const bindPredicateBuilders = <D extends Profile>(
 
   const comparison = <Kind extends OrdinaryComparison, Mode extends "maybe" | "never" = "maybe">(
     kind: Kind, mode?: Mode
-  ): Comparison<D, Kind, Mode> => (left, right) => buildBinaryPredicate(left, right, kind, mode)
+  ): Comparison<D, Kind, Mode> => (left: CoreQuery.ExpressionInput, right: CoreQuery.ExpressionInput) =>
+    buildBinaryPredicate(left, right, kind, mode)
 
   const text = <Kind extends TextComparison>(kind: Kind): TextPredicate<D, Kind> =>
     (left, right) => buildBinaryPredicate(left, right, kind)

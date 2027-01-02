@@ -9,8 +9,12 @@ const account: Table.InsertOf<typeof accounts> = { id: "a1", profile: { count: 2
 const document: Table.InsertOf<typeof documents> = { id: 1, payload: { count: 2 } }
 const archive: Table.InsertOf<typeof archived> = { profile: { count: 2 } }
 const change: Table.UpdateOf<typeof indexed> = { label: null }
-// @ts-expect-error emitted declarations retain the key selected after the index
+// @ts-expect-error emitted declarations retain the key after multiple options
 const invalidChange: Table.UpdateOf<typeof indexed> = { id: 1 }
+Query.upsert(indexed, { id: 1, slug: "entry" }, "id")
+Query.upsert(indexed, { id: 1, slug: "entry" }, "slug")
+// @ts-expect-error a plain index is not a unique constraint
+Query.upsert(indexed, { id: 1, slug: "entry" }, "label")
 const nullableDocument: Table.InsertOf<typeof nullableDocuments> = { payload: null }
 const accountRecord: Table.InsertOf<typeof AccountRecord> = { id: 1, profile: { count: 2 } }
 

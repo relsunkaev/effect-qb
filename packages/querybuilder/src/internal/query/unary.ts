@@ -1,3 +1,4 @@
+import { postgresSortable } from "../datatypes/capabilities.js"
 import type { UnaryNode } from "../expression-ast.js"
 import * as Scalar from "../scalar.js"
 import type { AstBackedExpression } from "./dsl-expression-types.js"
@@ -40,6 +41,9 @@ export const extremum = <Kind extends "min" | "max", Value extends Scalar.Aggreg
 > => {
   assertAggregateInput(value)
   const source = value[Scalar.TypeId]
+  if (source.dbType.dialect === "postgres" && !postgresSortable(source.dbType)) {
+    throw new TypeError(`PostgreSQL does not support ${kind} on ${source.dbType.kind}`)
+  }
   return makeExpression({
     runtime: undefined as Scalar.RuntimeOf<Value>, dbType: source.dbType, nullability: "maybe",
     dialect: source.dialect, kind: "aggregate", dependencies: source.dependencies

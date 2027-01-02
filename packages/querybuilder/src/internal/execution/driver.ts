@@ -5,46 +5,74 @@ import type { Driver, ExecutionResult } from "../executor.js"
 import { hasWriteCapability, type QueryAnalysis } from "../query/analysis.js"
 import type { RenderedQuery, Renderer } from "../renderer.js"
 import type { CompiledProjection, DecodeOptions, FlatRow } from "../row-decoder.js"
+import { streamingMode, type Streaming } from "./outcome.js"
+import { checkDriverMode, type MappingOptions } from "./value-mappings.js"
 import type { Configurable } from "./contract.js"
-import { explainQuery } from "./explain.js"
+import { explainRuntime } from "./explain.js"
 import { makeExecutor, type Invocation } from "./runtime.js"
 
-/** A driver can buffer rows or implement a native stream and return mutation metadata. */
-type DriverInput<D extends string, E, R> = Driver<D, E, R>["execute"] |
-  (Omit<Driver<D, E, R>, "dialect"> & { readonly dialect?: D })
+/** The renderer that encodes a query also owns the decoder mappings. */
+export type RendererOptions<D extends string, M> =
+  | { readonly renderer: Renderer<D>; readonly driverMode?: DecodeOptions["driverMode"]; readonly valueMappings?: never }
+  | ({ readonly renderer?: undefined } & MappingOptions<D, M>)
 
-export const driver = <D extends string, E = never, R = never>(
+export const checkRendererOptions = (options: { readonly renderer?: unknown; readonly valueMappings?: unknown }) => {
+  if (options.renderer !== undefined && options.valueMappings !== undefined) {
+    throw new TypeError("Configure valueMappings on the explicit renderer")
+  }
+}
+
+/** A driver can buffer rows or implement a native stream and return mutation metadata. */
+export interface StreamDriver<D extends string, E, R> extends Driver<D, E, R> {
+  readonly streaming?: Streaming
+}
+type DriverInput<D extends string, E, R> = Driver<D, E, R>["execute"] |
+  (Omit<StreamDriver<D, E, R>, "dialect"> & { readonly dialect?: D })
+
+export function driver<
+  D extends string, E = never, R = never, const H extends DriverInput<NoInfer<D>, E, R> = DriverInput<D, E, R>
+>(dialect: D, handlers: H & DriverInput<NoInfer<D>, E, R>): Constructed<D, E, R, H>
+export function driver<D extends string, E = never, R = never>(
   dialect: D,
   handlers: DriverInput<NoInfer<D>, E, R>
-): Driver<D, E, R> => {
+): StreamDriver<D, E, R> {
   if (typeof handlers === "function") {
-    return { dialect, execute: handlers, stream: (query) => Stream.fromIterableEffect(handlers(query)) }
+    return { dialect, streaming: "buffered", execute: handlers, stream: (query) => Stream.fromIterableEffect(handlers(query)) }
   }
   if (handlers.dialect !== undefined && handlers.dialect !== dialect) {
     throw new TypeError(`Cannot use a ${handlers.dialect} driver as ${dialect}`)
   }
   return {
     dialect,
+    streaming: streamingMode(handlers.streaming),
     execute: (query) => handlers.execute(query),
     stream: (query) => handlers.stream(query),
     ...(handlers.executeResult === undefined ? {} : { executeResult: handlers.executeResult.bind(handlers) })
   }
 }
 
+type Constructed<D extends string, E, R, H> = H extends (...args: any[]) => unknown
+  ? Omit<Driver<D, E, R>, "executeResult"> & { readonly streaming: "buffered" }
+  : Pick<Driver<D, E, R>, "dialect" | "stream" | "execute"> & Pick<H, Extract<"executeResult" | "streaming", keyof H>>
+
 /** Shared dialect-bound driver constructor. */
 export interface DialectDriver<D extends string> {
-  <E = never, R = never>(handlers: DriverInput<D, E, R>): Driver<D, E, R>
-  <E = never, R = never>(dialect: D, handlers: DriverInput<D, E, R>): Driver<D, E, R>
+  <E = never, R = never, const H extends DriverInput<D, E, R> = DriverInput<D, E, R>>(
+    handlers: H & DriverInput<D, E, R>
+  ): Constructed<D, E, R, H>
+  <E = never, R = never, const H extends DriverInput<D, E, R> = DriverInput<D, E, R>>(
+    dialect: D, handlers: H & DriverInput<D, E, R>
+  ): Constructed<D, E, R, H>
 }
 
 export const driverFor = <D extends string>(dialect: D): DialectDriver<D> =>
-  <E = never, R = never>(
+  (<E = never, R = never>(
     ...args: [handlers: DriverInput<D, E, R>] | [dialect: D, handlers: DriverInput<D, E, R>]
   ) => {
     if (args.length === 1) return driver(dialect, args[0])
     if (args[0] !== dialect) throw new TypeError(`Expected a ${dialect} driver`)
     return driver(dialect, args[1])
-  }
+  }) as DialectDriver<D>
 
 const isRowDecodeError = (error: unknown) =>
   typeof error === "object" && error !== null && "_tag" in error && error._tag === "RowDecodeError"
@@ -70,7 +98,7 @@ const forDialect = <D extends string>(
 ): bound is Binding<D> => bound.dialect === dialect
 
 /** Keep bindings local to each execution, even for concurrently reused statements. */
-const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, dialect: D) => {
+const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, dialect: D, mode: DecodeOptions["driverMode"]) => {
   const cache = new WeakMap<object, Template<D>>()
   const bind = (request: Invocation["request"], input: unknown, call?: Invocation) => {
     if (renderer.dialect !== dialect || driverDialect !== dialect) {
@@ -94,6 +122,7 @@ const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, 
       bound = template.bind(input)
     }
     if (!forDialect(bound, dialect)) throw new Error("Mismatched bound statement dialect")
+    checkDriverMode(bound.valueMappings, dialect, mode)
     call?.notify({ stage: "bound", parameterCount: bound.params.length })
     return bound
   }
@@ -102,11 +131,11 @@ const binder = <D extends string>(renderer: Renderer<D>, driverDialect: string, 
 
 export const driverExecutor = <D extends string, E extends Configurable>(
   renderer: Renderer<D>,
-  driver: Driver<D, unknown, unknown>,
+  driver: StreamDriver<D, unknown, unknown>,
   adapter?: Adapter<D>
 ): E => {
   const dialect = adapter?.dialect ?? renderer.dialect
-  const { bind, cachedAnalysis } = binder(renderer, driver.dialect, dialect)
+  const { bind, cachedAnalysis } = binder(renderer, driver.dialect, dialect, adapter?.decode.driverMode)
   // The renderer that encoded parameters owns the matching decoder. This may be
   // a different renderer when a compiled or bound statement is passed in.
   const decodeOptions: DecodeOptions = {
@@ -134,7 +163,7 @@ export const driverExecutor = <D extends string, E extends Configurable>(
     let query: RenderedQuery<unknown, D>
     try {
       bound = bind(request, input, call)
-      query = call?.operation === "explain" ? explainQuery(bound, call.options) : bound
+      query = call?.operation === "explain" ? explainRuntime(bound, call.options) : bound
     } catch (error) {
       return Effect.fail(toCompileError(error))
     }
@@ -154,6 +183,7 @@ export const driverExecutor = <D extends string, E extends Configurable>(
 
   return makeExecutor({
     dialect,
+    streaming: driver.streaming,
     explain: true,
     cachedAnalysis,
     executeRows: (request, input) => run(request, input, undefined, read),

@@ -1,17 +1,12 @@
 import type { MysqlErrorDescriptor, MysqlErrorSymbol } from "./catalog.js"
-import { MysqlKnownErrorClass, type MysqlKnownErrorArgs } from "./types.js"
-
-type DescriptorFields<Symbol extends MysqlErrorSymbol> = {
-  readonly _tag: MysqlErrorDescriptor<Symbol>["tag"]
-  readonly category: MysqlErrorDescriptor<Symbol>["category"]
-  readonly number: MysqlErrorDescriptor<Symbol>["number"]
-  readonly symbol: Symbol
-  readonly documentedSqlState: MysqlErrorDescriptor<Symbol>["sqlState"]
-  readonly messageTemplate: MysqlErrorDescriptor<Symbol>["messageTemplate"]
-}
+import { MysqlKnownErrorClass, type MysqlKnownErrorArgs, type MysqlKnownErrorBase } from "./types.js"
 
 export type KnownMysqlErrorBySymbol<Symbol extends MysqlErrorSymbol> =
-  MysqlKnownErrorClass & (Symbol extends MysqlErrorSymbol ? DescriptorFields<Symbol> : never)
+  Symbol extends unknown ? MysqlKnownErrorBase<Symbol> & {
+    readonly messageTemplate: MysqlErrorDescriptor<Symbol>["messageTemplate"]
+    readonly category: MysqlErrorDescriptor<Symbol>["category"]
+    readonly documentedSqlState: MysqlErrorDescriptor<Symbol>["sqlState"]
+  } : never
 
 type Constructor = new (args: MysqlKnownErrorArgs) => MysqlKnownErrorClass
 const classes = new Map<MysqlErrorSymbol, Constructor>()

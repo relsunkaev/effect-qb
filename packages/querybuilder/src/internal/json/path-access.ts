@@ -247,7 +247,7 @@ const makePathExpression = (
   const { base, segments } = accessSegments(value)
   const index = Number(property)
   // An index must round-trip without losing digits or the sign of "-0".
-  segments.push(Number.isSafeInteger(index) && String(index) === property && !isObjectExpression(base, segments)
+  segments.push(String(index) === property && !isObjectExpression(base, segments)
     ? JsonPath.index(index) : JsonPath.key(property))
   const { dbType, dialect, kind, dependencies, nullability } = (base as AnyJsonExpression)[Expression.TypeId]
   return withJsonPathAccess(makeExpression(

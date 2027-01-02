@@ -1,6 +1,13 @@
+import type * as Ordering from "./ordering.js"
+import type { ChangesRepresentation } from "../coercion/branch.js"
+import type { AssignableExpression, AssignmentRequirements } from "../coercion/assignment.js"
+import type * as Cte from "./cte-types.js"
+import type { UnorderedPage } from "./page-lint.js"
+import type { NestedAccess, ExpressionExtensions } from "./inspection-types.js"
+import type * as Brand from "effect/Brand"
 import type { StoredOf, WithoutSqlNull } from "../json/storage.js"
 import type { ForeignColumn } from "./dsl-source-types.js"
-import type { JsonDeleteAtPath, JsonEditRoot, JsonInsertAtPath, JsonSetAtPath, JsonStripNullsResult, JsonValueAtPath } from "../json/types.js"
+import type { JsonRequirements, JsonDeleteAtPath, JsonEditRoot, JsonInsertAtPath, JsonSetAtPath, JsonStripNullsResult, JsonValueAtPath } from "../json/types.js"
 import type { WithJsonPathAccess } from "../json/path-access.js"
 import type { Pipeable } from "effect/Pipeable"
 import type * as Expression from "../scalar.js"
@@ -27,21 +34,32 @@ import type {
   GuaranteedSourceNamesInFacts,
   PredicateState
 } from "../predicate/analysis.js"
-import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext } from "../predicate/context.js"
+import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext, UnconstrainedPresence } from "../predicate/context.js"
 import type { FormulaOfPredicate } from "../predicate/normalize.js"
 import type { ColumnKey, ColumnKeyOfAst, PredicateKeyOfAst } from "../predicate/key.js"
 import type { PredicateFormula, TrueFormula } from "../predicate/formula.js"
 import type { QueryTypeId } from "./plan.js"
-import type { Unbound } from "../parameter.js"
+import type { ParameterMarker, Unbound } from "../parameter.js"
 import type { Presence, PresenceGroup, Witness } from "../presence.js"
 
 // Only the current SELECT's clauses participate in row-lock compatibility.
 // At a scope boundary, carry the SQL requirements and discard local markers.
 type GroupClause = { readonly having: unknown } | { readonly orderBy: unknown } | { readonly distinctOn: unknown }
-type LocalRequirement = "localRowLock" | "localLockRestriction" | GroupClause | { readonly correlatedClause: unknown }
+type LocalRequirement =
+  | Cte.Local
+  | "allowAllRows" | "localConflict" | "localReturning" | "localPreserved"
+  | { readonly where: "true" | "filtered" }
+  | { readonly objectAggregateKey: unknown }
+  | { readonly writeWhere: unknown }
+  | { readonly writeSource: unknown; readonly writeOn: unknown }
+  | { readonly page: "limit" | "offset"; readonly size: unknown }
+  | { readonly valuesCount: number }
+  | "localDistinct" | "localLock" | "localRowLock" | "localLockRestriction" | GroupClause | { readonly correlatedClause: unknown }
 // EXCLUDED can be referenced by a correlated subquery in an update expression.
 // Carry its origin through plan boundaries, up to the owning conflict clause.
-export type PlanRequirement = QueryRequirement | typeof Unbound | LocalRequirement | { readonly excluded: unknown }
+export type PlanRequirement = { readonly unorderedPage: true } | QueryRequirement | Cte.Requirement | typeof Unbound | ParameterMarker | LocalRequirement | Unfiltered | "sqliteNegativePage" | { readonly excluded: unknown }
+  | "localPage" | "distinctOnOrder" | "distinctOrder" | "mysqlDistinctOrder" | "emptySelect" | "computedPage" | "unqualifiedColumn"
+  | { readonly inspectedReads: string; readonly inspectedWrites: string } | { readonly extension: string }
 
 export type InsertSourceState = "ready" | "missing"
 
@@ -61,14 +79,22 @@ export interface QueryState<
   Target,
   InsertState extends InsertSourceState,
   Facts extends PredicateContext,
-  Keys extends PropertyKey = PropertyKey
+  Keys extends PropertyKey = PropertyKey,
+  CheckPhysicalNames extends boolean = boolean
 > extends SelectionKeys<Keys> {
   readonly required: Outstanding
   readonly availableNames: AvailableNames
+  readonly checkPhysicalNames?: CheckPhysicalNames
   readonly grouped: Grouped
   readonly assumptions: Assumptions
   readonly facts: Facts
   readonly capabilities: Capabilities
+  // Keep branches with and without whole-table consent distinct in a union.
+  readonly mutationFilter?: string extends Statement ? string
+    : Statement extends "update" | "delete" | "truncate"
+      ? "allowAllRows" extends Capabilities ? "allowed"
+        : { readonly where: "filtered" } extends Capabilities ? "filtered" : "missing"
+      : never
   readonly statement: Statement
   readonly target: Target
   readonly insertSource: InsertState
@@ -94,7 +120,8 @@ export interface QueryPlan<
   Statement extends QueryAst.QueryStatement = "select",
   Target = any,
   InsertState extends InsertSourceState = InsertSourceState,
-  Facts extends PredicateContext = PredicateContext
+  Facts extends PredicateContext = PredicateContext,
+  CheckPhysicalNames extends boolean = boolean
 > extends RowSet.RowSet<Selection, Required, Available, Dialect> {
   readonly [QueryTypeId]: QueryState<
     Outstanding,
@@ -106,7 +133,8 @@ export interface QueryPlan<
     Target,
     InsertState,
     Facts,
-    keyof Selection
+    keyof Selection,
+    CheckPhysicalNames
   >
   readonly [QueryAst.TypeId]: QueryAst.Ast<Selection, Grouped, Statement>
 }
@@ -209,14 +237,9 @@ export type NumericExpressionInput = Expression.Scalar<
   Expression.BindingId
 > | number
 
-/** Values accepted by mutation payload fields. */
-export type MutationValueInput<Value> =
-  | Value
-  | Expression.Scalar<Value, Expression.DbType.Any, Expression.Nullability, string, Expression.ScalarKind, Expression.BindingId>
-
-/** Maps a payload shape to values or expressions of the same runtime type. */
+/** Context for mutation builders. Check expressions against the actual target in MutationValuesInput. */
 export type MutationInputOf<Shape> = {
-  readonly [K in keyof Shape]: MutationValueInput<Shape[K]>
+  readonly [K in keyof Shape]: Shape[K] | Expression.Any
 }
 
 type Simplify<T> = { readonly [K in keyof T]: T[K] } & {}
@@ -447,6 +470,8 @@ export type GroupingKeyOfAst<Ast extends ExpressionAst.Any> =
           ? `json(${Ast["kind"]},${GroupingKeyOfExpression<Ast["base"]>},${JsonPathGroupingKey<Ast["segments"]>})`
         : Ast extends ExpressionAst.JsonBinaryNode
           ? `json(${Ast["kind"]},${GroupingKeyOfExpression<Ast["left"]>},${GroupingKeyOfExpression<Ast["right"]>})`
+        : Ast extends ExpressionAst.JsonUnaryNode<"jsonLength", infer Value> & { readonly native: true }
+          ? `jsonLengthMysql(${GroupingKeyOfExpression<Value>})`
         : Ast extends JsonNode<infer Kind>
           ? Kind extends "jsonGet" | "jsonPath" | "jsonAccess" | "jsonTraverse" | "jsonGetText" | "jsonPathText" | "jsonAccessText" | "jsonTraverseText"
             ? `json(${Kind},${GroupingKeyOfExpression<Extract<Ast["value"] | Ast["base"] | Ast["left"], Expression.Any>>},${JsonPathGroupingKey<Extract<Ast["segments"] | Ast["path"], readonly any[]>>})`
@@ -473,11 +498,11 @@ export type GroupingKeyOfAst<Ast extends ExpressionAst.Any> =
 
 /** Canonical grouping identity for an expression. */
 export type GroupingKeyOfExpression<Value extends Expression.Any> =
-  Expression.GroupKeyOf<Value> extends infer GroupKey extends string
-    ? string extends GroupKey
-      ? GroupingKeyOfAst<AstOf<Value>>
-      : GroupKey
-    : GroupingKeyOfAst<AstOf<Value>>
+  Value extends { readonly [ExpressionAst.TypeId]: infer Node extends { readonly modifiers: unknown } | { readonly withinGroup: string } }
+    ? Ordering.AggregateKey<Node, GroupingKeyOfAst<AstOf<Value>>>
+    : Expression.GroupKeyOf<Value> extends infer GroupKey extends string
+      ? string extends GroupKey ? GroupingKeyOfAst<AstOf<Value>> : GroupKey
+      : GroupingKeyOfAst<AstOf<Value>>
 
 /**
  * Recursive selection tree accepted by `select(...)`.
@@ -512,6 +537,11 @@ type ExtractDialectRaw<Selection> = Selection extends Expression.Any
 /** Walks a selection tree and extracts the effective dialects referenced by its leaves. */
 export type ExtractDialect<Selection> = NormalizeDialect<Extract<ExtractDialectRaw<Selection>, string>>
 
+// The projection determines the dialect. Inferring it backwards from a
+// callback's return type would expand every possible dialect combination.
+export type SelectDialect<Selection, Default extends string> =
+  NoInfer<ExtractDialect<Selection> extends never ? Default : ExtractDialect<Selection>>
+
 /**
  * Minimal table-like shape required by `from(...)` and joins.
  *
@@ -540,10 +570,26 @@ type SourceWithColumns<Columns, Metadata> =
 export type SetOrigins<P extends Plan.Any> = P extends unknown
   ? FactsOfPlan<P> extends { readonly setOrigins: infer Origins extends Plan.Any } ? Origins : P
   : never
-type SourceProjection<P extends Plan.Any, Alias extends string, Output = ProjectionRow<P>> =
-  FactsOfPlan<P> extends { readonly setOrigins: infer Arm extends Plan.Any }
-    ? Arm extends unknown ? DerivedSelectionOf<SelectionOfPlan<Arm>, Alias, [], ProjectionRow<Arm>, never, Arm> : never
-    : DerivedSelectionOf<SelectionOfPlan<P>, Alias, [], Output, never, P>
+
+// Correlation and JSON expressions need the original scope to distinguish
+// SQL NULL from a stored JSON null. Other projections only need the output.
+type ContainsJson<S> = 0 extends (1 & S) ? true
+  : S extends Expression.Any ? Expression.DbTypeOf<S> extends Expression.DbType.Json<any, any> ? true : false
+  : S extends object ? string extends keyof S ? true : ContainsJson<S[keyof S]> : false
+
+type ProjectionOrigin<P extends Plan.Any> = [OutstandingOfPlan<P>] extends [never]
+  ? true extends ContainsJson<SelectionOfPlan<P>> ? P : never : P
+
+// Bind the whole plan before looking up the columns of individual set arms.
+type SourceProjection<Input extends Plan.Any, Alias extends string, Output = ProjectionRow<Input>> =
+  [Input] extends [infer P extends Plan.Any]
+    ? FactsOfPlan<P> extends { readonly setOrigins: infer Arm extends Plan.Any }
+      ? Arm extends unknown ? DerivedSelectionOf<
+          import("./set-operation.js").SetSelection<SelectionOfPlan<Arm>, SelectionOfPlan<P>>, Alias, [],
+          import("./set-operation.js").SetRow<ProjectionRow<Arm>, SelectionOfPlan<Arm>, SelectionOfPlan<P>>, never, ProjectionOrigin<Arm>
+        > : never
+      : DerivedSelectionOf<SelectionOfPlan<P>, Alias, [], Output, never, ProjectionOrigin<P>>
+    : never
 
 /**
  * Wrapper returned by `as(subquery, alias)` for derived-table composition.
@@ -575,7 +621,8 @@ export type CteSource<
   readonly name: Alias
   readonly baseName: Alias
   readonly dialect: PlanDialectOf<PlanValue>
-  readonly plan: CompletePlan<PlanValue>
+  // with() and withRecursive() have already checked completeness at the call site.
+  readonly plan: PlanValue
   readonly recursive?: boolean
   readonly required?: never
 }>
@@ -931,45 +978,30 @@ type JsonShapeIssues<
           : JsonShapeIssue<Path, "type_mismatch", Expected, Received>
       : JsonShapeIssue<Path, "type_mismatch", Expected, Received>
 
-type MutationAcceptedInput<Column> =
-  Column extends Expression.Scalar<infer Runtime, any, any, any, any, any>
-    ? MutationValueInput<Runtime>
-    : never
-
 type MutationValueCompatibilityIssue<
   Column,
   Value,
-  ColumnName extends string
-> = Column extends Expression.Scalar<any, infer ColumnDb extends Expression.DbType.Any, any, any, any, any>
-  ? ColumnDb extends Expression.DbType.Json<infer ColumnDialect extends string, infer ExpectedKind>
-    ? Value extends Expression.Scalar<any, infer ValueDb extends Expression.DbType.Any, any, any, any, any>
-      ? ValueDb extends Expression.DbType.Json<ColumnDialect, infer ReceivedKind>
-        ? [ExpectedKind] extends [ReceivedKind]
-          ? [ReceivedKind] extends [ExpectedKind]
-            ? [StoredOf<Value>] extends [StoredOf<Column>]
-              ? never
-              : JsonMutationShapeError<ColumnName, StoredOf<Column>, StoredOf<Value>>
-            : JsonMutationDbKindError<ColumnName, ExpectedKind, ReceivedKind>
-          : JsonMutationDbKindError<ColumnName, ExpectedKind, ReceivedKind>
-        : [StoredOf<Value>] extends [StoredOf<Column>]
-          ? never
-          : JsonMutationShapeError<ColumnName, StoredOf<Column>, StoredOf<Value>>
-      : Column extends Expression.Scalar<infer ExpectedRuntime, any, any, any, any, any>
-        ? [Value] extends [ExpectedRuntime]
-          ? never
-          : JsonMutationShapeError<ColumnName, ExpectedRuntime, Value>
-        : never
-    : Value extends Expression.Scalar<infer ReceivedRuntime, any, any, any, any, any>
-      ? Column extends Expression.Scalar<infer ExpectedRuntime, any, any, any, any, any>
-        ? [ReceivedRuntime] extends [ExpectedRuntime]
-          ? never
-          : MutationValueShapeError<ColumnName, ExpectedRuntime, ReceivedRuntime>
-        : never
-      : Column extends Expression.Scalar<infer ExpectedRuntime, any, any, any, any, any>
-        ? [Value] extends [ExpectedRuntime]
-          ? never
-          : MutationValueShapeError<ColumnName, ExpectedRuntime, Value>
-        : never
+  ColumnName extends string,
+  Input = Value extends { readonly [ExpressionAst.TypeId]: ExpressionAst.LiteralNode } & Expression.Any
+    ? Expression.RuntimeOf<Value> : Value
+> = Column extends Expression.Any
+  ? [import("../field-input.js").FieldInputMismatch<Expression.DbTypeOf<Column>, Input>] extends [never]
+    ? Input extends Expression.Any
+      ? Expression.DbTypeOf<Column> extends Expression.DbType.Json<infer Dialect, infer Expected>
+        ? Expression.DbTypeOf<Input> extends Expression.DbType.Json<Dialect, infer Received>
+          ? [Expected, Received] extends [Received, Expected]
+            ? [StoredOf<Input>] extends [StoredOf<Column>] ? never
+              : JsonMutationShapeError<ColumnName, StoredOf<Column>, StoredOf<Input>>
+            : JsonMutationDbKindError<ColumnName, Expected, Received>
+          : [StoredOf<Input>] extends [StoredOf<Column>] ? never
+            : JsonMutationShapeError<ColumnName, StoredOf<Column>, StoredOf<Input>>
+        : AssignableExpression<Column, Input> extends true ? never
+          : MutationValueShapeError<ColumnName, StoredOf<Column>, StoredOf<Input>>
+      : [Input] extends [Expression.RuntimeOf<Column>] ? never
+        : Expression.DbTypeOf<Column> extends Expression.DbType.Json<any, any>
+          ? JsonMutationShapeError<ColumnName, Expression.RuntimeOf<Column>, Input>
+          : MutationValueShapeError<ColumnName, Expression.RuntimeOf<Column>, Input>
+    : MutationValueShapeError<ColumnName, Expression.DbTypeOf<Column>, Input>
   : unknown
 
 type MutationExpectedValue<
@@ -977,7 +1009,7 @@ type MutationExpectedValue<
   Value,
   ColumnName extends string
 > = [MutationValueCompatibilityIssue<Column, Value, ColumnName>] extends [never]
-  ? Value extends Expression.Any ? Value : MutationAcceptedInput<Column>
+  ? unknown
   : MutationValueCompatibilityIssue<Column, Value, ColumnName>
 
 type MutationShapeOf<
@@ -985,30 +1017,23 @@ type MutationShapeOf<
   Target extends MutationTargetLike
 > = Statement extends "insert" ? Table.InsertOf<Target> : Table.UpdateOf<Target>
 
-type MutationColumnAt<
-  Target extends MutationTargetLike,
-  Key extends string
-> = Target extends {
-  readonly [Table.TypeId]: {
-    readonly fields: Record<Key, infer Column>
-  }
-}
-  ? Column
-  : never
-
 type MutationValueShape<
   Shape,
   Target extends MutationTargetLike,
   Values extends object
 > = {
   readonly [K in keyof Values]:
-    K extends Extract<keyof Shape, string>
-      ? MutationExpectedValue<MutationColumnAt<Target, K>, Required<Values>[K], K>
+    K extends keyof Shape & string
+      ? MutationExpectedValue<Target[typeof Table.TypeId]["fields"][K], Required<Values>[K], K>
       : MutationUnknownColumnError<Extract<K, string>>
 }
 
-type MutationKeyShape<Shape> = {
-  readonly [K in keyof Shape]: unknown
+// An inherited Object method is never an input for a required field.
+// Keep optional names permissive until the caller supplies their own value.
+type MutationKeyShape<Shape, Values> = {
+  readonly [K in keyof Shape]: K extends keyof Object
+    ? K extends keyof Values ? unknown : Partial<Pick<Shape, K>> extends Pick<Shape, K> ? unknown : never
+    : unknown
 }
 
 export type MutationValuesInput<
@@ -1016,11 +1041,7 @@ export type MutationValuesInput<
   Target extends MutationTargetLike,
   Values extends object,
   Shape = MutationShapeOf<Statement, Target>
-> = Simplify<
-  Values &
-  MutationKeyShape<Shape> &
-  MutationValueShape<Shape, Target, Values>
->
+> = MutationKeyShape<Shape, Values> & MutationValueShape<Shape, Target, Values>
 
 /** Extracts a source name from either a table or a derived source. */
 export type SourceNameOf<Source extends SourceLike> =
@@ -1115,16 +1136,16 @@ type SelectionProjectionEntry<
   readonly expectedAlias: ExpectedAlias
 }
 
-type SelectionProjectionEntries<
+export type SelectionProjectionEntries<
   Selection,
   Path extends readonly string[] = []
 > = Selection extends Expression.Any
   ? SelectionProjectionEntry<ProjectionAliasOf<Selection, Path>, Path, JoinPath<Path>>
   : Selection extends Record<string, any>
     ? {
-        readonly [K in Extract<keyof Selection, string>]:
-          SelectionProjectionEntries<Selection[K], [...Path, K]>
-      }[Extract<keyof Selection, string>]
+        readonly [K in Extract<keyof Selection, string | number>]:
+          SelectionProjectionEntries<Selection[K], [...Path, `${K}`]>
+      }[Extract<keyof Selection, string | number>]
     : never
 
 type SameProjectionPath<
@@ -1157,12 +1178,18 @@ type HasDifferentPathForAlias<
     : never
   : never
 
+// Only paths sharing a SQL label can collide. Keep the original entries
+// in each bucket so union aliases still require an exact match.
+type ProjectionIndex<Entries> = {
+  [Entry in Entries as Entry extends { readonly alias: infer Alias extends string } ? Alias : never]: Entry
+}
+
 type DuplicateProjectionAliases<
   Entries,
-  AllEntries = Entries
+  Index = ProjectionIndex<Entries>
 > = Entries extends SelectionProjectionEntry<infer Alias, infer Path, any>
   ? string extends Alias ? never
-    : true extends HasDifferentPathForAlias<AllEntries, Alias, Path> ? Alias : never
+    : true extends HasDifferentPathForAlias<(Index & Record<string, unknown>)[Alias], Alias, Path> ? Alias : never
   : never
 
 type ProjectionAliasMismatches<Entries> =
@@ -1172,28 +1199,21 @@ type ProjectionAliasMismatches<Entries> =
         : SameProjectionAlias<Alias, ExpectedAlias> extends true ? never : Alias
     : never
 
-type DerivedProjectionDuplicateAliases<Selection> =
-  DuplicateProjectionAliases<SelectionProjectionEntries<Selection>>
-
-type DerivedProjectionAliasMismatches<Selection> =
-  ProjectionAliasMismatches<SelectionProjectionEntries<Selection>>
-
-type IsAny<Value> = 0 extends (1 & Value) ? true : false
-
-type IsBroadSelection<Selection> =
-  IsAny<Selection> extends true ? true :
-    unknown extends Selection ? true : false
-
-type DerivedProjectionIssues<Selection> =
-  IsBroadSelection<Selection> extends true
-    ? never
-    : | DerivedProjectionDuplicateAliases<Selection>
-      | DerivedProjectionAliasMismatches<Selection>
+// Flat, unaliased selections use the object keys as their SQL labels.
+type CheckedProjectionEntries<Selection> =
+  unknown extends Selection ? never
+  : [Selection] extends [Record<string, Expression.Any & { readonly [ProjectionAlias.TypeId]?: never }>] ? never
+  : SelectionProjectionEntries<Selection>
 
 export type SelectionProjectionDuplicateAliases<Selection> =
-  IsBroadSelection<Selection> extends true
-    ? never
-    : DuplicateProjectionAliases<SelectionProjectionEntries<Selection>>
+  DuplicateProjectionAliases<CheckedProjectionEntries<Selection>>
+
+type DerivedProjectionAliasMismatches<Selection> =
+  ProjectionAliasMismatches<CheckedProjectionEntries<Selection>>
+
+type DerivedProjectionIssues<Selection> =
+  | SelectionProjectionDuplicateAliases<Selection>
+  | DerivedProjectionAliasMismatches<Selection>
 
 export type SelectionProjectionAliasCollisionError<Selection> = Selection & {
   readonly __effect_qb_error__: "effect-qb: projection aliases must be unique"
@@ -1209,7 +1229,7 @@ export type DerivedSourceProjectionCompatibilityError<
   PlanValue extends Plan.Any
 > = PlanValue & {
   readonly __effect_qb_error__: "effect-qb: derived subqueries require unique path-based projection aliases"
-  readonly __effect_qb_duplicate_projection_aliases__: DerivedProjectionDuplicateAliases<SelectionOfPlan<PlanValue>>
+  readonly __effect_qb_duplicate_projection_aliases__: SelectionProjectionDuplicateAliases<SelectionOfPlan<PlanValue>>
   readonly __effect_qb_alias_mismatches__: DerivedProjectionAliasMismatches<SelectionOfPlan<PlanValue>>
   readonly __effect_qb_hint__: "Use unique nested selection paths and do not override projection aliases inside derived subqueries"
 }
@@ -1277,7 +1297,7 @@ export interface DerivedLeafExpression<
   Alias
 > {
   readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<Alias, ColumnName> & {
-    readonly projected: readonly [ColumnName, Expression.DbTypeOf<Value>["kind"], Runtime, Mode]
+    readonly projected: readonly [ColumnName, Expression.DbTypeOf<Value>, Runtime, Mode]
     // Edits target the stored document, even if selecting the whole column decodes it.
     readonly jsonEditRoot: EditRoot
   }
@@ -1329,42 +1349,38 @@ export type TableDialectOf<T extends TableLike> = T[typeof RowSet.TypeId]["diale
 /** Names of sources already available to a plan. */
 export type AvailableNames<Available extends Record<string, RowSet.AnySource>> = keyof Available & string
 
-/** Availability mode of a named source within the current plan scope. */
-type SourceModeOf<
-  Available extends Record<string, RowSet.AnySource>,
-  Name extends string
-> = Name extends keyof Available ? Available[Name]["mode"] : never
-
 export type TrueAssumptions = TrueFormula
+
+type PlanShape = QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
 
 /** Extracts the public plan state carried under `RowSet.TypeId`. */
 type QueryPlanParts<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = PlanValue[typeof RowSet.TypeId]
 
 /** Extracts the internal phantom query state carried under `QueryTypeId`. */
 type QueryPlanState<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = PlanValue[typeof QueryTypeId]
 
 /** Extracts the selection carried by a query plan. */
 export type SelectionOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanParts<PlanValue>["selection"]
 
 /** Extracts the public required-source state carried by a query plan. */
 export type RequiredOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanParts<PlanValue>["required"]
 
 /** Extracts the available-source scope carried by a query plan. */
 export type AvailableOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanParts<PlanValue>["available"]
 
 /** Extracts the effective dialect carried by a query plan. */
 export type PlanDialectOf<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = NormalizeDialect<QueryPlanParts<PlanValue>["dialect"]>
 
 /** After distributing a modifier over the plan, the branch already has its exact keys. */
@@ -1386,20 +1402,22 @@ export type GroupedOfPlan<P extends Plan.Any> = [GroupedOfBranch<P>] extends [ne
 
 /** Extracts the available-name phantom carried by a query plan. */
 export type ScopedNamesOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["availableNames"]
 
 /** Extracts the outstanding-required-source phantom carried by a query plan. */
 export type OutstandingOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["required"]
 
 export type AssumptionsOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["assumptions"]
 
+export type CheckPhysicalNamesOfPlan<Input extends Plan.Any> = QueryPlanState<Input>["checkPhysicalNames"] & boolean
+
 export type FactsOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["facts"]
 
 export type CommonSetFacts<
@@ -1410,7 +1428,7 @@ export type CommonSetFacts<
   : EmptyFacts
 
 export type PredicateStateOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = PredicateState<AssumptionsOfPlan<PlanValue>, FactsOfPlan<PlanValue>>
 
 /** Share one phantom slot across plan composition, independently exposing behavior and SQL syntax. */
@@ -1437,8 +1455,22 @@ type ShadowedExcluded<P extends Plan.Any> = P extends unknown
     : never
   : never
 
-export type NestedRequirements<P extends Plan.Any> =
-  Exclude<PlanRequirements<P>, LocalRequirement> | LockRequirements<P> | ShadowedExcluded<P>
+type Unfiltered = { readonly unfilteredMutation: true }
+export type UnfilteredMutation<P extends Plan.Any> = P extends unknown
+  ? StatementOfPlan<P> extends "update" | "delete" | "truncate"
+    ? P extends { readonly _resolvedRows: unknown } ? never
+      : "allowAllRows" extends PlanRequirements<P> ? never
+      : { readonly where: "filtered" } extends PlanRequirements<P> ? never : Unfiltered
+    : never
+  : never
+
+export type NestedRequirements<P extends Plan.Any, Exists extends boolean = false, DirectCte extends boolean = false> =
+  | Ordering.Issues<P>
+  | (Exists extends true ? never : UnorderedPage<P>)
+  | Exclude<PlanRequirements<P>, LocalRequirement> | LockRequirements<P> | ShadowedExcluded<P> | UnfilteredMutation<P> | NestedAccess<P>
+  // Direct CTE dependencies share a single WITH list and are carried by Cte.Declared.
+  | (DirectCte extends true ? never : Cte.Nested<P>)
+  | ("postgres" extends QueryPlanParts<P>["dialect"] ? import("./object-aggregate-key.js").Outer<P, PlanRequirements<P>> : never)
 
 export type RequirementsOf<P extends Plan.Any> = Extract<PlanRequirements<P>, SqlFeature> | LockRequirements<P>
 
@@ -1452,40 +1484,53 @@ export type ExpressionChildren<Node> =
 
 type NodeRequirements<Node> =
   Node extends { readonly left: infer Left; readonly right: infer Right }
-    ? ExpressionRequirements<Left | Right> | (Node extends { readonly kind: `regex${string}` } ? "regex" : never)
+    ? ExpressionRequirements<Left | Right> | JsonRequirements<Node> | (Node extends { readonly kind: `regex${string}` } ? "regex" : never)
+  : Node extends { readonly kind: "column"; readonly tableName: "" } ? "unqualifiedColumn"
+  : Node extends { readonly kind: "parameter"; readonly value: infer Slot extends ParameterMarker } ? Slot
   : (Node extends { readonly kind: "comparisonAny" | "comparisonAll" } ? "quantifiedComparison"
+      : Node extends { readonly kind: "window"; readonly function: "over" } ? Extract<Fields<Node, "_frameFeature">, SqlFeature>
       : Node extends { readonly kind: "customSql" }
-        ? Node extends { readonly readOnly: true } ? never : "opaque"
+        ? (Node extends { readonly readOnly: true } ? never : "opaque")
+          | (Node extends { readonly extension: infer Ext extends string } ? { readonly extension: Ext } : never)
       : Node extends { readonly kind: "function" }
-        ? (Node extends { readonly name: "nextval" } ? "write" : never)
+        ? (Node extends { readonly readOnly: false } ? never : Node extends { readonly name: "nextval" | "pg_catalog.nextval" } ? "write" : never)
+          | (Node extends { readonly readOnly: false } ? never : Node extends { readonly name: "uuid_generate_v4" } ? { readonly extension: "uuid-ossp" } : never)
           | (Node extends { readonly withinGroup: string } ? "orderedSet" : never)
+          | import("./object-aggregate-key.js").Requirement<Node>
           | (Node extends { readonly readOnly: false } ? "opaque" : never)
       : never)
     | (Node extends { readonly modifiers: infer M }
         ? (M extends { readonly filter: infer P } ? "aggregateFilter" | ExpressionRequirements<P> : never)
           | (M extends { readonly orderBy: infer Terms } ? "aggregateOrder" | ExpressionRequirements<Fields<ArrayMember<Terms>, "value">> : never)
         : never)
-    | (Node extends { readonly plan: infer Nested extends Plan.Any } ? NestedRequirements<Nested> : never)
+    | (Node extends { readonly plan: infer Nested extends Plan.Any } ? NestedRequirements<Nested, Node extends { readonly kind: "exists" } ? true : false> | Cte.Embedded<Nested> : never)
+    | JsonRequirements<Node>
+    | import("../datatypes/capabilities.js").PostgresNodeRequirements<Node>
     | ExpressionRequirements<ExpressionChildren<Node>>
 
-type LeafNode = { readonly kind: "column" | "literal" | "parameter" }
+type LeafNode = { readonly kind: "column" | "literal"; readonly free?: never }
 type Leaf = { readonly [ExpressionAst.TypeId]: LeafNode }
-type SimpleExpression = {
+export type SimpleExpression<Dialect extends string = string> = {
+  readonly [Expression.TypeId]: { readonly dialect: Dialect }
   readonly [ExpressionAst.TypeId]:
     | LeafNode
     | { readonly kind: "eq" | "neq" | "gt" | "gte" | "lt" | "lte"; readonly left: Leaf; readonly right: Leaf }
     | { readonly kind: ExpressionAst.UnaryKind; readonly value: Leaf; readonly modifiers?: ExpressionAst.AggregateModifiers }
 }
 
-// Most join predicates compare two columns. Avoid recursively inspecting their full metadata.
-export type ExpressionRequirements<Value> = Value extends SimpleExpression
+// Most joins compare two columns. Only PostgreSQL descriptors may require
+// installed extensions on otherwise simple leaves and their operands.
+export type ExpressionRequirements<Value> = Value extends SimpleExpression<"standard" | "mysql" | "sqlite">
   ? Value extends { readonly [ExpressionAst.TypeId]: infer Node extends { readonly modifiers: unknown } }
     ? NodeRequirements<Node> : never
   : 0 extends (1 & Value) ? never
   : Value extends { readonly [ExpressionAst.TypeId]: infer Node extends { readonly kind: string } }
     ? ExpressionAst.Any["kind"] extends Node["kind"] ? never
       : Node extends ExpressionAst.ExcludedNode ? { readonly excluded: Value }
-      : NodeRequirements<Node>
+      : ExpressionExtensions<Value> | (Node extends ExpressionAst.JsonAccessNode
+          ? Exclude<keyof Node, keyof ExpressionAst.JsonAccessNode> extends never
+            ? JsonRequirements<Node> | ExpressionRequirements<Node["base"]> : NodeRequirements<Node>
+          : NodeRequirements<Node>)
     : never
 
 export type SelectionRequirements<Value> = 0 extends (1 & Value) ? never
@@ -1496,36 +1541,42 @@ export type SelectionLockRestriction<Value> = 0 extends (1 & Value) ? never
   : Value extends Expression.Any ? KindOf<Value> extends "aggregate" | "window" ? "localLockRestriction" : never
   : Value extends Record<string, unknown> ? SelectionLockRestriction<Value[keyof Value]> : never
 
-export type MutationRequirements<Values> = Values extends unknown ? ExpressionRequirements<Values[keyof Values]> : never
+export type MutationRequirements<Values, Target = never> =
+  | (Values extends unknown ? ExpressionRequirements<Values[keyof Values]> : never)
+  | AssignmentRequirements<Target, Values>
 
 type ConflictPredicates<Input> = Input extends { readonly where?: infer Predicate }
   ? Extract<Predicate, PredicateInput> : never
 
-export type ConflictRequirements<Target, Options> =
+export type ConflictRequirements<Target, Options, TableTarget = never> =
   | "insertConflict"
   | (Target extends { readonly constraint: string } ? "conflictConstraint" : never)
   | ([ConflictPredicates<Target | Options>] extends [never] ? never : "conflictWhere")
   // Only the action sees EXCLUDED. The index predicate belongs to the target.
   | ExpressionRequirements<ConflictPredicates<Target>>
-  | Exclude<MutationRequirements<Fields<Options, "update">> | ExpressionRequirements<ConflictPredicates<Options>>,
+  | Exclude<MutationRequirements<Fields<Options, "update">, TableTarget> | ExpressionRequirements<ConflictPredicates<Options>>,
       { readonly excluded: unknown }>
 
 export type SourceRequirements<Source> =
   Source extends TableLike<any, any> ? never :
+  // The seed contributes its own requirements through UNION ALL. A self
+  // reference reads the working table without evaluating the seed again.
+  Source extends { readonly __effect_qb_recursive__: true; readonly name: infer Name extends string }
+    ? Cte.Reference<Name, Name, "direct"> :
   Source extends { readonly kind: "derived" | "cte" | "lateral"; readonly plan: infer Nested extends Plan.Any }
-    ? NestedRequirements<Nested>
+    ? NestedRequirements<Nested, false, Source extends { readonly kind: "cte" } ? true : false> | Cte.From<Source, Nested>
       | (Source extends { readonly kind: "derived" | "lateral" }
           ? Extract<PlanRequirements<Nested>, "localLockRestriction"> | SelectionLockRestriction<SelectionOfPlan<Nested>> : never)
       | (Source extends { readonly kind: "lateral" } ? "lateral"
           : Source extends { readonly kind: "cte" }
-            ? StatementOfPlan<Nested> extends "select" | "set" ? never : "modifyingCte"
+            ? Cte.Declared<Source, Nested> | (StatementOfPlan<Nested> extends "select" | "set" ? never : "modifyingCte")
             : never)
   : Source extends { readonly kind: "tableFunction"; readonly functionName: "generate_series"; readonly [QueryTypeId]?: infer Inputs }
     ? "generateSeries" | ExpressionRequirements<Inputs> | { readonly correlatedClause: Inputs }
   : Source extends { readonly kind: "values"; readonly [QueryTypeId]?: { readonly inputs: infer Rows } }
-    ? MutationRequirements<ArrayMember<Rows>>
+    ? MutationRequirements<ArrayMember<Rows>> | { readonly valuesCount: Rows extends readonly unknown[] ? Rows["length"] : number }
   : Source extends { readonly kind: "unnest"; readonly [QueryTypeId]?: { readonly inputs: infer Inputs } }
-    ? ExpressionRequirements<ArrayMember<Inputs>>
+    ? ExpressionRequirements<ArrayMember<Inputs[keyof Inputs]>>
   : never
 
 /** Extracts capabilities contributed by a source wrapper. */
@@ -1533,17 +1584,17 @@ export type SourceCapabilitiesOf<Source extends SourceLike> = Extract<SourceRequ
 
 /** Extracts the statement kind carried by a query plan. */
 export type StatementOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["statement"]
 
 /** Extracts the mutation target phantom carried by a query plan. */
 export type MutationTargetOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["target"]
 
 /** Extracts whether an insert plan still needs a source attached. */
 export type InsertSourceStateOfPlan<
-  PlanValue extends QueryPlan<any, any, any, any, any, any, any, any, any, any, any, any>
+  PlanValue extends PlanShape
 > = QueryPlanState<PlanValue>["insertSource"]
 
 type PresenceWitnessKeysOfSelection<Selection> = Selection extends Expression.Any
@@ -1558,9 +1609,20 @@ type PresenceWitnessKeysOfSelection<Selection> = Selection extends Expression.An
       }[keyof Selection]
     : never
 
+// Read the unbound flags once. Constructing each bound column would also
+// instantiate brands and JSON navigation for fields the query never reads.
+type NonNullFieldNames<Fields extends Record<string, Expression.Any>> = {
+  [K in keyof Fields]-?: Expression.NullabilityOf<Fields[K]> extends "never" ? K : never
+}[keyof Fields] & string
+
 export type PresenceWitnessKeysOfSource<Source extends SourceLike> =
   Source extends TableLike<any, any>
-    ? PresenceWitnessKeysOfSelection<Source[typeof RowSet.TypeId]["selection"]>
+    ? Source[typeof Table.TypeId] extends {
+        readonly kind: "schema" | "alias"
+        readonly fields: infer Fields extends Record<string, Expression.Any>
+      }
+      ? ColumnKey<TableNameOf<Source>, NonNullFieldNames<Fields>>
+      : PresenceWitnessKeysOfSelection<Source[typeof RowSet.TypeId]["selection"]>
     : Source extends { readonly columns: infer Columns }
       ? PresenceWitnessKeysOfSelection<Columns>
       : never
@@ -1585,7 +1647,7 @@ export type AddAvailable<
   PresentFormula extends PredicateFormula = TrueFormula,
   PresenceWitness extends string = never,
   Binding = unknown
-> = Available & Record<Name, RowSet.Source<Name, Mode, PresentFormula, PresenceWitness, Binding>>
+> = Available & { [K in Name]: RowSet.Source<Name, Mode, PresentFormula, PresenceWitness, Binding> }
 
 export type AddAvailableMany<
   Available extends Record<string, RowSet.AnySource>,
@@ -1793,7 +1855,7 @@ export type NoGroupingAggregate<Value, Local extends string> = [Value] extends [
   : true extends SelectionHasAggregate<Value, Local> ? never : unknown
 
 /** Whether a selection contains any aggregate expressions. */
-type SelectionHasAggregate<Selection, Local extends string, Outer extends string = string> = Selection extends Expression.Any
+export type SelectionHasAggregate<Selection, Local extends string, Outer extends string = string> = Selection extends Expression.Any
   ? true extends ContainsAggregate<Selection, Local, Outer> ? true : false
   : Selection extends Record<string, any>
     ? Extract<{
@@ -1817,7 +1879,7 @@ type IsGroupedSelectionValid<
       : Selection extends { readonly [ExpressionAst.TypeId]: ExpressionAst.Subquery }
         ? false extends GroupedOperand<Selection, Grouped, Local> ? false : true
       : Selection extends Presence<infer W> ? IsGroupedSelectionValid<W, Grouped, Local>
-      : true extends ContainsAggregate<Selection, Local> ? false extends GroupedOperand<Selection, Grouped, Local> ? false : true : false
+      : false extends GroupedOperand<Selection, Grouped, Local> ? false : true
   : Selection extends Record<string, any>
     ? Extract<{
         [K in keyof Selection]: IsGroupedSelectionValid<Exclude<Selection[K], undefined>, Grouped, Local> extends true ? never : true
@@ -1893,32 +1955,33 @@ type PresentFormulaOfSource<Source extends RowSet.AnySource> =
 type PresenceWitnessesOfSource<Source extends RowSet.AnySource> =
   NonNullable<Source["_presenceWitnesses"]>[number]
 
-type ImpliedSourceNamesFromRequired<
-  Available extends Record<string, RowSet.AnySource>,
-  Required extends string
-> = Extract<{
-  readonly [K in AvailableNames<Available>]:
-    K extends Required
-      ? PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Available[K]>>>>
-      : never
-}[AvailableNames<Available>], string>
+// Each ON clause implies a set of required sources. Walk those edges in
+// reverse when a missing source rules out the rows that depend on it.
+type ImpliedNames<Source extends RowSet.AnySource> =
+  PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Source>>>>
 
-type ExpandRequiredSourceNames<
-  Available extends Record<string, RowSet.AnySource>,
-  Required extends string
-> = ExpandRequiredSourceNamesStep<
-  Available,
-  Required,
-  Required | ImpliedSourceNamesFromRequired<Available, Required>
->
+type JoinDependencies<Available extends Record<string, RowSet.AnySource>> = {
+  [K in AvailableNames<Available>]: ImpliedNames<Available[K]>
+}
 
-type ExpandRequiredSourceNamesStep<
-  Available extends Record<string, RowSet.AnySource>,
-  Current extends string,
-  Next extends string
-> = [Exclude<Next, Current>] extends [never]
-  ? Current
-  : ExpandRequiredSourceNames<Available, Next>
+type JoinDependents<Available extends Record<string, RowSet.AnySource>> = {
+  [K in AvailableNames<Available> as ImpliedNames<Available[K]>]: K
+}
+
+// Intersect the pending names with a finite key set rather than testing
+// every edge at each step. Index signatures and template keys still need
+// the original assignability test to avoid narrowing an unknown alias.
+type HasOpenName<N extends PropertyKey> = N extends unknown
+  ? {} extends Record<N, never> ? true : false
+  : never
+
+type Reachable<
+  Edges extends Record<string, string>,
+  Pending extends string,
+  Seen extends string = never,
+  Names extends keyof Edges = keyof Edges
+> = [Pending] extends [never] ? Seen
+  : Reachable<Edges, Exclude<Edges[true extends HasOpenName<Names> ? Extract<Names, Pending> : Names & Pending], Pending | Seen>, Pending | Seen, Names>
 
 type DirectlyAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
@@ -1935,72 +1998,58 @@ type DirectlyAbsentSourceNames<
         : Extract<PresenceWitnessesOfSource<Available[K]>, KnownGuaranteedNullKeys<Facts>> extends never ? never : K
 }[AvailableNames<Available>], string>
 
-type ImpliedAbsentSourceNames<
-  Available extends Record<string, RowSet.AnySource>,
-  Absent extends string
-> = Extract<{
-  readonly [K in AvailableNames<Available>]:
-    Extract<PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Available[K]>>>>, Absent> extends never
-      ? never
-      : K
-}[AvailableNames<Available>], string>
-
+// Most queries never rule out a source. Build the reverse index only
+// when the filter can prove at least one source is absent.
 type ExpandAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
-  Current extends string
-> = [Current] extends [never] ? never : ExpandAbsentSourceNamesStep<
-  Available,
-  Current,
-  Current | ImpliedAbsentSourceNames<Available, Current>
->
-
-type ExpandAbsentSourceNamesStep<
-  Available extends Record<string, RowSet.AnySource>,
-  Current extends string,
-  Next extends string
-> = [Exclude<Next, Current>] extends [never]
-  ? Current
-  : ExpandAbsentSourceNames<Available, Next>
+  Absent extends string
+> = [Absent] extends [never] ? never : Reachable<JoinDependents<Available>, Absent>
 
 type AbsentSourceNamesInScope<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
-> = ExpandAbsentSourceNames<Available, DirectlyAbsentSourceNames<Available, Assumptions, Facts>>
+> = ExpandAbsentSourceNames<Available,
+  [KnownGuaranteedNullKeys<Facts>] extends [never]
+    ? UnconstrainedPresence<FactsOfFormula<Assumptions>, Available[keyof Available]["_presentFormula"]> extends true
+      ? never
+      : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
+    : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
+>
 
 type RequiredSourceNamesInScope<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = Exclude<
-  ExpandRequiredSourceNames<
-    Available,
+  Reachable<
+    JoinDependencies<Available>,
     ExplicitlyRequiredSourceNames<Available> | KnownGuaranteedSourceNames<Facts>
   >,
   AbsentSourceNamesInScope<Available, Assumptions, Facts>
 >
 
-type EffectiveAvailable<
+// Reading a join's condition must not resolve the entire dependency graph.
+// Compute the mode only when a consumer actually needs the source's presence.
+interface EffectiveSource<
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext,
+  K extends keyof Available
+> extends RowSet.Source<
+  Available[K]["name"], RowSet.SourceMode,
+  PresentFormulaOfSource<Available[K]>, PresenceWitnessesOfSource<Available[K]>
+> {
+  readonly mode: K extends RequiredSourceNamesInScope<Available, Assumptions, Facts> ? "required" : Available[K]["mode"]
+  readonly baseName?: Available[K]["baseName"] & string
+}
+
+export type EffectiveAvailable<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = {
-  readonly [K in keyof Available]:
-    Available[K] extends RowSet.Source<
-      infer Name extends string,
-      infer Mode extends RowSet.SourceMode,
-      infer PresentFormula extends PredicateFormula,
-      infer PresenceWitness extends string
-    >
-      ? RowSet.Source<
-          Name,
-          K extends RequiredSourceNamesInScope<Available, Assumptions, Facts> ? "required" : Mode,
-          PresentFormula,
-          PresenceWitness
-        > & {
-          readonly baseName?: Available[K]["baseName"]
-        }
-      : never
+  readonly [K in keyof Available]: EffectiveSource<Available, Assumptions, Facts, K>
 }
 
 type HasAbsentSource<
@@ -2009,12 +2058,6 @@ type HasAbsentSource<
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = Extract<Dependencies, AbsentSourceNamesInScope<Available, Assumptions, Facts>> extends never ? false : true
-
-type OptionalSourceNamesInScope<
-  Available extends Record<string, RowSet.AnySource>
-> = Extract<{
-  [K in AvailableNames<Available>]: SourceModeOf<Available, K> extends "optional" ? K : never
-}[AvailableNames<Available>], string>
 
 type EffectiveNullabilityFromBase<
   Value extends Expression.Any,
@@ -2166,7 +2209,12 @@ type EffectiveNullabilityOfAst<
   Facts extends PredicateContext = EmptyFacts
 > = Ast extends ExpressionAst.ColumnNode<any, any>
   ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
-  : Ast extends { readonly kind: "literal" | "parameter" | "scalarSubquery" | "inSubquery" | "comparisonAny" | "comparisonAll" }
+  : Ast extends { readonly kind: "inSubquery" | "comparisonAny" | "comparisonAll"; readonly plan: infer P extends Plan.Any; readonly left: infer L extends Expression.Any }
+  ? [RowCount<P>] extends [0] ? "never"
+    : EffectiveNullability<L, Available, Assumptions, Facts> extends "never"
+      ? null extends SubqueryValue<P, [Available, Assumptions, Facts]> ? "maybe" : "never"
+      : "maybe"
+  : Ast extends { readonly kind: "literal" | "parameter" | "scalarSubquery" }
   ? Expression.NullabilityOf<Value>
   : Ast extends { readonly kind: "jsonBuildObject" | "jsonBuildArray" | "exists" | "isDistinctFrom" | "isNotDistinctFrom" | "isNull" | "isNotNull" | "count" }
   ? "never"
@@ -2185,7 +2233,14 @@ type EffectiveNullabilityOfAst<
   ? Expression.Any extends Input ? BaseEffectiveNullability<Value, Available, Assumptions, Facts>
     : EffectiveNullability<Input, Available, Assumptions, Facts>
   : Ast extends ExpressionAst.WindowNode<infer Function, infer Input, any, any>
-  ? Function extends "firstValue" | "lastValue"
+  ? Function extends "lag" | "lead"
+    ? Input extends Expression.Any
+      ? Ast extends { readonly _offsetMode: "current" } ? EffectiveNullability<Input, Available, Assumptions, Facts>
+        : Ast extends { readonly _offsetMode: "default" }
+          ? WindowNullability<Input, WindowScopeOf<Available, Assumptions, Facts>> extends "never" ? "never" : "maybe"
+          : "maybe"
+      : "maybe"
+    : Function extends "firstValue" | "lastValue"
     ? Input extends Expression.Any
       ? Expression.NullabilityOf<Value> extends "never"
         ? WindowNullability<Input, WindowScopeOf<Available, Assumptions, Facts>> extends "never" ? "never" : "maybe"
@@ -2261,13 +2316,9 @@ type LiteralSetRuntime<Values> =
 type NarrowRuntimeToAllowed<
   Runtime,
   Allowed
-> = Runtime extends unknown
-  ? Extract<Runtime, Allowed> extends infer Extracted
-    ? [Extracted] extends [never]
-      ? Allowed extends Runtime ? Allowed : never
-      : Extracted
-    : never
-  : never
+> = Runtime extends Brand.Brand<any>
+  ? Runtime & Allowed
+  : Runtime extends Allowed ? Runtime : Allowed extends Runtime ? Allowed : never
 
 type RefineRuntimeByAllowedLiterals<
   Runtime,
@@ -2469,6 +2520,24 @@ type HideBindings<F, Hidden extends string> =
     ? [Extract<AtomKeys<A>, Hidden>] extends [never] ? F
       : { readonly kind: "atom"; readonly atom: { readonly kind: "unknown"; readonly tag: "shadow" } }
     : { [K in keyof F]: HideBindings<F[K], Hidden> }
+// A write can change any assigned field in any input branch. Generated
+// expressions may depend on those fields, even through other generated fields.
+type AssignedKeys<V> = V extends unknown ? keyof V : never
+export type InsertedValues<T extends Table.AnyTable, V> = T & import("./preserved-write.js").Write<T, V>
+export type UpdatedColumns<T extends Table.AnyTable, V> = import("./preserved-write.js").Write<T, V> & {
+  readonly targetName: SourceNameOf<T>
+  readonly updated: ColumnKey<SourceNameOf<T>, Extract<
+    AssignedKeys<V> | Exclude<keyof T[typeof Table.TypeId]["fields"], keyof Table.InsertOf<T>>, string
+  >>
+}
+
+export type ResultPredicate<Statement, Target, Predicate> =
+  Statement extends "update"
+    ? Target extends { readonly updated: infer Key extends string }
+      ? HideBindings<FormulaOfPredicate<Predicate>, Key | `${Key}#json:${string}`>
+      : TrueFormula
+    : FormulaOfPredicate<Predicate>
+
 type VisibleSource<S, Hidden extends string> = S extends RowSet.Source<infer N, infer M, infer F, infer W, infer B>
   ? RowSet.Source<N, M, HideBindings<F, Hidden>, W, B> : never
 
@@ -2489,10 +2558,19 @@ type CorrelatedOutput<
   ]
 > = WindowInput<Item, Scope, Mode>
 
+type SelectedValue<Row> = Row extends unknown ? Row[keyof Row] : never
+type SubqueryValue<P extends Plan.Any, Outer extends WindowScope> =
+  [OutstandingOfPlan<P>] extends [never] ? SelectedValue<ProjectionRow<P>>
+    : CorrelatedOutput<P, ScalarOutputOfPlan<P>, Outer, false>
+
+export type ScalarMode<P extends Plan.Any> = [RowCount<P>] extends [0] ? "always"
+  : 0 extends RowCount<P> ? "maybe" : NullabilityOfOutput<SelectedValue<ProjectionRow<P>>>
+
 type ScalarOutput<Value extends Expression.Any, P extends Plan.Any, Outer extends WindowScope, Encoded extends boolean> =
   [OutstandingOfPlan<P>] extends [never]
     ? Encoded extends true ? JsonOutputOfInput<Value> : Expression.RuntimeOf<Value>
-    : CorrelatedOutput<P, ScalarOutputOfPlan<P>, Outer, Encoded> | null
+    : [RowCount<P>] extends [0] ? null
+    : CorrelatedOutput<P, ScalarOutputOfPlan<P>, Outer, Encoded> | (0 extends RowCount<P> ? null : never)
 
 // Inner WHERE and CASE facts apply to earlier LATERAL columns only while
 // their outer bindings are still in scope, even through nested subqueries.
@@ -2523,6 +2601,34 @@ type ProjectedJsonValue<Value extends Expression.Any, Fallback> =
     ? Expression.DbTypeOf<Value> extends Expression.DbType.Json<any, any> ? Root : Fallback
     : Fallback
 
+// PostgreSQL resolves the common SQL type before evaluating the predicate.
+// The chosen branch can still refine NULL, but its original codec may no
+// longer describe the returned column (for example int8 combined with float8).
+type CaseResultOutput<
+  Value extends Expression.Any,
+  Branches extends readonly ExpressionAst.CaseBranchNode[],
+  Else extends Expression.Any,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext,
+  Mode extends OutputMode = false
+> = ChangesRepresentation<Branches[number]["then"] | Else, Expression.DbTypeOf<Value>> extends true
+  ? Mode extends { operand: boolean } ? Expression.RuntimeOfDbType<Expression.DbTypeOf<Value>>
+    : ExpressionOutputWithNullability<Value, EffectiveNullability<Value, Available, Assumptions, Facts>,
+        Expression.RuntimeOfDbType<Expression.DbTypeOf<Value>>>
+  : CaseOutputOf<Branches, Else, Available, Assumptions, Facts, Mode>
+
+type CoalescedOperand<
+  Value extends Expression.Any,
+  Inputs extends Expression.Any,
+  Available extends Record<string, RowSet.AnySource>,
+  Assumptions extends PredicateFormula,
+  Facts extends PredicateContext,
+  Encoded extends boolean = false
+> = ChangesRepresentation<Inputs, Expression.DbTypeOf<Value>> extends true
+  ? Expression.RuntimeOfDbType<Expression.DbTypeOf<Value>>
+  : NonNullOperandOutput<Inputs, Available, Assumptions, Facts, Encoded>
+
 /** A missing joined field becomes JSON null within a constructed value. */
 type JsonFieldOutput<
   Value,
@@ -2539,7 +2645,7 @@ type JsonFieldOutput<
     ? ExpressionOutputWithNullability<Value, BaseEffectiveNullability<Value, Available, Assumptions, Facts>,
         CorrelatedOutput<P, Item, LateralScope<Value, P, [Available, Assumptions, Facts]>, { operand: true }>>
     : AstOf<Value> extends ExpressionAst.CaseNode<infer Branches, infer Else>
-    ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts, true>
+    ? CaseResultOutput<Value, Branches, Else, Available, Assumptions, Facts, true>
     : AstOf<Value> extends { readonly aggregateCall: true; readonly name: "array_agg"; readonly args: readonly [infer Item extends Expression.Any] }
     ? readonly WindowInput<Item, AggregateScope<Value, WindowScopeOf<Available, Assumptions, Facts>>, true>[] | null
     : AstOf<Value> extends ExpressionAst.WindowNode<"over", infer Item extends CollectionCall>
@@ -2550,7 +2656,7 @@ type JsonFieldOutput<
           WindowInput<Item, WindowScopeOf<Available, Assumptions, Facts>>>>
     : AstOf<Value> extends ExpressionAst.VariadicNode<"coalesce", infer Args>
     ? ExpressionOutputWithNullability<Value, CoalesceEffectiveNullability<Args, Available, Assumptions, Facts>,
-        NonNullOperandOutput<Args[number], Available, Assumptions, Facts, true>>
+        CoalescedOperand<Value, Args[number], Available, Assumptions, Facts, true>>
     : ExpressionOutputWithNullability<
         Value,
         EffectiveNullability<Value, Available, Assumptions, Facts>,
@@ -2587,17 +2693,19 @@ type NonNullOperandOutput<
       : never
     : AstOf<Value> extends ExpressionAst.JsonAccessNode<JsonRead> ? JsonEditRoot<Value>
     : AstOf<Value> extends ExpressionAst.CaseNode<infer Branches, infer Else>
-    ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts, { operand: Encoded }>
+    ? CaseResultOutput<Value, Branches, Else, Available, Assumptions, Facts, { operand: Encoded }>
     : AstOf<Value> extends LateralColumn<infer P, infer Item>
     ? CorrelatedOutput<P, Item, LateralScope<Value, P, [Available, Assumptions, Facts]>, { operand: Encoded }>
     : AstOf<Value> extends ExpressionAst.ScalarSubqueryNode<infer P>
     ? SetOrigins<P> extends infer Arm extends Plan.Any ? Arm extends unknown
-      ? CorrelatedOutput<Arm, ScalarOutputOfPlan<Arm>, [Available, Assumptions, Facts], { operand: Encoded }>
+      ? ChangesRepresentation<ScalarOutputOfPlan<Arm>, Expression.DbTypeOf<Value>> extends true
+        ? Expression.RuntimeOfDbType<Expression.DbTypeOf<Value>>
+        : CorrelatedOutput<Arm, ScalarOutputOfPlan<Arm>, [Available, Assumptions, Facts], { operand: Encoded }>
       : never : never
     : AstOf<Value> extends ExpressionAst.WindowNode<ValueWindow, infer Item extends Expression.Any>
     ? WithWindowDefault<Value, WindowInput<Item, WindowScopeOf<Available, Assumptions, Facts>, { operand: Encoded }>, Encoded>
     : AstOf<Value> extends ExpressionAst.VariadicNode<"coalesce", infer Args>
-    ? NonNullOperandOutput<Args[number], Available, Assumptions, Facts, Encoded>
+    ? CoalescedOperand<Value, Args[number], Available, Assumptions, Facts, Encoded>
     : Encoded extends true
     ? ProjectedJsonValue<Value, WithoutSqlNull<Value, JsonFieldOutput<Value, Available, Assumptions, Facts>>>
     : WithoutSqlNull<Value, ExpressionOutput<Value, Available, Assumptions, Facts>>
@@ -2660,7 +2768,7 @@ export type ExpressionOutput<
     : Ast extends ExpressionAst.ScalarSubqueryNode<infer P>
       ? ScalarOutput<Value, P, [Available, Assumptions, Facts], false>
     : Ast extends ExpressionAst.CaseNode<infer Branches extends readonly ExpressionAst.CaseBranchNode[], infer Else extends Expression.Any>
-      ? CaseOutputOf<Branches, Else, Available, Assumptions, Facts>
+      ? CaseResultOutput<Value, Branches, Else, Available, Assumptions, Facts>
       : Ast extends { readonly kind: "jsonBuildObject"; readonly entries: { readonly _inputs?: infer Inputs } }
         | { readonly kind: "jsonBuildArray"; readonly values: { readonly _inputs?: infer Inputs } }
         ? JsonBuilderOutput<NonNullable<Inputs>, Available, Assumptions, Facts>
@@ -2697,6 +2805,8 @@ export type ExpressionOutput<
         ? readonly WindowInput<Item, AggregateScope<Value, WindowScopeOf<Available, Assumptions, Facts>>, true>[] | null
       : Ast extends { readonly aggregateCall: true; readonly name: "json_object_agg" | "jsonb_object_agg"; readonly args: readonly [unknown, infer Item extends Expression.Any] }
         ? Readonly<Record<string, WindowInput<Item, AggregateScope<Value, WindowScopeOf<Available, Assumptions, Facts>>, true>>> | null
+      : Ast extends ExpressionAst.WindowNode<"lag" | "lead", infer Current extends Expression.Any> & { readonly _offsetMode: "current" }
+        ? ExpressionOutput<Current, Available, Assumptions, Facts>
       : Ast extends ExpressionAst.WindowNode<"over", infer Item extends CollectionCall>
         ? OverInput<Item, WindowScopeOf<Available, Assumptions, Facts>>
       : Ast extends ExpressionAst.WindowNode<ValueWindow, infer Item extends ScopedJsonRoot>
@@ -2704,7 +2814,7 @@ export type ExpressionOutput<
             WithWindowDefault<Value, WindowInput<Item, WindowScopeOf<Available, Assumptions, Facts>>>>
       : Ast extends ExpressionAst.VariadicNode<"coalesce", infer Args extends readonly Expression.Any[]>
         ? ExpressionOutputWithNullability<Value, CoalesceEffectiveNullability<Args, Available, Assumptions, Facts>,
-            NonNullOperandOutput<Args[number], Available, Assumptions, Facts>>
+            CoalescedOperand<Value, Args[number], Available, Assumptions, Facts>>
       : Ast extends JsonMergeNode<infer Dialect, infer Left, infer Right>
         ? EffectiveNullabilityOfAst<Value, Ast, Available, Assumptions, Facts> extends infer Nullability
           ? Nullability extends "always" ? null
@@ -2798,7 +2908,9 @@ export type ProjectionRow<P extends Plan.Any> = P extends unknown
   : never
 
 /** Resolved row collection type produced by a concrete query plan. */
-export type ResultRows<PlanValue extends Plan.Any> = ReadonlyArray<ResultRow<PlanValue>>
+export type ResultRows<PlanValue extends Plan.Any> =
+  import("./row-count.js").RowsFor<RowCount<PlanValue>, ResultRow<PlanValue>>
+export type RowCount<P extends Plan.Any> = import("./row-count.js").Count<P>
 
 /** Conservative runtime row shape produced by remapping projection aliases. */
 export type RuntimeResultRow<PlanValue extends Plan.Any> =
@@ -2924,7 +3036,9 @@ type GroupedQueryValid<Selection, Grouped extends string, Clauses, Local extends
 
 type BranchAggregationValid<P extends Plan.Any> = P extends unknown
   ? true extends ContainsAggregate<Fields<PlanRequirements<P>, "correlatedClause">, ScopedNamesOfPlan<P>> ? false
-    : GroupedClausesValid<SelectionOfPlan<P>, GroupedOfBranch<P>, Extract<PlanRequirements<P>, GroupClause>, ScopedNamesOfPlan<P>>
+    : true extends ("postgres" extends QueryPlanParts<P>["dialect"] ?
+        import("./object-aggregate-key.js").Invalid<P, PlanRequirements<P>> : never) ? "nullableObjectKey"
+    : GroupedClausesValid<SelectionOfPlan<P>, Ordering.Grouped<P>, Extract<PlanRequirements<P>, GroupClause>, ScopedNamesOfPlan<P>>
   : never
 
 /** Narrows a query plan to aggregate-compatible selections. */
@@ -2932,7 +3046,12 @@ export type AggregationCompatiblePlan<
   PlanValue extends Plan.Any
 > = BranchAggregationValid<PlanValue> extends true
   ? PlanValue
-  : AggregationCompatibilityError<PlanValue>
+  : "nullableObjectKey" extends BranchAggregationValid<PlanValue>
+    ? PlanValue & {
+      readonly __effect_qb_error__: "effect-qb: a JSON object aggregate key can be NULL after joins"
+      readonly __effect_qb_hint__: "Exclude NULL keys with WHERE or an aggregate FILTER"
+    }
+    : AggregationCompatibilityError<PlanValue>
 
 // Check the same clauses locally and when a scalar subquery borrows its
 // bindings from the surrounding query.
@@ -2969,7 +3088,10 @@ type IsDialectCompatible<
     : false
 
 type MissingFeatures<PlanValue extends Plan.Any, Dialect extends string> =
+  | Extract<Ordering.Issues<PlanValue> | PlanRequirements<PlanValue>, Ordering.Forbidden<Dialect>>
+  | Cte.Issues<PlanValue, Dialect>
   | Extract<RequirementsOf<PlanValue>, UnsupportedFeatures<Dialect>>
+  | (Dialect extends "sqlite" ? never : Extract<PlanRequirements<PlanValue>, "sqliteNegativePage">)
   // A nested SELECT can still acquire EXCLUDED from a surrounding conflict action.
   // Only reject an unresolved reference at the renderer or executor boundary.
   | ExcludedSource<PlanRequirements<PlanValue>>
@@ -2989,17 +3111,17 @@ export type DialectCompatiblePlan<
   PlanValue extends Plan.Any,
   EngineDialect extends string
 > = IsDialectCompatible<PlanDialectOf<PlanValue>, EngineDialect> extends true
-  ? typeof Unbound extends PlanRequirements<PlanValue>
-    ? PlanValue & {
+  ? [Extract<PlanRequirements<PlanValue>, typeof Unbound | ParameterMarker>] extends [never]
+    ? [MissingFeatures<PlanValue, EngineDialect>] extends [never]
+      ? CompletePlan<PlanValue>
+      : PlanValue & {
+          readonly __effect_qb_error__: "effect-qb: unsupported SQL feature for this dialect"
+          readonly __effect_qb_unsupported__: MissingFeatures<PlanValue, EngineDialect>
+          readonly __effect_qb_dialect__: EngineDialect
+        }
+    : PlanValue & {
         readonly __effect_qb_error__: "effect-qb: statement parameters are unbound"
         readonly __effect_qb_hint__: "Compile or prepare the statement and provide its input values"
-      }
-    : [MissingFeatures<PlanValue, EngineDialect>] extends [never]
-    ? CompletePlan<PlanValue>
-    : PlanValue & {
-        readonly __effect_qb_error__: "effect-qb: unsupported SQL feature for this dialect"
-        readonly __effect_qb_unsupported__: MissingFeatures<PlanValue, EngineDialect>
-        readonly __effect_qb_dialect__: EngineDialect
       }
   : DialectCompatibilityError<PlanValue, EngineDialect>
 
@@ -3078,15 +3200,8 @@ type SetOperandShapeError<
   readonly __effect_qb_error__: "effect-qb: set operator operands must have matching result rows"
   readonly __effect_qb_expected_selection__: SelectionOfPlan<Left>
   readonly __effect_qb_actual_selection__: SelectionOfPlan<Right>
-  readonly __effect_qb_hint__: "Project the same nested object shape and compatible nullability from each operand"
+  readonly __effect_qb_hint__: "Project the same nested paths and compatible SQL types from each operand"
 }
-
-type IsSameSelection<
-  Left extends Plan.Any,
-  Right extends Plan.Any
-> = [SelectionOfPlan<Left>] extends [SelectionOfPlan<Right>]
-  ? [SelectionOfPlan<Right>] extends [SelectionOfPlan<Left>] ? true : false
-  : false
 
 /** Set-operator compatibility used by `union(...)`, `intersect(...)`, and `except(...)`. */
 export type SetCompatiblePlan<
@@ -3102,7 +3217,9 @@ export type SetCompatibleRightPlan<
   Right extends Plan.Any,
   EngineDialect extends string
 > = StatementOfPlan<Right> extends SetOperandStatement
-  ? IsSameSelection<Left, Right> extends true
+  ? [import("./set-operation.js").SetIssue<SelectionOfPlan<Left>, SelectionOfPlan<Right>,
+      EngineDialect extends "standard" ? NormalizeDialect<PlanDialectOf<Left> | PlanDialectOf<Right>> : EngineDialect
+    >] extends [never]
     ? SetOperand<Right, EngineDialect, PlanDialectOf<Left>>
     : SetOperandShapeError<Left, Right>
   : SetOperandStatementError<Right>
@@ -3111,7 +3228,9 @@ export type SetCompatibleRightPlan<
 type HasOptionalSource<
   Dependencies extends Expression.BindingId,
   Available extends Record<string, RowSet.AnySource>
-> = Extract<Dependencies, OptionalSourceNamesInScope<Available>> extends never ? false : true
+> = true extends (
+  Dependencies extends keyof Available ? Available[Dependencies]["mode"] extends "optional" ? true : false : false
+) ? true : false
 
 /** Sort direction accepted by `orderBy(...)`. */
 export type OrderDirection = QueryAst.OrderDirection

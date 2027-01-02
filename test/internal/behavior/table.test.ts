@@ -270,7 +270,7 @@ describe("table definitions", () => {
       throw new Error("expected a foreign key option")
     }
     expect(brokenArityForeignKey.columns).toEqual(["orgId", "slug"])
-    expect(brokenArityForeignKey.references().columns).toEqual(["id"])
+    expect(() => brokenArityForeignKey.references()).toThrow("same number of columns")
   })
 
   test("postgres rich index specs normalize columns-only input", () => {
@@ -286,88 +286,13 @@ describe("table definitions", () => {
       columns: ["email"]
     })
 
-    const emptyManualIndexUsers = StdRoot.Table.make("empty_manual_index_users", {
-      id: StdRoot.Column.uuid()
-    }).pipe(
-      StdRoot.Table.option(unsafeAny({ kind: "index", columns: [] }))
-    )
-    const emptyIndex = emptyManualIndexUsers[StdRoot.Table.OptionsSymbol].find((option) => option.kind === "index")
-    expect(emptyIndex).toMatchObject({
-      kind: "index",
-      columns: []
-    })
-
-    const nullKeysIndexUsers = StdRoot.Table.make("null_keys_index_users", {
-      id: StdRoot.Column.uuid()
-    }).pipe(
-      StdRoot.Table.option(unsafeAny({ kind: "index", keys: null }))
-    )
-    const nullKeysIndex = nullKeysIndexUsers[StdRoot.Table.OptionsSymbol].find((option) => option.kind === "index")
-    expect(nullKeysIndex).toMatchObject({
-      kind: "index",
-      keys: null
-    })
-
-    const malformedKeyIndexUsers = StdRoot.Table.make("malformed_key_index_users", {
-      id: StdRoot.Column.uuid()
-    }).pipe(
-      StdRoot.Table.option(unsafeAny({ kind: "index", keys: [null] }))
-    )
-    const malformedKeyIndex = malformedKeyIndexUsers[StdRoot.Table.OptionsSymbol].find((option) => option.kind === "index")
-    expect(malformedKeyIndex).toMatchObject({
-      kind: "index",
-      keys: [null]
-    })
-
-    const malformedStructuredKeyIndexUsers = StdRoot.Table.make("malformed_structured_key_index_users", {
-      id: StdRoot.Column.uuid()
-    }).pipe(
-      StdRoot.Table.option(unsafeAny({
-        kind: "index",
-        keys: [
-          { kind: "partition" },
-          { kind: "column", column: {} },
-          { kind: "expression" }
-        ]
-      }))
-    )
-    const malformedStructuredKeyIndex = malformedStructuredKeyIndexUsers[StdRoot.Table.OptionsSymbol].find((option) => option.kind === "index")
-    expect(malformedStructuredKeyIndex).toMatchObject({
-      kind: "index",
-      keys: [
-        { kind: "partition" },
-        { kind: "column", column: {} },
-        { kind: "expression" }
-      ]
-    })
-
-    const malformedIncludeIndexUsers = StdRoot.Table.make("malformed_include_index_users", {
-      id: StdRoot.Column.uuid()
-    }).pipe(
-      StdRoot.Table.option(unsafeAny({
-        kind: "index",
-        include: {}
-      }))
-    )
-    const malformedIncludeIndex = malformedIncludeIndexUsers[StdRoot.Table.OptionsSymbol].find((option) => option.kind === "index")
-    expect(malformedIncludeIndex).toMatchObject({
-      kind: "index",
-      include: {}
-    })
-
-    const malformedColumnsIndexUsers = StdRoot.Table.make("malformed_columns_index_users", {
-      id: StdRoot.Column.uuid()
-    }).pipe(
-      StdRoot.Table.option(unsafeAny({
-        kind: "index",
-        columns: "id"
-      }))
-    )
-    const malformedColumnsIndex = malformedColumnsIndexUsers[StdRoot.Table.OptionsSymbol].find((option) => option.kind === "index")
-    expect(malformedColumnsIndex).toMatchObject({
-      kind: "index",
-      columns: "id"
-    })
+    for (const malformed of [
+      { columns: [] }, { keys: null }, { keys: [null] }, { keys: [{ kind: "partition" }] },
+      { keys: [{ kind: "column", column: {} }] }, { keys: [{ kind: "expression" }] },
+      { columns: ["id"], include: {} }, { columns: "id" }
+    ]) {
+      expect(() => users.pipe(StdRoot.Table.option(unsafeAny({ kind: "index", ...malformed })))).toThrow(/index/i)
+    }
   })
 
   test("class tables trust type-level primary-key option constraints without runtime validation", () => {
@@ -486,34 +411,21 @@ describe("table definitions", () => {
     expect(usersWithObjectColumns[StdRoot.Table.TypeId].primaryKey).toEqual([])
   })
 
-  test("table definitions trust unknown option columns without runtime validation", () => {
+  test("index options require known fields even when static checks are bypassed", () => {
     const users = StdRoot.Table.make("unknown_option_column_users", {
       id: StdRoot.Column.uuid(),
       orgId: StdRoot.Column.uuid()
     }).pipe(
-      StdRoot.Table.option(unsafeAny({
-        kind: "unique",
-        columns: ["missing"]
-      })),
-      StdRoot.Table.option(unsafeAny({
-        kind: "index",
-        columns: ["missing"],
-        include: ["missing"],
-        keys: [{ kind: "column", column: "missing" }]
-      }))
+      StdRoot.Table.option(unsafeAny({ kind: "unique", columns: ["missing"] }))
     )
-
-    expect(users[StdRoot.Table.OptionsSymbol]).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "unique", columns: ["missing"] }),
-        expect.objectContaining({
-          kind: "index",
-          columns: ["missing"],
-          include: ["missing"],
-          keys: [expect.objectContaining({ kind: "column", column: "missing" })]
-        })
-      ])
-    )
+    expect(users[StdRoot.Table.OptionsSymbol]).toContainEqual({ kind: "unique", columns: ["missing"] })
+    for (const malformed of [
+      { columns: ["missing"] },
+      { columns: ["id"], include: ["missing"] },
+      { keys: [{ kind: "column", column: "missing" }] }
+    ]) {
+      expect(() => users.pipe(StdRoot.Table.option(unsafeAny({ kind: "index", ...malformed })))).toThrow(/Unknown index column/)
+    }
   })
 
   test("table definitions trust unknown option kinds without runtime validation", () => {
@@ -548,26 +460,16 @@ describe("table definitions", () => {
     )
   })
 
-  test("table definitions trust malformed check option metadata without runtime validation", () => {
-    const users = StdRoot.Table.make("malformed_check_option_users", {
+  test("a raw CHECK requires an expression or an explicit schema SQL assertion", () => {
+    expect(() => StdRoot.Table.make("malformed_check_option_users", {
       id: StdRoot.Column.uuid()
     }).pipe(
       StdRoot.Table.option(unsafeAny({
         kind: "check",
-        name: {},
+        name: "present",
         predicate: "id is not null"
       }))
-    )
-
-    expect(users[StdRoot.Table.OptionsSymbol]).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "check",
-          name: {},
-          predicate: "id is not null"
-        })
-      ])
-    )
+    )).toThrow("expected a SQL expression")
   })
 
   test("operator expressions feed query selection and source tracking", () => {

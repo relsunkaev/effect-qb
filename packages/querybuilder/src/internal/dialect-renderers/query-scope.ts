@@ -1,5 +1,6 @@
 import type { RenderedAst, RenderState, SqlDialect } from "../dialect.js"
 import * as Query from "../query/plan.js"
+import { RecursiveRestrictions } from "../query/ast.js"
 import { directCtes, isRecursiveReference, registerCtes } from "../query/visitor.js"
 import * as Table from "../table.js"
 import { registerQuerySources } from "./source-context.js"
@@ -102,6 +103,9 @@ const renderBodyWithDependencies = (
   const root = state.root ?? state
   registerCtes(entries, state, root, (cte, owner, writes) => {
     const key = nameKey(cte.name, dialect)
+    if (dialect.name === "postgres" && "effectOnly" in cte && cte.effectOnly === true) {
+      throw new TypeError("Reading a modifying CTE requires RETURNING. Use withEffect for an unreferenced write.")
+    }
     const existing = owner.cteSources.get(key) ?? root.cteSources.get(key)
     if (existing) {
       if (existing.plan !== cte.plan) {
@@ -115,6 +119,9 @@ const renderBodyWithDependencies = (
         throw new Error(`Unsupported ${dialect.name} returning`)
       }
       throw new Error(`Unsupported ${dialect.name} data-modifying cte`)
+    }
+    if (cte[RecursiveRestrictions]?.has(dialect.name)) {
+      throw new TypeError(`Unsupported ${dialect.name} recursive CTE step: ${cte.name}`)
     }
     let emitted = false
     owner.cteSources.set(key, {

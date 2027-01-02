@@ -38,7 +38,7 @@ describe("having", () => {
     const posts = StdRoot.Table.make("posts", {
       id: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),
       userId: StdRoot.Column.uuid(),
-      status: StdRoot.Column.text()
+      status: StdRoot.Column.text().pipe(StdRoot.Column.exactStringEquality)
     })
 
     const isDraft = Q.eq(posts.status, Q.literal("draft"))

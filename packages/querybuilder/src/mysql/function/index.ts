@@ -20,3 +20,4 @@ export {
   localTimestamp,
   now
 } from "./temporal.js"
+export type { FunctionResult } from "../../internal/query/function-call.js"

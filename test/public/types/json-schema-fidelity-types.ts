@@ -17,7 +17,8 @@ type Diagnostics = Expect<Equal<typeof report.diagnostics, readonly JsonSchema.D
 type Paths = Expect<Equal<JsonSchema.Diagnostic["path"], readonly (string | number)[]>>
 const strict = JsonSchema.deriveStrict(codec)
 type Failure = Expect<Equal<Effect.Error<typeof strict>, JsonSchema.JsonSchemaDerivationError>>
-type Success = Expect<Equal<Effect.Success<typeof strict>, JsonSchema.Report>>
+type Success = Expect<Equal<Effect.Success<typeof strict>, JsonSchema.Derived>>
+type Report = Expect<Effect.Success<typeof strict> extends JsonSchema.Report ? true : false>
 const checked = Effect.gen(function*() {
   const approved = yield* JsonSchema.deriveStrict(codec, { schema: { type: "object" } })
   return Column.json(codec).pipe(Pg.Column.checkJsonSchema(approved))
@@ -51,3 +52,23 @@ Sqlite.Renderer.make().render(Query.createTable(lines))
 lines.data.quantity
 // @ts-expect-error insert values use the application's decoded type
 const invalid: Table.InsertOf<typeof lines> = { data: { quantity: "4" } }
+
+
+const reviewed = JsonSchema.review(report)
+const noOverride = JsonSchema.deriveStrict(codec, {})
+type NoOverride = Expect<Equal<Effect.Success<typeof noOverride>, JsonSchema.Derived>>
+JsonSchema.review(JsonSchema.derive(codec, {}))
+const reviewedColumn = Pg.Column.jsonb(codec).pipe(Pg.Column.checkJsonSchema(reviewed), Column.nullable, Column.unique)
+const explicit = Pg.Column.jsonb(codec).pipe(Pg.Column.checkJsonSchema({ schema: false }))
+const automatic = Pg.Column.jsonb(codec).pipe(Pg.Column.checkJsonSchema())
+const unchecked = Pg.Column.jsonb(codec)
+type FromDerived = Expect<Equal<JsonSchema.ProvenanceOf<typeof lines.optional>, "derived">>
+type FromOverride = Expect<Equal<JsonSchema.ProvenanceOf<typeof lines.data>, "explicit">>
+type FromReviewed = Expect<Equal<JsonSchema.ProvenanceOf<typeof reviewedColumn>, "reviewed">>
+type FromExplicit = Expect<Equal<JsonSchema.ProvenanceOf<typeof explicit>, "explicit">>
+type FromAutomatic = Expect<Equal<JsonSchema.ProvenanceOf<typeof automatic>, "derived">>
+type NoChecks = Expect<Equal<JsonSchema.ProvenanceOf<typeof unchecked>, never>>
+// @ts-expect-error a derived check alone is not a reviewed check
+const needsReview: JsonSchema.ProvenanceOf<typeof reviewedColumn> = automatic.metadata.checks[0].source
+// @ts-expect-error an explicit override cannot be reviewed as a derived report
+JsonSchema.review(JsonSchema.derive(codec, { schema: false }))

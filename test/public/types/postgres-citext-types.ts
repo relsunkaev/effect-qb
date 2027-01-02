@@ -7,7 +7,7 @@ const ci = Citext.make("extensions")
 const accounts = Table.make("accounts", {
   email: ci.column().pipe(Column.unique),
   alias: ci.column().pipe(Column.nullable),
-  display: Column.text()
+  display: Column.text().pipe(Column.exactStringEquality)
 })
 
 const local: "citext" = Citext.type().kind

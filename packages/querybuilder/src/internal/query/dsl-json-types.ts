@@ -248,6 +248,7 @@ export type JsonValueExpression<
     Value extends Expression.Any ? CoreQuery.KindOf<Value> : "scalar",
     Value extends Expression.Any ? CoreQuery.DependenciesOf<Value> : never
   > & {
+    readonly __effect_qb_column_input__: Value
     readonly [ExpressionAst.TypeId]: Value extends JsonExpressionLike<any>
       ? Value extends { readonly [ExpressionAst.TypeId]: infer Node extends ExpressionAst.Any } ? Node : ExpressionAst.Any
       : Value extends Expression.Any ? ExpressionAst.JsonWrapNode<"jsonToJson" | "jsonToJsonb", Value>
@@ -264,7 +265,7 @@ export type JsonConversion<
     : WithJsonPathAccess<JsonExpression<
       JsonOutputOfInput<Value>,
       Db,
-      Value extends Expression.Any ? Expression.NullabilityOf<Value> : "never",
+      Value extends Expression.Any ? Expression.NullabilityOf<Value> : Value extends null ? "always" : "never",
       Value extends Expression.Any ? CoreQuery.DialectOf<Value> : EngineDialect,
       Value extends Expression.Any ? CoreQuery.KindOf<Value> : "scalar",
       Value extends Expression.Any ? CoreQuery.DependenciesOf<Value> : never,

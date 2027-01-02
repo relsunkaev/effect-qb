@@ -96,12 +96,17 @@ export const sourceNameOfKey = (key: string): string => {
 // A correlated SELECT can reuse an outer alias. Replace facts about that
 // binding with unknown (including under NOT), leaving other aliases intact.
 export const hideBindings = (formula: PredicateFormula, local: object): PredicateFormula => {
-  if ("items" in formula) return { ...formula, items: formula.items.map(item => hideBindings(item, local)) }
-  if ("item" in formula) return { ...formula, item: hideBindings(formula.item, local) }
+  return hidePredicateKeys(formula, key => Object.hasOwn(local, sourceNameOfKey(key)))
+}
+
+export const hidePredicateKeys = (formula: PredicateFormula, hidden: (key: string) => boolean): PredicateFormula => {
+  if ("items" in formula) return { ...formula, items: formula.items.map(item => hidePredicateKeys(item, hidden)) }
+  if ("item" in formula) return { ...formula, item: hidePredicateKeys(formula.item, hidden) }
   if (formula.kind !== "atom") return formula
   const { atom } = formula
-  const keys = "key" in atom ? [atom.key] : "keys" in atom ? atom.keys : "left" in atom ? [atom.left, atom.right] : []
-  return keys.some(key => Object.hasOwn(local, sourceNameOfKey(key))) ? unknownTag("shadow") : formula
+  const hide = "key" in atom ? hidden(atom.key) : "keys" in atom ? atom.keys.some(hidden)
+    : "left" in atom && (hidden(atom.left) || hidden(atom.right))
+  return hide ? unknownTag("shadow") : formula
 }
 
 const addNonNull = (context: MutableContext, key: string): void => {
@@ -296,6 +301,8 @@ export const predicateKeyOfExpression = (value: Expression.Any): string | undefi
   switch (ast.kind) {
     case "column":
       return columnKey(ast)
+    case "collate":
+      return predicateKeyOfExpression(ast.value)
     case "cast": {
       const source = ast.value[Expression.TypeId].dbType
       if (source.dialect === ast.target.dialect && source.kind === ast.target.kind) return predicateKeyOfExpression(ast.value)
@@ -341,8 +348,13 @@ const strictComparison = (left: Expression.Any, right: Expression.Any): Predicat
     keys: [predicateKeyOfExpression(left), predicateKeyOfExpression(right)].filter(key => key !== undefined)
   })
 
-const exactStringEquality = (source: Expression.Any): boolean =>
-  source[Expression.TypeId].dbType.exactStringEquality !== false
+const exactStringEquality = (source: Expression.Any): boolean => {
+  const ast = astOf(source)
+  if (ast.kind === "collate") return false
+  if (ast.kind === "cast") return exactStringEquality(ast.value)
+  const base = "base" in ast && "segments" in ast ? ast.base ?? source : source
+  return base[Expression.TypeId].dbType.exactStringEquality === true
+}
 
 const formulaOfEq = (left: Expression.Any, right: Expression.Any, nullSafe = false): PredicateFormula => {
   const leftKey = predicateKeyOfExpression(left)
@@ -354,7 +366,8 @@ const formulaOfEq = (left: Expression.Any, right: Expression.Any, nullSafe = fal
     if (!nullSafe && (a.value === null || b.value === null)) return unknownTag("eq:null")
     const value = valueKeyOfLiteral(a.value)
     if (value === "unknown") return unknownTag("eq:unsupported")
-    return value === valueKeyOfLiteral(b.value) ? trueFormula() : falseFormula()
+    if (value === valueKeyOfLiteral(b.value)) return trueFormula()
+    return typeof a.value === "string" && typeof b.value === "string" ? unknownTag("eq:collation") : falseFormula()
   }
   if (leftKey !== undefined && rightKey !== undefined) {
     return nullSafe
@@ -410,6 +423,13 @@ export const normalizeFormula = (formula: PredicateFormula): PredicateFormula =>
   }
 }
 
+export const nullTestFormula = (kind: "isNull" | "isNotNull", input: Expression.Any) => {
+  const key = predicateKeyOfExpression(input)
+  return key === undefined
+    ? unknownTag(`${kind}:unsupported`)
+    : atomFormula({ kind: kind === "isNull" ? "is-null" : "is-not-null", key })
+}
+
 export const formulaOfExpression = (value: Expression.Any): PredicateFormula => {
   const ast = astOf(value)
   switch (ast.kind) {
@@ -422,12 +442,8 @@ export const formulaOfExpression = (value: Expression.Any): PredicateFormula => 
       }
       return unknownTag("literal:non-boolean")
     case "isNull":
-    case "isNotNull": {
-      const key = predicateKeyOfExpression(ast.value)
-      return key === undefined
-        ? unknownTag(`${ast.kind}:unsupported`)
-        : atomFormula({ kind: ast.kind === "isNull" ? "is-null" : "is-not-null", key })
-    }
+    case "isNotNull":
+      return nullTestFormula(ast.kind, ast.value)
     case "not":
       return notFormula(formulaOfExpression(ast.value))
     case "eq":
@@ -453,7 +469,7 @@ export const formulaOfExpression = (value: Expression.Any): PredicateFormula => 
         return entryAst.kind === "literal" && entryAst.value !== null ? valueKeyOfLiteral(entryAst.value) : undefined
       })
       if (key !== undefined && literalValues.every((entry): entry is string => entry !== undefined)) {
-        return literalValues.length && !exactStringEquality(left)
+        return !exactStringEquality(left) && literalValues.some(key => key.startsWith("string:"))
           ? atomFormula({ kind: "strict-comparison", keys: [key] })
           : atomFormula<LiteralSetAtom<string, string>>({ kind: "literal-set", key, values: literalValues })
       }

@@ -6,7 +6,7 @@ import { renderDomain } from "../internal/postgres-domain.js"
 import { renderSequenceExpression as renderManagedSequence } from "../internal/postgres-sequences.js"
 import { sameView, renderView } from "../internal/postgres-view.js"
 import { columnType, comparableOptions, tableShapeSignature } from "../internal/postgres-table-signature.js"
-import { tableDependencyGraph, cyclicComponents, dependencies, type CatalogModel } from "../internal/postgres-catalog-graph.js"
+import { tableDependencyGraph, cyclicComponents, cyclicForeignKeys, dependencies, type CatalogModel } from "../internal/postgres-catalog-graph.js"
 import { catalogName, countTableReferences, extractSequenceReference, inferTypeNameFromDdl, objectKey as schemaObjectKey } from "../internal/postgres-catalog-refs.js"
 import * as Effect from "effect/Effect"
 import * as Graph from "effect/Graph"
@@ -45,6 +45,8 @@ export interface PullPlan {
   readonly warnings?: readonly string[]
 }
 
+type ForeignKeyOption = Extract<TableOptionSpec, { readonly kind: "foreignKey" }>
+
 type RenderContext = {
   readonly imports: ImportNames
   readonly extensions: CatalogModel["extensions"]
@@ -53,7 +55,7 @@ type RenderContext = {
   readonly enumKeys: ReadonlySet<string>
   readonly enumExpressionByKey?: ReadonlyMap<string, string>
   readonly sequenceExpressionByKey?: ReadonlyMap<string, string>
-  readonly cyclicTableKeys?: ReadonlySet<string>
+  readonly cyclicForeignKeys: ReadonlySet<ForeignKeyOption>
   readonly domains: ReadonlyMap<string, DomainModel>
   readonly domainExpressionByKey?: ReadonlyMap<string, string>
 }
@@ -191,17 +193,6 @@ const sortTableAdditionsByDependency = (
   return additions.map((addition, node) => ({ addition, wave: wave.get(node) ?? Infinity }))
     .sort((left, right) => left.wave - right.wave || left.addition.sourceIndex - right.addition.sourceIndex)
     .map(({ addition }) => addition)
-}
-
-const collectCyclicTableKeys = (tables: readonly TableModel[]): ReadonlySet<string> => {
-  // Only single-column foreign keys are candidates for inline column rendering.
-  const graph = Graph.mutate(tableDependencyGraph(tables), (mutable) => {
-    Graph.filterEdges(mutable, (edge) => edge.columns.length === 1 && edge.referencedColumns.length === 1)
-  })
-  return new Set(cyclicComponents(graph).flat().map((node) => {
-    const table = Option.getOrThrow(Graph.getNode(graph, node))
-    return schemaObjectKey(table.schemaName, table.name)
-  }))
 }
 
 const foreignKeyCycleWarnings = (tables: readonly TableModel[]): readonly string[] => {
@@ -1413,15 +1404,19 @@ const renderIndexKey = (
   return `{ expression: ${renderDdlExpressionCode(expressionSql, renderExpressionContext(table, context))}${key.order ? `, order: ${renderStringLiteral(key.order)}` : ""}${key.nulls ? `, nulls: ${renderStringLiteral(key.nulls)}` : ""}${key.operatorClass ? `, operatorClass: ${renderStringLiteral(key.operatorClass)}` : ""}${key.collation ? `, collation: ${renderStringLiteral(key.collation)}` : ""} }`
 }
 
-const renderColumnSelector = (columns: readonly string[]): string =>
-  columns.length === 1
-    ? `(table) => ${renderColumnAccess("table", columns[0]!)}`
-    : `(table) => [${columns.map((column) => renderColumnAccess("table", column)).join(", ")}]`
+const renderColumnSelector = (columns: readonly string[], tableClass?: string): string => {
+  // Class options are standalone values with no surrounding table pipe to
+  // infer the selector parameter or preserve a tuple of column names.
+  const parameter = tableClass ? `table: { columns: typeof ${tableClass}.columns }` : "table"
+  const values = columns.map(column => renderColumnAccess("table", column, tableClass !== undefined))
+  const selection = values.length === 1 ? values[0] : `[${values.join(", ")}]${tableClass ? " as const" : ""}`
+  return `(${parameter}) => ${selection}`
+}
 
-const renderExternalColumnSelector = (identifier: string, columns: readonly string[]): string =>
-  columns.length === 1
-    ? `() => ${renderColumnAccess(identifier, columns[0]!)}`
-    : `() => [${columns.map((column) => renderColumnAccess(identifier, column)).join(", ")}]`
+const renderExternalColumnSelector = (target: SourceDeclaration, columns: readonly string[]): string => {
+  const values = columns.map(column => renderColumnAccess(target.identifier, column, target.kind === "tableClass"))
+  return values.length === 1 ? `() => ${values[0]}` : `() => [${values.join(", ")}]`
+}
 
 const renderIndexKeyOptions = (key: IndexKeySpec): string => {
   const parts: string[] = []
@@ -1443,7 +1438,8 @@ const renderIndexKeyOptions = (key: IndexKeySpec): string => {
 const renderIndexOption = (
   table: TableModel,
   option: Extract<TableOptionSpec, { readonly kind: "index" }>,
-  context: RenderContext
+  context: RenderContext,
+  tableClass?: string
 ): string => {
   const { Index, Pg } = context.imports
   // Mixed keys reference both the table parameter and imported expression helpers.
@@ -1458,7 +1454,7 @@ const renderIndexOption = (
     : normalizedKeys.length > 0 && normalizedKeys[0]?.kind === "column"
       ? [normalizedKeys[0].column]
       : [table.columns[0]?.name ?? "__expression__"]
-  const base = `${Index}.make(${renderColumnSelector(baseColumns)})`
+  const base = `${Index}.make(${renderColumnSelector(baseColumns, tableClass)})`
   const pipes: string[] = []
   if (option.name) {
     pipes.push(`${Index}.named(${renderStringLiteral(option.name)})`)
@@ -1470,7 +1466,7 @@ const renderIndexOption = (
     pipes.push(`${Pg}.Index.using(${renderStringLiteral(option.method)})`)
   }
   if (includeColumns.length > 0) {
-    pipes.push(`${Pg}.Index.include(${renderColumnSelector(includeColumns)})`)
+    pipes.push(`${Pg}.Index.include(${renderColumnSelector(includeColumns, tableClass)})`)
   }
   if (renderedKeys.length === 1) {
     const key = normalizedKeys[0]
@@ -1487,32 +1483,22 @@ const renderIndexOption = (
   return renderPipeChain(base, pipes)
 }
 
-const renderColumnAccess = (
-  identifier: string,
-  columnName: string
-): string =>
-  isIdentifier(columnName)
-    ? `${identifier}.${columnName}`
-    : `${identifier}[${renderStringLiteral(columnName)}]`
+const renderColumnAccess = (identifier: string, columnName: string, viaColumns = false): string => {
+  const owner = viaColumns || ["columns", "schemas", "pipe"].includes(columnName)
+    ? `${identifier}.columns` : identifier
+  return isIdentifier(columnName)
+    ? `${owner}.${columnName}`
+    : `${owner}[${renderStringLiteral(columnName)}]`
+}
 
-const inlineForeignKeyColumn = (
-  table: TableModel,
-  option: Extract<TableOptionSpec, { readonly kind: "foreignKey" }>,
-  cyclicTableKeys?: ReadonlySet<string>
-): string | undefined => {
-  if (option.columns.length !== 1) {
-    return undefined
-  }
+// A cycle needs a separate assignment to break recursive inference. A
+// deferrable constraint changes the inferred type, so a cyclic one must
+// instead refer to the catalog names directly in the initializer.
+const foreignKeyPlacement = (table: TableModel, option: ForeignKeyOption, context: RenderContext) => {
   const reference = option.references()
-  if (reference.columns.length !== 1) {
-    return undefined
-  }
-  if (cyclicTableKeys?.has(schemaObjectKey(table.schemaName, table.name))) {
-    return undefined
-  }
-  return schemaObjectKey(reference.schemaName, reference.tableName) === schemaObjectKey(table.schemaName, table.name)
-    ? undefined
-    : option.columns[0]
+  const self = schemaObjectKey(reference.schemaName, reference.tableName) === schemaObjectKey(table.schemaName, table.name)
+  if (self || context.cyclicForeignKeys.has(option)) return option.deferrable ? "catalog" : "separate"
+  return option.columns.length === 1 && reference.columns.length === 1 ? "column" : "table"
 }
 
 const inlineIndexColumn = (
@@ -1570,8 +1556,7 @@ const renderInlineColumnOption = (
         : `${Pg}.Column.unique.options({ ${parts.join(", ")} })`
     }
     case "foreignKey": {
-      const inlineColumn = inlineForeignKeyColumn(table, option, context.cyclicTableKeys)
-      if (inlineColumn === undefined || inlineColumn !== columnName) {
+      if (option.columns[0] !== columnName || foreignKeyPlacement(table, option, context) !== "column") {
         return undefined
       }
       const reference = option.references()
@@ -1581,8 +1566,7 @@ const renderInlineColumnOption = (
       if (target === undefined || target.kind !== "table") {
         throw new Error(`Cannot render foreign key from ${tableKey(table.schemaName, table.name)} to missing source table '${displayTargetKey}'`)
       }
-      const targetColumn = reference.columns[0]!
-      const targetExpression = `() => ${renderColumnAccess(target.declaration.identifier, targetColumn)}`
+      const targetExpression = renderExternalColumnSelector(target.declaration, reference.columns)
       const simple =
         option.name === undefined &&
         option.onUpdate === undefined &&
@@ -1676,40 +1660,25 @@ const isInlineColumnOption = (option: TableOptionSpec): boolean => {
   }
 }
 
-const isInlineForeignKeyOption = (
-  table: TableModel,
-  option: Extract<TableOptionSpec, { readonly kind: "foreignKey" }>,
-  cyclicTableKeys?: ReadonlySet<string>
-): boolean => {
-  if (option.columns.length !== 1) {
-    return false
-  }
-  const reference = option.references()
-  return reference.columns.length === 1 &&
-    !cyclicTableKeys?.has(schemaObjectKey(table.schemaName, table.name)) &&
-    schemaObjectKey(reference.schemaName, reference.tableName) !== schemaObjectKey(table.schemaName, table.name)
-}
-
 const renderTableOption = (
   table: TableModel,
   option: TableOptionSpec,
-  context: RenderContext
+  context: RenderContext,
+  tableClass?: string
 ): string => {
   const { Check, ForeignKey, Pg, PrimaryKey, Unique } = context.imports
   switch (option.kind) {
     case "primaryKey": {
-      const pipes: string[] = []
-      // Keep the selector directly in the table pipe for contextual typing of nullable tables.
-      if (option.name && (option.name !== defaultConstraintName(table, option) || option.deferrable || option.initiallyDeferred)) {
-        pipes.push(`${PrimaryKey}.named(${renderStringLiteral(option.name)})`)
-      }
-      if (option.deferrable === true) {
-        pipes.push(`${Pg}.PrimaryKey.deferrable`)
+      const args = [renderColumnSelector(option.columns, tableClass)]
+      if (option.name) {
+        args.push(`${PrimaryKey}.named(${renderStringLiteral(option.name)})`)
       }
       if (option.initiallyDeferred === true) {
-        pipes.push(`${Pg}.PrimaryKey.initiallyDeferred`)
+        args.push(`${Pg}.PrimaryKey.initiallyDeferred`)
+      } else if (option.deferrable === true) {
+        args.push(`${Pg}.PrimaryKey.deferrable`)
       }
-      return renderPipeChain(`${PrimaryKey}.make(${renderColumnSelector(option.columns)})`, pipes)
+      return `${PrimaryKey}.make(${args.join(", ")})`
     }
     case "unique": {
       const pipes: string[] = []
@@ -1725,10 +1694,10 @@ const renderTableOption = (
       if (option.initiallyDeferred === true) {
         pipes.push(`${Pg}.Unique.initiallyDeferred`)
       }
-      return renderPipeChain(`${Unique}.make(${renderColumnSelector(option.columns)})`, pipes)
+      return renderPipeChain(`${Unique}.make(${renderColumnSelector(option.columns, tableClass)})`, pipes)
     }
     case "index":
-      return renderIndexOption(table, option, context)
+      return renderIndexOption(table, option, context, tableClass)
     case "foreignKey": {
       const reference = option.references()
       const targetKey = schemaObjectKey(reference.schemaName, reference.tableName)
@@ -1753,8 +1722,15 @@ const renderTableOption = (
       if (option.initiallyDeferred === true) {
         pipes.push(`${Pg}.ForeignKey.initiallyDeferred`)
       }
+      if (foreignKeyPlacement(table, option, context) === "catalog") {
+        const targetNames = `tableName: ${renderStringLiteral(reference.tableName)}, schemaName: ${renderStringLiteral(reference.schemaName ?? "public")}, columns: ${renderStringTuple(reference.columns)}`
+        return renderPipeChain(
+          `${context.imports.Table}.option({ kind: "foreignKey", columns: ${renderStringTuple(option.columns)}, references: () => ({ ${targetNames} } as const) })`,
+          pipes
+        )
+      }
       return renderPipeChain(
-        `${ForeignKey}.make(${renderColumnSelector(option.columns)}, ${renderExternalColumnSelector(target.declaration.identifier, reference.columns)})`,
+        `${ForeignKey}.make(${renderColumnSelector(option.columns, tableClass)}, ${renderExternalColumnSelector(target.declaration, reference.columns)})`,
         pipes
       )
     }
@@ -1813,13 +1789,21 @@ const renderTableDeclaration = (
   const { Table } = context.imports
   const inlinePrimaryKey = inlinePrimaryKeyColumn(declaration, table)
   const normalizedOptions = normalizedTableOptions(table)
-  const hasForeignKeys = normalizedOptions.some((option) => option.kind === "foreignKey" && !isInlineForeignKeyOption(table, option, context.cyclicTableKeys))
-  const tableOptions = normalizedOptions.filter((option) =>
-    !(declaration.kind === "tableClass" && option.kind === "primaryKey" && inlinePrimaryKey !== undefined) &&
-    (option.kind !== "foreignKey" || (declaration.kind === "tableClass" && !isInlineForeignKeyOption(table, option, context.cyclicTableKeys))) &&
-    !(option.kind !== "primaryKey" && isInlineColumnOption(option))
-  )
-  const renderedOptions = tableOptions.map((option) => renderTableOption(table, option, context))
+  const tableClass = declaration.kind === "tableClass" ? declaration.identifier : undefined
+  let separate = false
+  const renderedOptions: string[] = []
+  for (const option of normalizedOptions) {
+    if (option.kind === "primaryKey" && inlinePrimaryKey !== undefined) continue
+    if (option.kind === "foreignKey") {
+      const placement = foreignKeyPlacement(table, option, context)
+      if (placement === "column") continue
+      if (placement === "separate" && !tableClass) {
+        separate = true
+        continue
+      }
+    } else if (isInlineColumnOption(option)) continue
+    renderedOptions.push(renderTableOption(table, option, context, tableClass))
+  }
   const fields = renderFieldBlock(declaration, table, context)
   const nameLiteral = renderStringLiteral(table.name)
   const schemaLiteral = table.schemaName && table.schemaName !== "public"
@@ -1832,10 +1816,11 @@ const renderTableDeclaration = (
       const make = declaration.kind === "tableFactory"
         ? `${Table}.make(${nameLiteral}, ${fields}${schemaLiteral})`
         : `${declaration.schemaBuilderIdentifier}.table(${nameLiteral}, ${fields})`
-      return `${hasForeignKeys ? "let" : "const"} ${declaration.identifier} = ${renderPipeChain(make, renderedOptions)}`
+      return `${separate ? "let" : "const"} ${declaration.identifier} = ${renderPipeChain(make, renderedOptions)}`
     }
     case "tableClass": {
-      const head = `class ${declaration.identifier} extends ${Table}.Class<${declaration.identifier}>(${nameLiteral}${schemaLiteral})(${fields})`
+      const typeArgs = `${declaration.identifier}, ${renderStringLiteral(schemaNameOfTable(table))}, ${nameLiteral}`
+      const head = `class ${declaration.identifier} extends ${Table}.Class<${typeArgs}>(${nameLiteral}${schemaLiteral})(${fields})`
       if (renderedOptions.length === 0) {
         return `${head} {}`
       }
@@ -1852,8 +1837,8 @@ const renderTableForeignKeyUpdate = (
   context: RenderContext
 ): string | undefined => {
   if (declaration.kind === "tableClass") return undefined
-  const foreignKeys = normalizedTableOptions(table).filter((option): option is Extract<TableOptionSpec, { readonly kind: "foreignKey" }> =>
-    option.kind === "foreignKey" && !isInlineForeignKeyOption(table, option, context.cyclicTableKeys))
+  const foreignKeys = normalizedTableOptions(table).filter(option =>
+    option.kind === "foreignKey" && foreignKeyPlacement(table, option, context) === "separate")
   if (foreignKeys.length === 0) {
     return undefined
   }
@@ -2226,7 +2211,7 @@ const renderCanonicalNewModule = (
     domainExpressionByKey,
     enumExpressionByKey,
     sequenceExpressionByKey,
-    cyclicTableKeys: collectCyclicTableKeys(tables.map((addition) => addition.model))
+    cyclicForeignKeys: cyclicForeignKeys(tables.map((addition) => addition.model))
   }
   const orderedTables = sortTableAdditionsByDependency(tables)
 
@@ -2315,7 +2300,7 @@ const moduleBindings = (file: Program): Set<string> => {
   return names
 }
 
-// Multi-column and cyclic foreign keys are emitted as a separate assignment.
+// Cycles and older pulls can have separate foreign key assignments.
 // Reuse that exact statement on subsequent pulls, preserving unrelated code.
 const foreignKeyAssignments = (file: Program, contents: string, aliases: ReadonlySet<string>) => {
   const assignments = new Map<string, ExpressionStatement[]>()
@@ -2605,7 +2590,7 @@ export const planPostgresPullEffect = (
       bindingByKey: combinedBindingByKey,
       enumExpressionByKey,
       sequenceExpressionByKey,
-      cyclicTableKeys: collectCyclicTableKeys(tableModelsToRender)
+      cyclicForeignKeys: cyclicForeignKeys(tableModelsToRender)
     }
 
     const assignments = foreignKeyAssignments(sourceFile, plan.original, importPlan.foreignKeys)

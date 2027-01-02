@@ -98,6 +98,7 @@ export interface FunctionCallNode<
   readonly readOnly?: boolean
   readonly aggregateCall?: true
   readonly collection?: "array" | "json" | "object" | undefined
+  readonly checkObjectKey?: typeof import("./query/object-aggregate-key.js").nullableKey
   readonly withinGroup?: "asc" | "desc"
   readonly modifiers?: AggregateModifiers
 }
@@ -228,6 +229,7 @@ export interface CaseNode<
   Else extends Expression.Any = Expression.Any
 > {
   readonly kind: "case"
+  readonly results: typeof import("./predicate/runtime.js").caseResults
   readonly branches: Branches
   readonly else: Else
 }
@@ -237,6 +239,7 @@ export interface CaseNode<
 export interface Subquery<PlanValue extends Query.Plan.Any = Query.Plan.Any> {
   readonly plan: PlanValue
   readonly visitQuery: typeof import("./query/visitor.js").visitQuery
+  readonly requirementsVisitor: typeof import("./query/inspect-expression.js").requirementsVisitor
 }
 
 /** `exists (<subquery>)` expression node. */
@@ -250,6 +253,7 @@ export interface ExistsNode<
 export interface ScalarSubqueryNode<
   PlanValue extends Query.Plan.Any = Query.Plan.Any
 > extends Subquery<PlanValue> {
+  readonly rowBounds: typeof import("./query/row-count.js").rowBounds
   readonly kind: "scalarSubquery"
 }
 
@@ -258,6 +262,7 @@ export interface InSubqueryNode<
   Left extends Expression.Any = Expression.Any,
   PlanValue extends Query.Plan.Any = Query.Plan.Any
 > extends Subquery<PlanValue> {
+  readonly rowBounds: typeof import("./query/row-count.js").rowBounds
   readonly kind: "inSubquery"
   readonly left: Left
 }
@@ -269,6 +274,7 @@ export interface QuantifiedComparisonNode<
   Left extends Expression.Any = Expression.Any,
   PlanValue extends Query.Plan.Any = Query.Plan.Any
 > extends Subquery<PlanValue> {
+  readonly rowBounds: typeof import("./query/row-count.js").rowBounds
   readonly kind: Kind
   readonly operator: Operator
   readonly left: Left
@@ -299,9 +305,11 @@ export type WindowFrameBoundary =
   | "unboundedFollowing"
   | {
       readonly preceding: number
+      readonly following?: never
     }
   | {
       readonly following: number
+      readonly preceding?: never
     }
 
 export type WindowFrameUnit = "rows" | "range" | "groups"
@@ -310,8 +318,8 @@ export interface WindowFrameNode<
   Unit extends WindowFrameUnit = WindowFrameUnit
 > {
   readonly unit: Unit
-  readonly start: WindowFrameBoundary
-  readonly end?: WindowFrameBoundary
+  readonly start: Exclude<WindowFrameBoundary, "unboundedFollowing">
+  readonly end?: Exclude<WindowFrameBoundary, "unboundedPreceding">
 }
 
 /** Window function expression node. */

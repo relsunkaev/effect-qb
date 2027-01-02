@@ -14,8 +14,11 @@ type EscapePredicateDots<Value extends string> = string extends Value
     ? `${Head}\\.${EscapePredicateDots<Tail>}`
     : Value
 
-type EscapePredicateSegment<Value extends string> =
-  EscapePredicateDots<EscapePredicateBackslashes<Value>>
+type EscapePredicateSegment<Value extends string> = string extends Value
+  ? string
+  : Value extends `${string}.${string}` | `${string}\\${string}`
+    ? EscapePredicateDots<EscapePredicateBackslashes<Value>>
+    : Value
 
 type EscapeJsonPathSegment<Value extends string> = EscapePredicateSegment<Value>
 
@@ -24,9 +27,15 @@ export type ColumnKey<
   ColumnName extends string
 > = `${EscapePredicateSegment<TableName>}.${EscapePredicateSegment<ColumnName>}`
 
+// Preserve the inferred string constraints for erased or impossible nodes.
+type KeyOfColumn<Ast extends ExpressionAst.ColumnNode> =
+  [Ast] extends [never] ? ColumnKey<string, string> :
+  0 extends (1 & Ast) ? ColumnKey<string, string> :
+  ColumnKey<Ast["tableName"], Ast["columnName"]>
+
 export type ColumnKeyOfAst<Ast extends ExpressionAst.Any> =
-  [Ast] extends [ExpressionAst.ColumnNode<infer TableName extends string, infer ColumnName extends string>]
-    ? ColumnKey<TableName, ColumnName>
+  [Ast] extends [ExpressionAst.ColumnNode]
+    ? KeyOfColumn<Ast>
     : never
 
 type JsonPathKey<
@@ -58,10 +67,12 @@ export type JsonPathPredicateKey<
     : `${ColumnKeyOfExpression<Base>}#json:${JsonPathKey<Segments>}`
 
 export type PredicateKeyOfAst<Ast extends ExpressionAst.Any> =
-  [Ast] extends [ExpressionAst.ColumnNode<infer TableName extends string, infer ColumnName extends string>]
-    ? ColumnKey<TableName, ColumnName>
+  [Ast] extends [ExpressionAst.ColumnNode]
+    ? KeyOfColumn<Ast>
+    : [Ast] extends [ExpressionAst.CollateNode<infer Value extends Expression.Any>]
+      ? PredicateKeyOfExpression<Value>
     : [Ast] extends [ExpressionAst.CastNode<infer Value extends Expression.Any, infer Target extends Expression.DbType.Any>]
-      ? [Target] extends [Expression.DbTypeOf<Value>]
+      ? [Target & { readonly exactStringEquality: Expression.DbTypeOf<Value>["exactStringEquality"] }] extends [Expression.DbTypeOf<Value>]
         ? [Expression.DbTypeOf<Value>] extends [Target]
           ? PredicateKeyOfExpression<Value>
           : never

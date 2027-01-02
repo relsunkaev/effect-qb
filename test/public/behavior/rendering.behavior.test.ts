@@ -562,7 +562,7 @@ describe("rendering behavior", () => {
     expect(Renderer.make().render(Standard.Query.select({
       extracted: postgresExtracted
     }))).toMatchObject({
-      sql: 'select extract(year from $1) as "extracted"',
+      sql: 'select extract(year from cast($1 as timestamp)) as "extracted"',
       params: [timestamp]
     })
 
@@ -586,8 +586,8 @@ describe("rendering behavior", () => {
     expect(Sqlite.Renderer.make().render(Standard.Query.select({
       extracted: sqliteExtracted
     }))).toMatchObject({
-      sql: 'select extract(year from ?) as "extracted"',
-      params: [timestamp]
+      sql: `select cast(strftime('%Y', ?) as integer) as "extracted"`,
+      params: ["2024-01-02T03:04:05"]
     })
   })
 

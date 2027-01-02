@@ -1,7 +1,9 @@
+import type { WithColumnCodec } from "../internal/query/preserved-write.js"
 import type { WithStoredJson } from "../internal/json/storage.js"
 import * as Schema from "effect/Schema"
 
 import * as BaseColumn from "../internal/column.js"
+import * as Parameters from "../internal/ddl-parameters.js"
 import { makeColumnDefinition, type AnyColumnDefinition, type ColumnDefinition, type JsonColumnDefinition } from "../internal/column-state.js"
 import type * as Expression from "../internal/scalar.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
@@ -22,10 +24,12 @@ import { standardDatatypes } from "./datatypes/index.js"
 
 const primitive = <Type, Db extends Expression.DbType.Any>(
   schema: Schema.Schema<Type>,
-  dbType: Db
+  dbType: Db,
+  precision?: number
 ): ColumnDefinition<Type, Type, Type, Db, false, false, false, false, false, undefined> =>
   makeColumnDefinition(schema as Schema.Schema<NonNullable<Type>>, {
     dbType,
+    ddlType: Parameters.temporalDdlType(dbType.kind, precision),
     nullable: false,
     hasDefault: false,
     generated: false,
@@ -33,18 +37,6 @@ const primitive = <Type, Db extends Expression.DbType.Any>(
     unique: false,
     references: undefined
   })
-
-const renderNumericDdlType = (
-  kind: string,
-  options?: BaseColumn.NumericOptions
-): string | undefined => {
-  if (options === undefined || options.precision === undefined) {
-    return undefined
-  }
-  return options.scale === undefined
-    ? `${kind}(${options.precision})`
-    : `${kind}(${options.precision},${options.scale})`
-}
 
 const boundedString = (length?: number): Schema.Schema<string> =>
   length === undefined
@@ -58,7 +50,7 @@ export const custom = <SchemaType extends Schema.Top, Db extends Expression.DbTy
   dbType: Db
 ) =>
   makeColumnDefinition(schema as unknown as Schema.Schema<NonNullable<Schema.Schema.Type<SchemaType>>>, {
-    dbType: enrichDbType(standardDatatypes, dbType) as WithStoredJson<Db, Schema.Codec.Encoded<SchemaType>, Schema.Schema.Type<SchemaType>>,
+    dbType: enrichDbType(standardDatatypes, dbType) as WithColumnCodec<Db, SchemaType>,
     nullable: false,
     hasDefault: false,
     generated: false,
@@ -71,9 +63,10 @@ export const custom = <SchemaType extends Schema.Top, Db extends Expression.DbTy
 
 export const uuid = () => primitive(Schema.String.check(Schema.isUUID()), standardDatatypes.uuid())
 export const text = () => primitive(Schema.String, standardDatatypes.text())
-export const varchar = (length?: number) =>
-  makeColumnDefinition(boundedString(length), {
-    dbType: standardDatatypes.varchar(),
+export const varchar = <const N extends number = number>(length?: Parameters.Length<N>) => {
+  const dbType = Parameters.character(standardDatatypes.varchar(), length)
+  return makeColumnDefinition(boundedString(length), {
+    dbType,
     nullable: false,
     hasDefault: false,
     generated: false,
@@ -83,38 +76,46 @@ export const varchar = (length?: number) =>
     ddlType: length === undefined ? undefined : `varchar(${length})`,
     identity: undefined
   })
-export const char = (length = 1) =>
-  makeColumnDefinition(boundedString(length), {
-    dbType: standardDatatypes.char(),
+}
+export const char = <const N extends number = 1>(length?: Parameters.Length<N>) => {
+  const dbType = Parameters.character(standardDatatypes.char(), length ?? (1 as N))
+  return makeColumnDefinition(boundedString(length ?? 1), {
+    dbType,
     nullable: false,
     hasDefault: false,
     generated: false,
     primaryKey: false,
     unique: false,
     references: undefined,
-    ddlType: `char(${length})`,
+    ddlType: `char(${length ?? 1})`,
     identity: undefined
   })
+}
 export const int = () => primitive(Schema.Int, standardDatatypes.int())
 export const bigint = () => primitive(BigIntStringSchema, standardDatatypes.bigint())
-export const number = (options?: BaseColumn.NumericOptions) =>
+export const number = <const P extends number = number, const S extends number = 0>(
+  options?: Parameters.DecimalParameters<P, S>
+) =>
   makeColumnDefinition(DecimalStringSchema, {
-    dbType: standardDatatypes.decimal(),
+    dbType: Parameters.decimal<ReturnType<typeof standardDatatypes.decimal>, P, S>(standardDatatypes.decimal(), options),
     nullable: false,
     hasDefault: false,
     generated: false,
     primaryKey: false,
     unique: false,
     references: undefined,
-    ddlType: renderNumericDdlType("decimal", options),
+    ddlType: Parameters.numericDdlType("decimal", options),
     identity: undefined
   })
 export const real = () => primitive(finiteNumber, standardDatatypes.real())
 export const boolean = () => primitive(Schema.Boolean, standardDatatypes.boolean())
 export const date = () => primitive(LocalDateStringSchema, standardDatatypes.date())
-export const time = () => primitive(LocalTimeStringSchema, standardDatatypes.time())
-export const datetime = () => primitive(LocalDateTimeStringSchema, standardDatatypes.datetime())
-export const timestamp = () => primitive(LocalDateTimeStringSchema, standardDatatypes.timestamp())
+export const time = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
+  primitive(LocalTimeStringSchema, standardDatatypes.time(), precision)
+export const datetime = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
+  primitive(LocalDateTimeStringSchema, standardDatatypes.datetime(), precision)
+export const timestamp = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
+  primitive(LocalDateTimeStringSchema, standardDatatypes.timestamp(), precision)
 export const blob = () => primitive(Schema.Uint8Array, standardDatatypes.blob())
 export const json = <SchemaType extends Schema.Top>(
   schema: SchemaType
@@ -133,6 +134,7 @@ export const json = <SchemaType extends Schema.Top>(
 
 export const nullable = BaseColumn.nullable
 export const brand = BaseColumn.brand
+export { exactStringEquality } from "../internal/column-state.js"
 export const primaryKey = BaseColumn.primaryKey
 type UniqueColumn<Column extends AnyColumnDefinition> = ReturnType<typeof BaseColumn.unique<Column>>
 
@@ -164,3 +166,6 @@ export { default_ as default }
 
 export type Any = BaseColumn.Any
 export type AnyBound = BaseColumn.AnyBound
+
+export { checkValue, strictInput, type CheckedValue, type StrictColumn } from "../internal/checked-input.js"
+export type { StrictInput } from "../internal/field-input.js"

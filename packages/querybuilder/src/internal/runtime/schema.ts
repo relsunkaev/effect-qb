@@ -5,7 +5,7 @@ import * as SchemaAST from "effect/SchemaAST"
 import * as Expression from "../scalar.js"
 import * as ExpressionAst from "../expression-ast.js"
 import * as JsonPath from "../json/path.js"
-import { memberAst, storedAstAtPath, unionAst } from "../json/schema-path.js"
+import { indexMatches, memberAst, storedAstAtPath, unionAst } from "../json/schema-path.js"
 import type { ProjectionScope } from "../projection-model.js"
 import { isJsonDbType } from "./driver-value-mapping.js"
 import {
@@ -110,6 +110,40 @@ const literalJsonAst = (value: unknown): SchemaAST.AST => {
   return isLiteral(value) ? Schema.Literal(value).ast : JsonValueSchema.ast
 }
 
+// SQLite creates intermediate containers during json_set and json_insert.
+// Creating one is safe if the next path component supplies its only required
+// member. A missing parent and a parent whose value is JSON null are distinct.
+const canCreateParent = (ast: SchemaAST.AST, segment: JsonPath.ExactSegment): boolean => {
+  switch (ast._tag) {
+    case "Suspend": return canCreateParent(ast.thunk(), segment)
+    case "Union": return ast.types.some(member => canCreateParent(member, segment))
+    case "Null": return false
+    case "Objects": return segment.kind === "key" && ast.propertySignatures.every(property =>
+      property.name === segment.key || property.type.context?.isOptional)
+    case "Arrays": return segment.kind === "index" && ast.elements.every((element, index) =>
+      index === segment.index || element.context?.isOptional)
+    default: return true
+  }
+}
+
+/** Require only the deepest parent that cannot be constructed completely. */
+export const requiredJsonParent = (
+  expression: Expression.Any, segments: readonly JsonPath.ExactSegment[]
+): number => {
+  const schema = expressionRuntimeSchema(expression)
+  if (!schema || schema === JsonValueSchema) return 0
+  let current = SchemaAST.toEncoded(schema.ast)
+  let required = 0
+  for (let index = 1; index < segments.length; index++) {
+    const part = segments[index - 1]!
+    const child = memberAst(current, part.kind === "key" ? part.key : part.index)
+    if (!child) break
+    current = child
+    if (!canCreateParent(current, segments[index]!)) required = index
+  }
+  return required
+}
+
 type JsonEdit =
   | { readonly kind: "delete" }
   | { readonly kind: "insert"; readonly value: SchemaAST.AST; readonly after: boolean }
@@ -137,16 +171,25 @@ const editJsonPathAst = (
     if (!tail.length && edit.kind === "delete") return new SchemaAST.Objects(siblings, ast.indexSignatures)
     if (tail.length && !child) return ast
     let field = editJsonPathAst(child ?? JsonValueSchema.ast, tail, edit)
-    if (tail.length && child?.context?.isOptional) field = optional(field)
+    if (tail.length && (!existing || child?.context?.isOptional)) field = optional(field)
     if (!tail.length && edit.kind === "insert" && child) {
       // Object insertion is a no-op if the key already exists.
       if (existing && !child.context?.isOptional) return ast
       field = unionAst([child, edit.value])!
     }
+    // Effect validates explicit properties against matching index signatures
+    // too. The edited key now has its own schema. Keep the original index
+    // constraints on every other key, including template-literal records.
+    const indexes = ast.indexSignatures.map(index => {
+      const matches = indexMatches(index.parameter)
+      if (!matches(head.key)) return index
+      const remaining = Schema.String.check(Schema.makeFilter(key => key !== head.key && matches(key)))
+      return new SchemaAST.IndexSignature(remaining.ast, index.type)
+    })
     return new SchemaAST.Objects([
       ...siblings,
       new SchemaAST.PropertySignature(head.key, field)
-    ], ast.indexSignatures)
+    ], indexes)
   }
   if (head.kind === "index" && ast._tag === "Arrays") {
     const index = head.index < 0 ? ast.elements.length + head.index : head.index
@@ -356,6 +399,55 @@ const stringKinds = new Set<ExpressionAst.Any["kind"]>([
   "upper", "lower", "concat", "jsonGetText", "jsonPathText", "jsonAccessText", "jsonTraverseText", "jsonTypeOf"
 ])
 
+// Constructors for JSON writes and object builders carry this resolver.
+// Reading a column (including a JSON path) does not require the schema
+// transforms for changing stored documents.
+export const jsonSchema = (
+  ast: ExpressionAst.Any, dialect: string, context?: ProjectionScope
+): RuntimeSchema | undefined => {
+  switch (ast.kind) {
+    case "jsonDelete":
+    case "jsonDeletePath":
+    case "jsonRemove":
+    case "jsonInsert":
+    case "jsonSet": {
+      const rootSchema = expressionRuntimeSchema(ast.base!, context)
+      const baseSchema = rootSchema === undefined ? undefined : Schema.toEncoded(rootSchema)
+      if (baseSchema === undefined || ast.segments === undefined ||
+        !exactJsonSegments(ast.segments)) return JsonValueSchema
+      const edit: JsonEdit = ast.kind === "jsonSet"
+        ? { kind: "set", value: (elementSchema(ast.newValue!, context) ?? JsonValueSchema).ast }
+        : ast.kind === "jsonInsert"
+          ? { kind: "insert", value: (elementSchema(ast.insert!, context) ?? JsonValueSchema).ast,
+              after: ast.insertAfter === true }
+          : { kind: "delete" }
+      const updated = makeSchemaFromAst(editJsonPathAst(baseSchema.ast, ast.segments, edit))
+      return ast.kind === "jsonSet" && ast.createMissing === false ? unionSchemas([updated, baseSchema]) : updated
+    }
+    case "jsonStripNulls": {
+      const schema = expressionRuntimeSchema(ast.value!, context)
+      return schema ? makeSchemaFromAst(stripJsonNulls(Schema.toEncoded(schema).ast)) : JsonValueSchema
+    }
+    case "jsonConcat":
+    case "jsonMerge": {
+      const left = expressionRuntimeSchema(ast.left!, context)
+      const right = expressionRuntimeSchema(ast.right!, context)
+      return left && right
+        ? makeSchemaFromAst(mergeJsonAst(dialect, Schema.toEncoded(left).ast, Schema.toEncoded(right).ast))
+        : JsonValueSchema
+    }
+    case "jsonBuildObject":
+      return buildStructSchema(ast.entries ?? [], context)
+    case "jsonBuildArray":
+      return buildTupleSchema(ast.values ?? [], context)
+    case "jsonToJson":
+    case "jsonToJsonb":
+      return jsonCompatibleSchema(elementSchema(ast.value!, context))
+    case "jsonKeys":
+      return Schema.Array(Schema.String)
+  }
+}
+
 const deriveRuntimeSchema = (
   expression: Expression.Any,
   context?: ProjectionScope,
@@ -420,48 +512,10 @@ const deriveRuntimeSchema = (
       const subAst = rootSchema && ast.segments && storedAstAtPath(rootSchema.ast, ast.segments)
       return subAst === undefined ? JsonValueSchema : makeSchemaFromAst(subAst)
     }
-    case "jsonDelete":
-    case "jsonDeletePath":
-    case "jsonRemove":
-    case "jsonInsert":
-    case "jsonSet": {
-      const rootSchema = expressionRuntimeSchema(ast.base!, context)
-      const baseSchema = rootSchema === undefined ? undefined : Schema.toEncoded(rootSchema)
-      if (baseSchema === undefined || ast.segments === undefined ||
-        !exactJsonSegments(ast.segments)) return JsonValueSchema
-      const edit: JsonEdit = ast.kind === "jsonSet"
-        ? { kind: "set", value: (elementSchema(ast.newValue!, context) ?? JsonValueSchema).ast }
-        : ast.kind === "jsonInsert"
-          ? { kind: "insert", value: (elementSchema(ast.insert!, context) ?? JsonValueSchema).ast,
-              after: ast.insertAfter === true }
-          : { kind: "delete" }
-      const updated = makeSchemaFromAst(editJsonPathAst(baseSchema.ast, ast.segments, edit))
-      return ast.kind === "jsonSet" && ast.createMissing === false ? unionSchemas([updated, baseSchema]) : updated
-    }
-    case "jsonStripNulls": {
-      const schema = expressionRuntimeSchema(ast.value!, context)
-      return schema ? makeSchemaFromAst(stripJsonNulls(Schema.toEncoded(schema).ast)) : JsonValueSchema
-    }
-    case "jsonConcat":
-    case "jsonMerge": {
-      const left = expressionRuntimeSchema(ast.left!, context)
-      const right = expressionRuntimeSchema(ast.right!, context)
-      return left && right
-        ? makeSchemaFromAst(mergeJsonAst(state.dialect, Schema.toEncoded(left).ast, Schema.toEncoded(right).ast))
-        : JsonValueSchema
-    }
-    case "jsonBuildObject":
-      return buildStructSchema(ast.entries ?? [], context)
-    case "jsonBuildArray":
-      return buildTupleSchema(ast.values ?? [], context)
-    case "jsonToJson":
-    case "jsonToJsonb":
-      return jsonCompatibleSchema(elementSchema(ast.value!, context))
-    case "jsonKeys":
-      return Schema.Array(Schema.String)
     default:
       if (booleanKinds.has(ast.kind)) return Schema.Boolean
       if (stringKinds.has(ast.kind)) return Schema.String
+      if ("jsonSchema" in ast) return ast.jsonSchema?.(ast, state.dialect, context)
   }
 }
 

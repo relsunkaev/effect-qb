@@ -38,7 +38,7 @@ export const exercise = <D extends Engine>(
 ) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   const cleanup = Effect.gen(function*() {
-    for (const name of ["child", "nullable", "unique", "primary", "identity", "array", "parent"]) {
+    for (const name of ["child", "nullable", "unique", "primary", "identity", "array", "zero", "extended", "affinity", "default", "chain", "forward", "assignment", "parent"]) {
       yield* sql.unsafe(`drop table if exists qb_ddl_${name}`)
     }
   }).pipe(Effect.orDie)

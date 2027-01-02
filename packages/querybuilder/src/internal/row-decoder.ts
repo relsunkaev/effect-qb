@@ -1,4 +1,5 @@
 import * as Chunk from "effect/Chunk"
+import * as Equal from "effect/Equal"
 import * as Exit from "effect/Exit"
 import * as Formatter from "effect/Formatter"
 import * as Option from "effect/Option"
@@ -7,10 +8,10 @@ import * as SchemaIssue from "effect/SchemaIssue"
 
 import type * as Expression from "./scalar.js"
 import {
-  applicationProjection, emptyProjection, planProjection, projectionMetadata, resultOperands,
+  applicationProjection, emptyProjection, planProjection, projectionMetadata, hasSetColumns, projectionKey,
   type PlanProjection, type ProjectionColumn, type ProjectionMetadata
 } from "./projection-model.js"
-import { pathKeyOf, sameProjection, setProjectionPath, validateProjections, type Projection } from "./projections.js"
+import { sameProjection, setProjectionPath, validateProjections, type FlattenedProjection, type Projection } from "./projections.js"
 import { applicationType, nullableType } from "./result-schema.js"
 import type * as Query from "./query/plan.js"
 import type * as Renderer from "./renderer.js"
@@ -66,7 +67,13 @@ const assign = (row: Record<string, unknown>, column: Projection, value: unknown
 
 /** Compile an immutable plan once. Rendering and driver policy remain invocation-local. */
 export const compileProjection = <P extends Query.Plan.Any>(plan: P): CompiledProjection<Query.ResultRow<P>> => {
-  const projection = planProjection(plan)
+  return compileFields(plan)
+}
+
+export const compileFields = <P extends Query.Plan.Any>(
+  plan: P, fields?: readonly FlattenedProjection[]
+): CompiledProjection<Query.ResultRow<P>> => {
+  const projection = planProjection(plan, fields)
   // A shared empty decoder must never retain the first write or its values.
   projection.compiled ??= compileColumns(projection, projection === emptyProjection ? undefined : plan)
   return projection.compiled as CompiledProjection<Query.ResultRow<P>>
@@ -77,50 +84,90 @@ const compileColumns = <P extends Query.Plan.Any>(
   plan: P | undefined
 ): CompiledProjection<Query.ResultRow<P>> => {
   const grouped = columns.some(column => column.presence)
-  const application = grouped ? applicationProjection(plan) : undefined
-  let decoders: readonly BoundColumn[] | undefined
-  let byPath: Map<string, BoundColumn> | undefined
+  const application = grouped || (plan && hasSetColumns(plan)) ? applicationProjection(plan) : undefined
+  const arms = application?.arms
+  // With overlapping encodings, the first successful column transform may
+  // belong to a different set arm. Compile whole-row alternatives only when
+  // the wire and application types differ. SQL transport is shared by all.
+  const wire = arms && arms.length > 1 ? new Map(columns.map(c => [projectionKey(c), c])) : undefined
+  const alternatives = wire && arms?.some(arm => arm.columns.some(column => {
+    const shared = wire.get(projectionKey(column))!
+    return (column.codec.ast !== shared.codec.ast || column.nullability !== shared.nullability)
+      && applicationType(column.codec).ast !== column.codec.ast
+  })) ? arms : undefined
+  // Keep ordinary projections flat. Only transformed set arms need multiple
+  // layouts, all sharing the same transport and per-row normalization.
+  const readers = alternatives?.map(arm => ({
+    columns: arm.columns, accepts: Schema.is(arm.schema)
+  }))
+  type Layout = readonly (readonly BoundColumn[])[]
   let ordered: readonly Projection[] | undefined
-  let layouts: WeakMap<readonly Projection[], readonly BoundColumn[]> | undefined
-  const bind = (layout: readonly Projection[]): readonly BoundColumn[] => {
-    if (decoders && layout === ordered) return decoders
+  let direct: Layout | undefined
+  let paths: readonly Map<string, BoundColumn>[] | undefined
+  let layouts: WeakMap<readonly Projection[], Layout> | undefined
+  const bind = (layout: readonly Projection[]): Layout => {
+    if (direct && layout === ordered) return direct
     const existing = layouts?.get(layout)
     if (existing) return existing
-    decoders ??= (application?.columns ?? columns).map((column, i) =>
-      compileColumn(column, grouped ? undefined : checks?.[i]))
-    // Reuse the validated selection order. Optional groups need their presence bits first.
-    if (!grouped && columns.length === layout.length && columns.every((column, i) => sameProjection(column, layout[i]!))) {
-      if (plan) ordered = layout
-      return decoders
+    if (!application) {
+      direct ??= [columns.map((column, i) => columnReader(column, checks?.[i]))]
+      if (columns.length === layout.length && columns.every((column, i) => sameProjection(column, layout[i]!))) {
+        if (plan) ordered = layout
+        return direct
+      }
     }
     validateProjections(layout)
     if (layout.length !== columns.length) throw new Error("Rendered projection count does not match selection")
-    const paths = byPath ??= new Map(decoders.map(decoder => [pathKeyOf(decoder.path), decoder]))
-    const bound = layout.map(projection => {
-      const decoder = paths.get(pathKeyOf(projection.path))
-      if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
-      return { ...decoder, alias: projection.alias, path: projection.path }
+    paths ??= (readers ?? [application ?? { columns }]).map(branch => new Map(branch.columns.map((column, i) => {
+      const key = projectionKey(column)
+      return [key, direct?.[0]?.[i] ?? compileColumn(column, undefined, wire?.get(key))]
+    })))
+    const bound = paths.map(byPath => {
+      const fields = layout.map(projection => {
+        const decoder = byPath.get(projectionKey(projection))
+        if (!decoder) throw new Error(`Rendered projection path '${projection.path.join(".")}' does not exist in the query selection`)
+        return { ...decoder, alias: projection.alias, path: projection.path }
+      })
+      if (grouped || alternatives) fields.sort((a, b) =>
+        presenceOrder(a.column) - presenceOrder(b.column) ||
+        (alternatives ? Number(a.transformed) - Number(b.transformed) : 0))
+      return fields
     })
-    if (grouped) bound.sort((a, b) => presenceOrder(a.column) - presenceOrder(b.column))
     layouts ??= new WeakMap()
     layouts.set(layout, bound)
     return bound
   }
+  let acceptsRow: ((input: unknown) => boolean) | undefined
   type Row = Query.ResultRow<P>
   let metadata: ProjectionMetadata | undefined
-  // Per-column unions lose correlations between fields from the same set arm.
-  const correlated = plan && (resultOperands(plan)?.length ?? 0) > 1
-  let acceptsRow: ((input: unknown) => boolean) | undefined
   const decode = (
-    rendered: Renderer.RenderedQuery<Row>, bound: readonly BoundColumn[],
+    rendered: Renderer.RenderedQuery<Row>, bound: Layout,
     row: FlatRow, options: DecodeOptions, index: number
-  ) => {
-    const value = decodeRow(rendered, bound, row, options, index, grouped)
-    if ((correlated || grouped) && bound.length && !(acceptsRow ??= Schema.is(compiled.schema))(value)) {
-      throw makeRowDecodeError(rendered, bound[0]!, index, row, "schema",
-        new Error(correlated ? "Decoded row does not match any set operand" : "Invalid optional selection"))
+  ): Row => {
+    if (!application) return decodeRow(rendered, bound[0]!, row, options, index, grouped)
+    const normalized = alternatives && new Map<string, unknown>()
+    let accepted: Row | undefined, failure: unknown
+    for (const [i, fields] of bound.entries()) {
+      let value: Row
+      try {
+        value = decodeRow(rendered, fields, row, options, index, grouped, normalized)
+        if (fields.length && !(readers?.[i]?.accepts ?? (acceptsRow ??= Schema.is(application.schema)))(value)) {
+          throw makeRowDecodeError(rendered, fields[0]!, index, row, "schema",
+            new Error(arms ? "Decoded row does not match any set operand" : "Invalid optional selection"))
+        }
+      } catch (cause) {
+        if (!alternatives || (cause as RowDecodeError)?._tag !== "RowDecodeError") throw cause
+        failure ??= cause
+        continue
+      }
+      if (accepted !== undefined && !Equal.equals(value, accepted)) {
+        throw makeRowDecodeError(rendered, fields[0]!, index, row, "schema",
+          new Error("Ambiguous set codecs. Select a distinct tag for each operand"))
+      }
+      accepted = value
     }
-    return value
+    if (accepted === undefined) throw failure
+    return accepted
   }
   const compiled: CompiledProjection<Row> = {
     columns,
@@ -238,7 +285,7 @@ const prepareCodec = (codec: Schema.Top) => ({
 })
 const codecs = new WeakMap<Schema.Top, ReturnType<typeof prepareCodec>>()
 
-const compileColumn = (column: ProjectionColumn, check?: (value: unknown) => boolean) => {
+const compileColumn = (column: ProjectionColumn, check?: (value: unknown) => boolean, transport = column) => {
   const { dbType, codec, path, alias } = column
   const application = applicationType(codec)
   let parser = codecs.get(codec)
@@ -249,8 +296,8 @@ const compileColumn = (column: ProjectionColumn, check?: (value: unknown) => boo
   const tag = primitiveTag(codec)
   // Only skip transport when this exact codec already proves the driver's
   // normal form. Custom mappings and mismatched inputs use the full decoder.
-  const json = isJsonDbType(dbType)
-  const direct = !json && !("base" in dbType || "element" in dbType || "fields" in dbType) &&
+  const json = isJsonDbType(transport.dbType)
+  const direct = transport === column && !json && !("base" in dbType || "element" in dbType || "fields" in dbType) &&
     !column.driverValueMapping && !dbType.driverValueMapping && column.nullability !== "always" &&
     tag !== undefined && tag === runtimeTag(dbType)
   return {
@@ -259,6 +306,7 @@ const compileColumn = (column: ProjectionColumn, check?: (value: unknown) => boo
     path,
     alias,
     column,
+    transport,
     json,
     transformed: application.ast !== column.codec.ast,
     parser,
@@ -273,13 +321,26 @@ const compileColumn = (column: ProjectionColumn, check?: (value: unknown) => boo
 
 type BoundColumn = ReturnType<typeof compileColumn>
 
+// Only the default transport can share a reader. Predicate checks belong to the plan.
+const readersByColumn = new WeakMap<ProjectionColumn, BoundColumn>()
+const columnReader = (column: ProjectionColumn, check?: (value: unknown) => boolean) => {
+  if (check) return compileColumn(column, check)
+  let reader = readersByColumn.get(column)
+  if (!reader) {
+    reader = compileColumn(column)
+    readersByColumn.set(column, reader)
+  }
+  return reader
+}
+
 const decodeRow = <Row>(
   rendered: Renderer.RenderedQuery<Row, string>,
   columns: readonly BoundColumn[],
   row: FlatRow,
   options: DecodeOptions,
   rowIndex: number,
-  grouped: boolean
+  grouped: boolean,
+  normalized?: Map<string, unknown>
 ): Row => {
   const decoded: Record<string, unknown> = {}
   for (const column of columns) {
@@ -289,7 +350,7 @@ const decodeRow = <Row>(
         new Error(`Missing required projection alias '${alias}'`))
     }
     if (grouped && isAbsent(decoded, path)) continue
-    const value = decodeValue(rendered, column, rowIndex, row[alias], options)
+    const value = decodeValue(rendered, column, rowIndex, row[alias], options, normalized)
     if (column.narrowed && !column.narrowed(value)) {
       throw makeRowDecodeError(rendered, column, rowIndex, row[alias], "schema",
         new Error("Decoded value does not match the query result schema"), value)
@@ -342,9 +403,10 @@ const decodeValue = (
   bound: BoundColumn,
   rowIndex: number,
   raw: unknown,
-  options: DecodeOptions
+  options: DecodeOptions,
+  cache?: Map<string, unknown>
 ): unknown => {
-  const { column, direct, json, transformed, parser } = bound
+  const { column, transport, direct, json, transformed, parser } = bound
   if (direct && isPrimitiveValue(bound.codec, raw) &&
       (options.driverMode === "normalized" || !(options.valueMappings ?? rendered.valueMappings))) {
     return raw
@@ -356,12 +418,16 @@ const decodeValue = (
     try {
       driver = {
         dialect: rendered.dialect,
-        dbType: column.dbType,
-        runtimeSchema: column.codec,
-        driverValueMapping: column.driverValueMapping,
+        dbType: transport.dbType,
+        runtimeSchema: transport.codec,
+        driverValueMapping: transport.driverValueMapping,
         valueMappings: options.valueMappings ?? rendered.valueMappings
       }
-      normalized = fromDriverValue(raw, driver)
+      if (cache?.has(bound.alias)) normalized = cache.get(bound.alias)
+      else {
+        normalized = fromDriverValue(raw, driver)
+        cache?.set(bound.alias, normalized)
+      }
     } catch (cause) {
       throw makeRowDecodeError(rendered, bound, rowIndex, raw, "normalize", cause)
     }

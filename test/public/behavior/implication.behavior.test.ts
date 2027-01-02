@@ -171,7 +171,8 @@ describe("implication behavior", () => {
     const rendered = Renderer.make("postgres").render(plan)
 
     expect("rowSchema" in (rendered as Record<string, unknown>)).toBe(false)
-    expect(rendered.sql).toBe('select "users"."id" as "userId", case when ("posts"."status" = $1) then $2 else $3 end as "label" from "users" left join "posts" on ("users"."id" = "posts"."userId") where ("posts"."status" = $4)')
+    // Without a numeric witness PostgreSQL resolves both CASE parameters as text.
+    expect(rendered.sql).toBe('select "users"."id" as "userId", case when ("posts"."status" = $1) then cast($2 as float8) else cast($3 as float8) end as "label" from "users" left join "posts" on ("users"."id" = "posts"."userId") where ("posts"."status" = $4)')
     expect(rendered.params).toEqual(["draft", 1, 2, "draft"])
     expect(rendered.projections).toEqual([
       {
@@ -188,7 +189,7 @@ describe("implication behavior", () => {
   test("runtime decoding prunes equality-proven case branches", () => {
     const posts = StdRoot.Table.make("posts", {
       id: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),
-      status: StdRoot.Column.text()
+      status: StdRoot.Column.text().pipe(StdRoot.Column.exactStringEquality)
     })
 
     const plan = Q.select({

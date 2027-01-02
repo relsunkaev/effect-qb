@@ -12,7 +12,7 @@ export * as Datatypes from "./standard/datatypes/index.js"
 export { type as Type } from "./standard/type.js"
 /** Shared scalar SQL interfaces and DB-type descriptors. */
 export * as Scalar from "./internal/scalar.js"
-export type { BigIntString, DbType, DriverValueMapping, InstantString, LocalDateString, Scalar as ScalarExpression } from "./internal/scalar.js"
+export type { BigIntString, ColumnDependencies, DbType, DriverValueMapping, InstantString, LocalDateString, LocalTimeString, LocalDateTimeString, OffsetTimeString, DecimalString, Scalar as ScalarExpression } from "./internal/scalar.js"
 /** Typed custom SQL expressions and safely quoted identifiers. */
 export * as Fragment from "./internal/fragment.js"
 /** Standard SQL function expressions. */
@@ -23,11 +23,14 @@ export type { Filter as AggregateFilter, ModifiedAggregate, Ordering as Aggregat
 /** Standard SQL JSON expression helpers and path segments. */
 export * as Json from "./standard/json.js"
 export type { StoredJson, StoredShape } from "./internal/json/storage.js"
+export type { MappedWrite, WithColumnCodec } from "./internal/query/preserved-write.js"
 /** Standard SQL typed query execution contracts. */
 export * as Executor from "./internal/executor.js"
-export type { Guarded, PreparedQuery, PreparedStatement, QueryPolicyError, RowDecodeError } from "./internal/executor.js"
+export type { Guarded, Precise, PreparedQuery, PreparedStatement, QueryPolicyError, RowDecodeError } from "./internal/executor.js"
 /** Shared logical row-set interfaces. */
 export * as RowSet from "./internal/row-set.js"
+/** Opt into checks on row bounds, source bindings, joins, ordering and preserved writes. */
+export * as Checked from "./standard/checked.js"
 /** Standard SQL query-construction DSL. */
 export * as Query from "./standard/query.js"
 // Inferred plans exported by composite projects must be nameable via the public package.
@@ -35,7 +38,7 @@ export type { BinaryResult as NumericBinaryResult, UnaryResult as NumericUnaryRe
 export type { WindowResult } from "./internal/analytics.js"
 export type { Source } from "./internal/row-set.js"
 export type {
-  AsCurriedInput, AsCurriedResult, BoundRelations, ClauseTable, FromPlan, InsertFromConstraint, InsertFromResult, MergeResult,
+  AsCurriedInput, AsCurriedResult, BoundRelations, ClauseTable, FromPlan, WriteSource, InsertFromConstraint, InsertFromResult, MergeResult,
   SelectFromConstraint, SelectFromResult,
   UnnestOutputShape, UpdateFromConstraint, UpdateFromResult, ValuesOutputShape
 } from "./internal/query/dsl-source-types.js"
@@ -46,20 +49,21 @@ export type {
   WithPlanRequirements
 } from "./internal/query/dsl-selection-types.js"
 export type {
-  AstBackedExpression, BinaryPredicateExpression, CaseBranch, CaseExpression, CastResult, ProjectionAliasedExpression, SubqueryPredicateExpression, WindowedExpression
+  AstBackedExpression, BinaryPredicateExpression, CaseBranch, CaseExpression, CastResult, DialectExpressionTuple,
+  ProjectionAliasedExpression, SubqueryPredicateExpression, VariadicBooleanExpression, WindowedExpression
 } from "./internal/query/dsl-expression-types.js"
 export type { Comparison, StandardQueryProfile, TextPredicate } from "./standard/query.js"
 export type { DialectLiteralExpression } from "./internal/query/literal.js"
 export type { AggregateResult } from "./internal/dialect-numeric.js"
 export type {
-  BinaryNode, ExcludedNode, ExistsNode, InSubqueryNode, JsonAccessNode, JsonKeyPredicateKind, JsonKeyPredicateNode, LiteralNode, QuantifiedComparisonNode, ScalarSubqueryNode,
+  BinaryNode, ColumnNode, ExcludedNode, ExistsNode, InSubqueryNode, JsonAccessNode, JsonKeyPredicateKind, JsonKeyPredicateNode, LiteralNode, QuantifiedComparisonNode, ScalarSubqueryNode,
   UnaryNode, VariadicNode, WindowOrderByNode
 } from "./internal/expression-ast.js"
 export type { JsonArrayOutput, JsonDb, JsonMutationResult, JsonObjectOutput, JsonValueExpression } from "./internal/query/dsl-json-types.js"
 export type { KeySegment, IndexSegment } from "./internal/json/path.js"
 export type { RenderedQuery } from "./internal/renderer.js"
 export type {
-  AddAvailable, AvailableAfterJoin, DerivedLeafExpression, DerivedProjectionCompatiblePlan, DerivedTableCompatiblePlan,
+  AddAvailable, AvailableAfterJoin, CheckPhysicalNamesOfPlan, BooleanExpressionInput, DerivedLeafExpression, DerivedProjectionCompatiblePlan, DerivedTableCompatiblePlan,
   Plan, PlanRequirements, ProjectionRow, SelectionShape, TableFunctionSource, UnnestSource, ValuesInput, ValuesSource
 } from "./internal/query/plan-types.js"
 export type { EmptyContext, Context as PredicateContext } from "./internal/predicate/context.js"
@@ -82,7 +86,7 @@ export type { BoundQuery, CompiledStatement, CompileError, ParameterEncodingErro
 /** Standard SQL table-definition DSL. */
 export * as Table from "./standard/table.js"
 export type {
-  AnyTable, AppliedIndex, BoundColumns, ConflictArbiter, IndexOption, SelectedOption, SelectionSpec, TableDefinition, TableOption
+  AnyTable, AppliedIndex, BoundColumns, ConflictArbiter, IndexOption, PrimaryKeyModifier, SelectedOption, SelectionSpec, TableDefinition, TableOption
 } from "./internal/table.js"
 /** Standard SQL table-level primary-key options. */
 export * as PrimaryKey from "./standard/primary-key.js"
@@ -96,3 +100,5 @@ export * as ForeignKey from "./standard/foreign-key.js"
 export * as Check from "./standard/check.js"
 /** Standard SQL built-in renderer entrypoint. */
 export * as Renderer from "./standard/renderer.js"
+export type { InsertSourceState } from "./internal/query/plan-types.js"
+export type { OrderDirection } from "./internal/query/ast.js"

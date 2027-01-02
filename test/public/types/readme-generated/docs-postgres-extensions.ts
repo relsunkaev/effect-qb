@@ -54,6 +54,18 @@ const top = Query.select({ score: best(similarity(books.title, "sea")) }).pipe(
 )
 type Top = Query.ResultRow<typeof top> // { readonly score: number | null }
 
+const trgm = Pg.Extension.install({ name: "pg_trgm", schema: "search", version: "1.6" })
+const score = Pg.Function.define({
+  ...trgm.declaration,
+  name: "similarity",
+  parameters: [Type.text(), Type.text()],
+  returns: Pg.Type.float4(),
+  supportedVersions: ["1.6"],
+  volatility: "immutable",
+  readOnly: true
+})
+const textOps = trgm.operatorClass({ name: "gin_trgm_ops", method: "gin", input: Type.text() })
+
 import * as Schema from "effect/Schema"
 import { Cast } from "effect-qb"
 
@@ -69,5 +81,12 @@ const read = Query.select({ id: keys.id, other: Cast.to("13", key) }).pipe(
   Query.from(keys)
 )
 type Row = Query.ResultRow<typeof read> // { readonly id: number, readonly other: number }
+
+const externalId = Pg.Type.checked({
+  name: "app.external_id",
+  schema: Schema.NumberFromString,
+  storage: Type.text(),
+  wire: Schema.String
+})
 
 export {}

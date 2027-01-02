@@ -25,7 +25,8 @@ for (const engine of engines) {
     const scenario = ddlScenarios[name]
     test(`${engine} DDL and transactions / ${name}`, () => {
       const analysis = Query.analyze(scenario.plan)
-      const required: Query.SqlFeature[] = name === "transactionIsolation" ? ["transactionOptions", name] : [name]
+      const required: Query.SqlFeature[] = name === "transactionIsolation" ? ["transactionOptions", name]
+        : name === "forwardGenerated" ? ["chainedGenerated", name] : [name]
       expect(analysis.requirements).toEqual(required)
       expect(analysis.dialects.includes(engine)).toBe(scenario.supported[engine])
       expect(analysis.parameters).toBe(0)

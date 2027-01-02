@@ -35,6 +35,8 @@ type CompositionRows = {
 type Nested = "FullJoin" | "RightJoin" | "Intersection" | "IntersectionAll"
   | "Quantified" | "Lateral" | "Series" | "DistinctOn"
 type ExpectedRows = {
+  nonPostgresGrouping: Id
+  nonPostgresOrdering: Id
   aggregateFilter: NullableId
   aggregateOrder: NullableId
   orderedSet: { readonly median: number | null }

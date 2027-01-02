@@ -137,8 +137,10 @@ type Returned = Assert<Equal<Query.ResultRow<typeof returned>, OptionalRow>>
 postgres.execute(read)
 postgres.execute(returned)
 postgres.execute(read.pipe(Query.groupBy(log.id, log.label)))
-// @ts-expect-error the possible label still needs grouping
+// The entire primary key determines the possible label.
 postgres.execute(read.pipe(Query.groupBy(log.id)))
+// @ts-expect-error An unrelated non-key field cannot determine the result.
+postgres.execute(read.pipe(Query.groupBy(log.note)))
 postgres.execute(Query.update(log, { label: "ok", ...(enabled ? { note: log.label } : {}) }))
 postgres.execute(Query.upsert(log, payload, "id"))
 const unbound = enabled ? copy.amount : 1

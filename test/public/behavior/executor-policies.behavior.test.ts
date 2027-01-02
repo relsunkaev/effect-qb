@@ -533,7 +533,7 @@ test("renderer mappings always apply as a pair when preparing and rebinding stat
   expect(Effect.runSync(executor.prepare(statement).execute(input))).toEqual([input])
   expect(Effect.runSync(executor.prepare(compiled).execute(input))).toEqual([input])
   expect(Effect.runSync(executor.execute(compiled.bind(input)))).toEqual([input])
-  const explicit = Pg.Executor.make({ driver, renderer: Pg.Renderer.make(), valueMappings })
+  const explicit = Pg.Executor.make({ driver, renderer: Pg.Renderer.make() })
   expect(Effect.runSync(explicit.prepare(statement).execute(input))).toEqual([input])
   const mapped = Pg.Compiler.compile(statement, Pg.Renderer.make({ valueMappings }))
   expect(Effect.runSync(explicit.execute(mapped.bind(input)))).toEqual([input])

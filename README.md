@@ -256,7 +256,7 @@ const memberships = Table.make("memberships", {
 ).pipe(
   // Local columns and referenced columns.
   ForeignKey.make((table) => table.orgId, () => organizations.id),
-  PrimaryKey.make((table) => [table.orgId, table.userId]),
+  PrimaryKey.make((table) => [table.orgId, table.userId], PrimaryKey.named("memberships_pk")),
   Unique.make((table) => [table.orgId, table.role]),
   Index.make((table) => table.userId)
 )
@@ -273,9 +273,9 @@ type MembershipPatch = Table.UpdateOf<typeof memberships>
 ```
 
 `PrimaryKey.make`, `Unique.make`, and `ForeignKey.make` support composite keys.
-Primary keys require non-nullable columns. To infer selectors in mixed or
-long pipes, use `table => PrimaryKey.make(table, row => row.id)`.
-The table-first form also works for `Index.make` and `Check.make`.
+Primary keys require non-nullable columns. Pass modifiers like `PrimaryKey.named`
+after the selector so TypeScript infers the table. For a separately stored key
+or a nested `.pipe()`, annotate the selector parameter with the table's type.
 
 These examples use the portable root API. Postgres also offers
 `Pg.Column.foreignKey(...)` for inline reference options and `Pg.Column.index(...)`
@@ -902,8 +902,8 @@ const plan = Query.select({
 
 #### Common Table Expressions
 
-Pipe `Query.with(name)` onto a complete plan to name it, then reference it like
-any other source. `Query.withRecursive(name)` builds recursive CTEs.
+Use `Query.with(name)` to name a read or a PostgreSQL write with `RETURNING`.
+For writes without rows use `Pg.Query.withEffect`. See [query guarantees](docs/query-guarantees.md).
 
 <details>
 <summary>Show example</summary>

@@ -1,7 +1,8 @@
+import { mergeDialect } from "../coercion/dialect.js"
 import * as Schema from "effect/Schema"
 import type * as Expression from "../scalar.js"
 import type * as ExpressionAst from "../expression-ast.js"
-import { makeExpression, type LiteralValue } from "./plan.js"
+import { makeExpression, type LiteralValue, type NormalizeDialect } from "./plan.js"
 import type { RuntimeOfDbType } from "../coercion/analysis.js"
 
 export interface QueryDialectProfile<
@@ -115,37 +116,40 @@ export const makeDialectLiteral = <
 export type DialectColumnExpression<
   Dialect extends string,
   Name extends string,
-  Db extends Expression.DbType.Any
+  Db extends Expression.DbType.Any,
+  Nullable extends boolean = false
 > = Expression.Scalar<
-  Expression.RuntimeOfDbType<Db> | null,
+  Expression.RuntimeOfDbType<Db> | (true extends Nullable ? null : never),
   Db,
-  Expression.Nullability,
-  Dialect,
+  true extends Nullable ? "maybe" : "never",
+  NormalizeDialect<Dialect | Db["dialect"]>,
   "scalar",
   never
 > & {
-  readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<"", Name>
+  readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode<"", Name> & { readonly free: true }
 }
 
 export const makeDialectColumn = <
   Dialect extends string,
   Name extends string,
-  Db extends Expression.DbType.Any
+  Db extends Expression.DbType.Any,
+  Nullable extends boolean = false
 >(
   dialect: Dialect,
   name: Name,
   dbType: Db,
-  nullable = false
-): DialectColumnExpression<Dialect, Name, Db> =>
+  nullable?: Nullable
+): DialectColumnExpression<Dialect, Name, Db, Nullable> =>
   makeExpression({
-    runtime: undefined as unknown as Expression.RuntimeOfDbType<Db> | (typeof nullable extends true ? null : never),
+    runtime: undefined as unknown as Expression.RuntimeOfDbType<Db> | (true extends Nullable ? null : never),
     dbType,
-    nullability: (nullable ? "maybe" : "never") as typeof nullable extends true ? "maybe" : "never",
-    dialect,
+    nullability: (nullable ? "maybe" : "never") as true extends Nullable ? "maybe" : "never",
+    dialect: mergeDialect(dialect, dbType.dialect) as NormalizeDialect<Dialect | Db["dialect"]>,
     kind: "scalar",
     dependencies: {}
   }, {
     kind: "column",
     tableName: "",
+    free: true,
     columnName: name
-  }) as DialectColumnExpression<Dialect, Name, Db>
+  }) as DialectColumnExpression<Dialect, Name, Db, Nullable>

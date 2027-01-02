@@ -20,7 +20,7 @@ const memberships = Table.make("memberships", {
 ).pipe(
   // Local columns and referenced columns.
   ForeignKey.make((table) => table.orgId, () => organizations.id),
-  PrimaryKey.make((table) => [table.orgId, table.userId]),
+  PrimaryKey.make((table) => [table.orgId, table.userId], PrimaryKey.named("memberships_pk")),
   Unique.make((table) => [table.orgId, table.role]),
   Index.make((table) => table.userId)
 )

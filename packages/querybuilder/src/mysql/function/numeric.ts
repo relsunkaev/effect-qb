@@ -153,10 +153,12 @@ export const modulo = <
   Right extends Numeric.Input
 >(
   left: Left & MyNumericConstraint<NoInfer<Left>, "modulo">,
-  right: Right & MyNumericConstraint<NoInfer<Right>, "modulo">
+  right: Right & MyNumericConstraint<NoInfer<Right>, "modulo">,
+  options?: Numeric.DivisorPolicy<NoInfer<Right>>
 ): MyModuloResult<Left, Right> =>
   (Numeric.binary as any)("modulo", left, right, {
     dialect: "mysql",
+    checked: options?.checked,
     literalDb: mysqlDatatypes.double(),
     resultDb: resultDb(mergedCategory(left, right)) as MyModuloResultDb<Left, Right>,
     nullability: Numeric.nullableForZeroDivisor(left, right) as Numeric.ZeroDivisorNullability<Left, Right, MyDouble, "mysql">
@@ -195,10 +197,12 @@ type MyDivideResult<Left extends Numeric.Input, Right extends Numeric.Input> =
 /** Native division. A zero denominator returns NULL in SELECT. */
 export const divide = <Left extends Numeric.Input, Right extends Numeric.Input>(
   left: Left & MyNumericConstraint<NoInfer<Left>, "divide">,
-  right: Right & MyNumericConstraint<NoInfer<Right>, "divide">
+  right: Right & MyNumericConstraint<NoInfer<Right>, "divide">,
+  options?: Numeric.DivisorPolicy<NoInfer<Right>>
 ): MyDivideResult<Left, Right> =>
   (Numeric.binary as any)("divide", left, right, {
     dialect: "mysql",
+    checked: options?.checked,
     literalDb: mysqlDatatypes.double(),
     resultDb: mergedCategory(left, right) === "approximate" ? mysqlDatatypes.double() : mysqlDatatypes.decimal(),
     nullability: Numeric.nullableForZeroDivisor(left, right)

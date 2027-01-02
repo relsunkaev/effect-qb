@@ -16,8 +16,8 @@ const plan = Q.select({
 }).pipe(Q.from(items))
 
 type DecodedResults = Expect<Equal<Q.ResultRow<typeof plan>, {
-  readonly prev: number | null
-  readonly next: { readonly score: number } | null
+  readonly prev: number
+  readonly next: { readonly score: number }
 }>>
 // @ts-expect-error lag accepts the decoded column value
 Q.lag(items.value, { spec, default: "99" })

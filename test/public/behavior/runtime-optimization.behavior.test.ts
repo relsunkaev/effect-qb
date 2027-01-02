@@ -362,7 +362,20 @@ test("sparse updates read each declared field once, including hidden getters", (
   expect(bound.params).toEqual(["new", 1])
 })
 
+test("first-row decoding respects the declared text equality contract", () => {
+  const query = Pg.Compiler.compile(Query.select({ label: users.name }).pipe(
+    Query.from(users), Query.where(Query.eq(users.name, "Ada"))
+  )).bind()
+  // The database collation may match a different spelling.
+  const row = { label: "ADA" }
+  expect(query.projection.decode(query, row)).toEqual(row)
+  expect(Schema.is(query.projection.schema)(row)).toBe(true)
+})
+
 test("first-row decoding and public schemas enforce the same literal filters after mapping", () => {
+  const users = Table.make("exact_names", {
+    id: Column.int(), name: Column.text().pipe(Column.exactStringEquality), active: Column.boolean()
+  })
   const read = Query.select({ key: users.id, label: users.name, active: users.active }).pipe(
     Query.from(users),
     Query.where(Query.in(users.id, 1, 2, 3)),
@@ -490,4 +503,51 @@ test("a joined column can become a filtered primary column and then optional aga
   const last = joined()
   expect(last.projection.decode(last, row)).toEqual({ post: { id: 7, title: "Notes" } })
   expect(last.projection.decode(last, missing)).toEqual(first.projection.decode(first, missing))
+})
+
+test("compiled projection paths stay independent of mutable renderer output", () => {
+  const first = () => Pg.Compiler.compile(Query.select({ nested: { id: users.id } }).pipe(Query.from(users))).bind()
+  const query = first()
+  Object.assign(query.projections[0]!.path, { 0: "changed" })
+  expect(query.projection.columns[0]!.path).toEqual(["nested", "id"])
+  const next = first()
+  expect(next.projection.decode(next, { nested__id: 1 })).toEqual({ nested: { id: 1 } })
+})
+
+test("successive updates hide old values only for changed and generated columns", () => {
+  const table = Table.make("versions", {
+    id: Column.int(), version: Column.int(), derived: Column.int().pipe(Column.generated(Query.literal(1)))
+  })
+  const fields = { id: table.id, version: table.version, derived: table.derived }
+  for (const change of [{ version: 2 }, { id: 2 }, { version: 3 }]) {
+    const plan = Query.update(table, change).pipe(
+      Query.where(Query.eq(table.id, 1)), Query.where(Query.eq(table.version, 1)),
+      Query.where(Query.eq(table.derived, 1)), Query.returning(fields)
+    )
+    for (const engine of [Pg, Sq]) {
+      const query = engine.Compiler.compile(plan).bind()
+      const row = { id: 1, version: 1, ...change, derived: 2 }
+      expect(query.analysis).toEqual(Query.analyze(plan))
+      expect(query.projection.decode(query, row)).toEqual(row)
+      expect(() => query.projection.decode(query, { ...row, id: 4, version: 4 })).toThrow()
+    }
+  }
+})
+
+test("a cached column still checks a different table with the same SQL name", () => {
+  const other = Table.make("users", { id: Column.text() })
+  for (const engine of [Pg, My, Sq]) {
+    const plan = () => Query.select({ id: users.id }).pipe(Query.from(users))
+    const first = engine.Compiler.compile(plan()).bind()
+    const invalid = Query.select({ id: users.id }).pipe(Query.from(other))
+    expect(() => engine.Compiler.compile(invalid as never)).toThrow(/does not belong/)
+    expect(engine.Compiler.compile(plan()).bind().sql).toEqual(first.sql)
+  }
+})
+
+test("hidden numeric keys keep the original UPDATE parameter order", () => {
+  const counts = Table.make("counts", { first: Column.int(), "2": Column.int() })
+  const input = Object.defineProperty({ first: 1 }, "2", { value: 2 })
+  const query = Pg.Compiler.compile(Query.update(counts, input)).bind()
+  expect(query.params).toEqual([2, 1])
 })

@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema"
 import {
   remapColumnDefinition,
   type AnyColumnDefinition,
+  type ColumnCheck,
   type ColumnDefinition,
   type ColumnStateOf
 } from "../../internal/column-state.js"
@@ -12,12 +13,12 @@ import { identifier } from "../../internal/fragment.js"
 import type { WithJsonPathAccess } from "../../internal/json/path-access.js"
 import { makeExpression } from "../../internal/query/plan.js"
 import * as Expression from "../../internal/scalar.js"
-import type { NonEmptyStringInput } from "../../internal/table-options.js"
 import { postgresDatatypes } from "../datatypes/index.js"
 import { makeDialectLiteral, type DialectLiteralExpression } from "../../internal/query/literal.js"
 import { profile, type BoolDb, type Dialect, type NullDb, type NumericDb, type TextDb, type TimestampDb } from "./profile.js"
 import { deriveJsonSchema, type JsonSchema } from "./json-schema-document.js"
-import { validateIdentifier } from "./schema-identifier.js"
+import type { Provenance, Report, Reviewed } from "../json-schema.js"
+import { type IdentifierInput, validateIdentifier } from "./schema-identifier.js"
 
 type JsonKind = "json" | "jsonb"
 
@@ -57,16 +58,41 @@ type PostgresCheckedColumnBase<
   State["unique"],
   State["references"],
   Exclude<State["dependencies"], undefined>
-> & PreserveColumnModifiers<Column>
+>
 
-/** A JSON column with a PostgreSQL JSON Schema check. */
-export type PostgresCheckedColumn<Column extends JsonColumn> =
-  PostgresCheckedColumnBase<Column, ColumnStateOf<Column>> &
-  WithJsonPathAccess<PostgresCheckedColumnBase<Column, ColumnStateOf<Column>>>
+// ColumnDefinition intersects every check tuple with readonly ColumnCheck[].
+// Spreading the intersection directly widens all earlier entries to an array.
+type CheckTuple<Checks extends readonly ColumnCheck[], Result extends readonly ColumnCheck[] = readonly []> =
+  number extends Checks["length"] ? Checks
+  : Result["length"] extends Checks["length"] ? Result
+  : CheckTuple<Checks, readonly [...Result, Checks[Result["length"]]]>
+
+type ChecksOf<Column extends JsonColumn> =
+  Column["metadata"] extends { readonly checks: infer Checks extends readonly ColumnCheck[] } ? CheckTuple<Checks> : readonly []
+
+/** A JSON column with a PostgreSQL JSON Schema check and its policy. */
+export type PostgresCheckedColumn<
+  Column extends JsonColumn,
+  Source extends Provenance = Provenance,
+  Name extends string | undefined = string | undefined
+> = PostgresCheckedColumnBase<Column, ColumnStateOf<Column>> &
+  // JSON path navigation only needs the stored shape. Feed it the base
+  // definition so it does not recursively inspect the modifier history.
+  WithJsonPathAccess<PostgresCheckedColumnBase<Column, ColumnStateOf<Column>>> &
+  PreserveColumnModifiers<Column, false, true> & {
+    readonly metadata: {
+      readonly checks: readonly [...ChecksOf<Column>, {
+        readonly name: Name extends string ? Name : (columnName: string) => string
+        readonly predicate: ColumnCheck["predicate"]
+        readonly source: Source
+        readonly extension: "pg_jsonschema"
+      }]
+    }
+  }
 
 interface Options<Extension extends string> {
   /** Schema containing pg_jsonschema. Omit to use the PostgreSQL search path. */
-  readonly extensionSchema?: NonEmptyStringInput<Extension>
+  readonly extensionSchema?: IdentifierInput<Extension>
 }
 
 type SchemaMatchNode<Value extends Expression.Any> = {
@@ -146,19 +172,27 @@ export const jsonbMatchesSchema = <Value extends JsonInput<"jsonb">, const Exten
 ): ReturnType<typeof matchesSchema<Value>> =>
   matchesSchema("jsonb", value, JSON.stringify(schema), options?.extensionSchema)
 
+type DocumentInput = Report | Reviewed | { readonly source?: never; readonly schema?: JsonSchema }
+type SourceOf<Input> = Input extends { readonly source: infer S extends Provenance } ? S :
+  Input extends { readonly schema: JsonSchema } ? "explicit" :
+  "schema" extends keyof Input ? "derived" | "explicit" : "derived"
+type NameOf<Input> = Input extends { readonly name: infer N extends string } ? N : undefined
+
 /** Checks a json or jsonb column against its encoded codec or an explicit JSON Schema. */
-export const checkJsonSchema = <const Name extends string, const Extension extends string = string>(
-  options: Options<Extension> & {
-    readonly name?: NonEmptyStringInput<Name>
-    readonly schema?: JsonSchema
-  } = {}
+export const checkJsonSchema = <
+  const Name extends string,
+  const Extension extends string = string,
+  const Input extends DocumentInput & { readonly name?: string; readonly extensionSchema?: string } = {}
+>(
+  options?: Input & Options<Extension> & { readonly name?: IdentifierInput<Name> }
 ) => {
-  const { schema, extensionSchema } = options
+  const { schema, extensionSchema } = options ?? {}
+  const source = options?.source ?? (schema === undefined ? "derived" : "explicit")
   const explicitSchema = schema === undefined ? undefined : JSON.stringify(schema)
-  const name = options.name !== undefined
+  const name = options?.name !== undefined
     ? validateIdentifier(options.name)
     : (columnName: string) => validateIdentifier(`${columnName}_json_schema_check`)
-  return <Column extends JsonColumn>(column: Column): PostgresCheckedColumn<Column> => {
+  return <Column extends JsonColumn>(column: Column): PostgresCheckedColumn<Column, SourceOf<Input>, NameOf<Input>> => {
     const dbType = column[Expression.TypeId].dbType
     const kind = jsonKind(dbType)
     if (kind === undefined) {
@@ -172,6 +206,8 @@ export const checkJsonSchema = <const Name extends string, const Extension exten
           ...(column.metadata.checks ?? []),
           {
             name,
+            source,
+            extension: "pg_jsonschema",
             predicate: (value) => matchesSchema(
               kind,
               value,
@@ -181,6 +217,6 @@ export const checkJsonSchema = <const Name extends string, const Extension exten
           }
         ]
       }
-    }) as unknown as PostgresCheckedColumn<Column>
+    }) as unknown as PostgresCheckedColumn<Column, SourceOf<Input>, NameOf<Input>>
   }
 }

@@ -188,7 +188,7 @@ describe("select sources behavior", () => {
         email: valuesSource.email
       }).pipe(StdRoot.Query.from(valuesSource))
     ).sql).toBe(
-      'select `seed`.`id` as `id`, `seed`.`email` as `email` from (select ? as `id`, ? as `email` union all select ? as `id`, ? as `email`) as `seed`(`id`, `email`)'
+      'select `seed`.`id` as `id`, `seed`.`email` as `email` from (select cast(? as double) as `id`, ? as `email` union all select cast(? as double) as `id`, ? as `email`) as `seed`(`id`, `email`)'
     )
 
     expect(renderMysql(
@@ -197,7 +197,7 @@ describe("select sources behavior", () => {
         email: unnestSource.email
       }).pipe(StdRoot.Query.from(unnestSource))
     ).sql).toBe(
-      'select `seed_rows`.`id` as `id`, `seed_rows`.`email` as `email` from (select ? as `id`, ? as `email` union all select ? as `id`, ? as `email`) as `seed_rows`(`id`, `email`)'
+      'select `seed_rows`.`id` as `id`, `seed_rows`.`email` as `email` from (select cast(? as double) as `id`, ? as `email` union all select cast(? as double) as `id`, ? as `email`) as `seed_rows`(`id`, `email`)'
     )
   })
 
@@ -215,7 +215,7 @@ describe("select sources behavior", () => {
     )
 
     expect(rendered.sql).toBe(
-      "select `seed`.`id` as `id`, `seed`.`email` as `email` from (select ? as `id`, ? as `email` union all select ? as `id`, ? as `email`) as `seed`(`id`, `email`)"
+      "select `seed`.`id` as `id`, `seed`.`email` as `email` from (select cast(? as double) as `id`, ? as `email` union all select cast(? as double) as `id`, ? as `email`) as `seed`(`id`, `email`)"
     )
     expect(rendered.params).toEqual([1, "alice@example.com", 2, "bob@example.com"])
   })

@@ -37,28 +37,26 @@ describe("table behavior", () => {
     expect(memberships[Table.OptionsSymbol]).toContainEqual({ kind: "index", columns: ["userId"] })
   })
 
-  test("conflicting inline and table-level primary keys trust table-level declarations", () => {
+  test("rejects conflicting inline and table-level primary keys", () => {
     const memberships = StdRoot.Table.make("memberships", {
       orgId: StdRoot.Column.uuid().pipe(StdRoot.Column.primaryKey),
       userId: StdRoot.Column.uuid(),
       role: StdRoot.Column.text()
-    }).pipe(
-      Table.primaryKey((table) => [table.orgId, table.userId])
-    )
-
-    expect(unsafeAny(memberships)[StdRoot.Table.TypeId].primaryKey).toEqual(["orgId", "userId"])
+    })
+    expect(() => memberships.pipe(
+      unsafeAny(Table.primaryKey((table) => [table.orgId, table.userId]))
+    )).toThrow("multiple primary keys")
   })
 
-  test("multiple table-level primary key declarations trust the first declaration", () => {
+  test("rejects multiple table-level primary key declarations", () => {
     const memberships = StdRoot.Table.make("memberships", {
       orgId: StdRoot.Column.uuid(),
       userId: StdRoot.Column.uuid()
-    }).pipe(
+    })
+    expect(() => memberships.pipe(
       Table.primaryKey((table) => table.orgId),
-      Table.primaryKey((table) => table.userId)
-    )
-
-    expect(unsafeAny(memberships)[StdRoot.Table.TypeId].primaryKey).toEqual(["orgId"])
+      unsafeAny(Table.primaryKey((table) => table.userId))
+    )).toThrow("multiple primary keys")
   })
 
   test("supports composite primary keys and preserves declared column order", () => {
@@ -84,6 +82,93 @@ describe("table behavior", () => {
     })
   })
 
+  test("named primary keys preserve column order, deferral and the update schema", () => {
+    const { Column, Index, PrimaryKey } = StdRoot
+    const memberships = Table.make("memberships", {
+      user: Column.int(),
+      org: Column.int(),
+      note: Column.text().pipe(Column.nullable)
+    }).pipe(
+      Index.make(t => t.note),
+      PrimaryKey.make(t => [t.org, t.user], PrimaryKey.named("membership_pk"), Postgres.PrimaryKey.initiallyDeferred)
+    )
+    expect(memberships[Table.OptionsSymbol]).toContainEqual({
+      kind: "primaryKey", columns: ["org", "user"], name: "membership_pk", deferrable: true, initiallyDeferred: true
+    })
+    expect(Schema.decodeUnknownSync(Table.updateSchema(memberships))({
+      org: 2, user: 3, note: null
+    })).toEqual({ note: null })
+  })
+
+  test("schema tables apply a named primary key after other options in declaration order", () => {
+    const { Column, Index, PrimaryKey, Unique } = StdRoot
+    const entries = Postgres.Schema.make("app").table("entries", {
+      id: Column.int(),
+      slug: Column.text(),
+      note: Column.text().pipe(Column.nullable)
+    }, Index.make(t => t.note), Unique.make(t => t.slug), PrimaryKey.make(t => t.id, PrimaryKey.named("entries_pk")))
+    expect(entries[Table.OptionsSymbol]).toEqual([
+      { kind: "index", columns: ["note"] },
+      { kind: "unique", columns: ["slug"] },
+      { kind: "primaryKey", columns: ["id"], name: "entries_pk" }
+    ])
+    expect(Schema.decodeUnknownSync(Table.updateSchema(entries))({ id: 1, slug: "a", note: null }))
+      .toEqual({ slug: "a", note: null })
+  })
+
+  test("conditional indexes leave a following named key in both update schemas", () => {
+    const { Column, Index, PrimaryKey } = StdRoot
+    const app = Postgres.Schema.make("app")
+    const fields = { id: Column.int(), note: Column.text().pipe(Column.nullable) }
+    const base = app.table("entries", fields)
+    const index = Index.make((t: typeof base) => t.note)
+    for (const indexed of [true, false]) {
+      const entries = app.table("entries", fields,
+        ...(indexed ? [index] as const : [] as const),
+        PrimaryKey.make(t => t.id, PrimaryKey.named("entries_pk"))
+      )
+      expect(entries[Table.OptionsSymbol].map(option => option.kind))
+        .toEqual(indexed ? ["index", "primaryKey"] : ["primaryKey"])
+      expect(Schema.decodeUnknownSync(Table.updateSchema(entries))({ id: 1, note: null })).toEqual({ note: null })
+    }
+  })
+
+  test("composite foreign keys resolve lazily and accept aliases of one physical table", () => {
+    const { Column, ForeignKey } = StdRoot
+    const fields = { tenant: Column.int(), id: Column.int() }
+    const children = Table.make("children", fields).pipe(
+      ForeignKey.make(t => [t.tenant, t.id], () => [parents.tenant, alias.id])
+    )
+    const parents = Table.make("parents", fields)
+    const alias = Table.alias(parents, "parent_alias")
+    expect(Postgres.Renderer.make().render(Q.createTable(children)).sql)
+      .toContain('foreign key ("tenant", "id") references "parents" ("tenant", "id")')
+  })
+
+  test("every renderer rejects mixed foreign key targets after type erasure", () => {
+    const { Column, ForeignKey } = StdRoot
+    const fields = { tenant: Column.int(), id: Column.int() }
+    const parents = Table.make("parentRows", fields)
+    const other = Table.make("other", fields)
+    const archive = Postgres.Schema.make("archive").table("parentRows", fields)
+    const renamed = parents.pipe(Casing.withCasing("snake_case"))
+    const error = "Foreign key target columns must belong to the same table"
+    for (const target of [other.id, archive.id, renamed.id]) {
+      const children = Table.make("children", fields).pipe(
+        ForeignKey.make(t => [t.tenant, t.id], () => [parents.tenant, unsafeNever(target)])
+      )
+      const ddl = Q.createTable(children)
+      expect(() => Postgres.Renderer.make().render(ddl)).toThrow(error)
+      expect(() => Mysql.Renderer.make().render(ddl)).toThrow(error)
+      expect(() => Sqlite.Renderer.make().render(ddl)).toThrow(error)
+    }
+    const first = Table.alias(parents, "p")
+    const second = Table.alias(other, "p")
+    const children = Table.make("children", fields)
+    const invalid = ForeignKey.make(children, [children.tenant, children.id], () => [first.tenant, unsafeNever(second.id)])
+    expect(() => Postgres.Renderer.make().render(Q.createTable(invalid))).toThrow(error)
+  })
+
   test("primary keys reject nullable columns even when callers erase types", () => {
     const { Column, PrimaryKey } = StdRoot
     const optional = Column.text().pipe(Column.nullable)
@@ -95,6 +180,9 @@ describe("table behavior", () => {
     const error = "Primary key column 'memberships.slug' cannot be nullable"
     expect(() => Table.primaryKey(memberships, unsafeNever(memberships.slug))).toThrow(error)
     expect(() => PrimaryKey.make((table) => [table.orgId, table.slug])(unsafeNever(memberships))).toThrow(error)
+    expect(() => memberships.pipe(PrimaryKey.make(
+      t => [t.orgId, unsafeNever(t.slug)], PrimaryKey.named("membership_pk"), Postgres.PrimaryKey.deferrable
+    ))).toThrow(error)
     expect(memberships[Table.TypeId].primaryKey).toEqual([])
     expect(Table.primaryKey(memberships, memberships.orgId)[Table.TypeId].primaryKey).toEqual(["orgId"])
   })

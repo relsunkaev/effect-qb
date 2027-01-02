@@ -639,7 +639,7 @@ test("mixed array branches keep stored values and shared branches retain element
     })
     const first = Query.select({ codes: Pg.Function.arrayAgg(Cast.to(colors.mapped, text)) }).pipe(Query.from(colors))
     const second = Query.select({ codes: Pg.Function.arrayAgg(Cast.to(colors.mapped, Type.text())) }).pipe(Query.from(colors))
-    const expectedCodes = [{ codes: ["Mgreen"] }, { codes: ["Mgreen"] }]
+    const expectedCodes = [{ codes: ["Mgreen"] }, { codes: ["Mgreen"] }] as const
     for (const union of [Query.unionAll(first, second), Query.unionAll(first, first)]) {
       const cte = Query.with(union, "result")
       expect(yield* db.execute(union)).toEqual(expectedCodes)

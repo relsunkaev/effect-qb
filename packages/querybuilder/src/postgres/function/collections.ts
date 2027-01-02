@@ -6,6 +6,7 @@ import type { AstBackedExpression } from "../../internal/query/dsl-expression-ty
 import type { JsonOutputOfInput } from "../../internal/query/dsl-json-types.js"
 import { makeDialectLiteral } from "../../internal/query/literal.js"
 import * as Query from "../../internal/query/plan.js"
+import { nullableKey } from "../../internal/query/object-aggregate-key.js"
 import { isJsonDbType } from "../../internal/runtime/driver-value-mapping.js"
 import * as Scalar from "../../internal/scalar.js"
 import { postgresDatatypes } from "../datatypes/index.js"
@@ -49,7 +50,9 @@ type Separator<D extends string | Input> = D extends Input ? D : AstBackedExpres
 
 const base = (db: Scalar.DbType.Any): Scalar.DbType.Any => isDomain(db) ? base(db.base) : db
 
-const collect = <N extends Name, const A extends Args>(name: N, args: A): CollectionExpression<N, A> => {
+const collect = <N extends Name, const A extends Args>(
+  name: N, args: A, checkObjectKey?: typeof nullableKey
+): CollectionExpression<N, A> => {
   for (const value of args) {
     const state = value?.[Scalar.TypeId]
     if (!state || state.kind !== "scalar" || !["standard", "postgres"].includes(state.dialect) ||
@@ -81,6 +84,8 @@ const collect = <N extends Name, const A extends Args>(name: N, args: A): Collec
     dependencies: Query.mergeManyDependencies(args)
   }, {
     kind: "function", name, args, aggregateCall: true as const, readOnly: true as const,
+    // Only the object constructors require a proof against the final join scope.
+    ...(checkObjectKey && { checkObjectKey }),
     collection: name === "array_agg" ? "array" : name === "string_agg" ? undefined : object ? "object" : "json"
   })
 }
@@ -102,12 +107,12 @@ export const jsonbAgg = <V extends Input>(value: V & JsonInput<NoInfer<V>>):
 /** Build a JSON object. Keys must remain non-null after any outer joins. */
 export const jsonObjectAgg = <K extends Key, V extends Input>(key: K & KeyInput<NoInfer<K>>, value: V & JsonInput<NoInfer<V>>):
   WithJsonPathAccess<CollectionExpression<"json_object_agg", readonly [K, V]>> =>
-  withJsonPathAccess(collect<"json_object_agg", readonly [K, V]>("json_object_agg", [key, value]))
+  withJsonPathAccess(collect<"json_object_agg", readonly [K, V]>("json_object_agg", [key, value], nullableKey))
 
 /** Build a JSONB object. Keys must remain non-null after any outer joins. */
 export const jsonbObjectAgg = <K extends Key, V extends Input>(key: K & KeyInput<NoInfer<K>>, value: V & JsonInput<NoInfer<V>>):
   WithJsonPathAccess<CollectionExpression<"jsonb_object_agg", readonly [K, V]>> =>
-  withJsonPathAccess(collect<"jsonb_object_agg", readonly [K, V]>("jsonb_object_agg", [key, value]))
+  withJsonPathAccess(collect<"jsonb_object_agg", readonly [K, V]>("jsonb_object_agg", [key, value], nullableKey))
 
 /** Concatenate non-null text inputs with a bound delimiter or text expression. */
 export const stringAgg = <V extends Input, const D extends string | Input>(

@@ -1,13 +1,16 @@
+import type { SqlFeature } from "./requirements.js"
 import * as ExpressionAst from "../expression-ast.js"
 import * as Expression from "../scalar.js"
 import * as Table from "../table.js"
 import * as Ast from "./ast.js"
-import { collectRequirements, type SqlFeature } from "./requirements.js"
 import type { Plan, SourceLike } from "./plan.js"
 
 type QueryAst = Ast.Ast<Record<string, unknown>, string, Ast.QueryStatement>
 type Source = Extract<SourceLike, { readonly kind: string }>
-type Cte = Extract<Source, { readonly kind: "cte" }> & { readonly [Ast.RecursiveId]?: symbol }
+export type Cte = Extract<Source, { readonly kind: "cte" }> & {
+  readonly [Ast.RecursiveId]?: symbol
+  readonly [Ast.RecursiveRestrictions]?: ReadonlySet<string>
+}
 export const isRecursiveReference = (entry: Cte): entry is Cte & { readonly [Ast.RecursiveId]: symbol } =>
   !entry.recursive && entry[Ast.RecursiveId] !== undefined
 type SourceClause = Ast.FromClause | Ast.JoinClause
@@ -32,7 +35,7 @@ export const structuredSource = (source: unknown): Source | undefined =>
 
 /** CTEs owned directly by a statement, excluding nested query scopes. */
 export const directCtes = (ast: QueryAst): readonly Cte[] => {
-  let definitions: Set<Cte> | undefined
+  let definitions = ast.effectCtes?.length ? new Set<Cte>(ast.effectCtes) : undefined
   eachSource(ast, ({ source }) => {
     const definition = structuredSource(source)
     if (definition?.kind === "cte") (definitions ??= new Set()).add(definition)
@@ -61,6 +64,7 @@ export const registerCtes = <Scope>(
 }
 
 export interface QueryScope {
+  readonly plan: Plan.Any
   readonly id: number
   readonly ast: QueryAst
   readonly parent: QueryScope | undefined
@@ -68,13 +72,13 @@ export interface QueryScope {
 }
 
 export interface QueryVisitor {
-  /** Collect statement features only when traversing a full query. */
-  readonly requirements?: Set<SqlFeature>
   readonly statement?: (scope: QueryScope, plan: Plan.Any) => void
   readonly source?: (scope: QueryScope, clause: SourceClause, role: SourceRole, structured: Source | undefined) => void
   readonly cte?: (scope: QueryScope, cte: Cte) => void
-  readonly columnDefinition?: (field: Table.AnyTable[typeof Table.TypeId]["fields"][string]) => void
-  readonly tableOption?: (option: Table.AnyTable[typeof Table.OptionsSymbol][number]) => void
+  readonly ddl?: {
+    readonly requirements: Set<SqlFeature>
+    readonly typeExtensions: ((db: Expression.DbType.Any) => void) | undefined
+  }
   /** Return false to stop at a node whose operands belong to another scope. */
   readonly expression?: (scope: QueryScope, value: Expression.Any, node: ExpressionAst.Any, windowCall?: boolean) => void | false
   readonly parameter?: (scope: QueryScope, name?: string) => void
@@ -111,7 +115,9 @@ export const expressionChildren = (
   }
   switch (node.kind) {
     case "function":
-      for (const arg of node.args) expression(arg)
+      // The first argument is a SQL field keyword, never a parameter.
+      if (node.name === "extract") expression(node.args[1])
+      else for (const arg of node.args) expression(arg)
       break
     case "case":
       for (const branch of node.branches) {
@@ -147,9 +153,10 @@ export const expressionWalker = (
 }
 
 /** Visit every occurrence, sharing CTE definitions only within their lexical scope. */
-export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
+export const visitQuery = (root: Plan.Any, visitor: QueryVisitor, recursiveOwner?: symbol): void => {
   const active = new Set<Plan.Any>()
   const recursive = new Set<symbol>()
+  if (recursiveOwner) recursive.add(recursiveOwner)
   const rootCtes = new Map<string, Plan.Any>()
   let rootScope: QueryScope
   let nextScope = 0
@@ -163,10 +170,10 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
     active.add(plan)
     const ast: QueryAst = plan[Ast.TypeId]
     const aliases = new Set<string>()
-    const scope = { id: nextScope++, ast, parent, aliases }
+    const scope = { id: nextScope++, plan, ast, parent, aliases }
     if (plan === root) rootScope = scope
     const definitions: { cte: Cte, owner: QueryScope }[] = []
-    const entries: Cte[] = []
+    const entries: Cte[] = [...ast.effectCtes ?? []]
     eachSource(ast, ({ source }) => {
       const entry = structuredSource(source)
       if (entry?.kind !== "cte") return
@@ -185,7 +192,9 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
     const nested = (child: Plan.Any) => walk(child, scope, new Map(visibleCtes))
     const expression = expressionWalker((value, node, windowCall) => {
       if (visitor.expression?.(scope, value, node, windowCall) === false) return false
-      if (node.kind === "literal" && !ast.ddl) visitor.parameter?.(scope)
+      // SQL NULL is inlined. A non-null JSON value can itself be JSON null.
+      if (node.kind === "literal" && !ast.ddl &&
+        (node.value !== null || value[Expression.TypeId].nullability === "never")) visitor.parameter?.(scope)
       if (node.kind === "parameter") visitor.parameter?.(scope, node.value.name)
     }, (query) => nested(query.plan))
     const selection = (fields: Record<string, unknown>): void => {
@@ -198,7 +207,6 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
       for (const assignment of values ?? []) expression(assignment.value)
     }
 
-    if (visitor.requirements) collectRequirements(ast, visitor.requirements)
     visitor.statement?.(scope, plan)
     for (const { cte, owner } of definitions) {
       visitor.cte?.(owner, cte)
@@ -242,13 +250,16 @@ export const visitQuery = (root: Plan.Any, visitor: QueryVisitor): void => {
         else if (value !== undefined) visitor.opaque?.(scope)
       }
       for (const field of Object.values(table[Table.TypeId].fields)) {
-        visitor.columnDefinition?.(field)
+        if (visitor.ddl) {
+          visitor.ddl.typeExtensions?.(field.metadata.dbType)
+          table[Table.TypeId].checks.columnRequirements(field, visitor.ddl.requirements)
+        }
         ddlExpression(field.metadata.generatedValue ?? field.metadata.defaultValue)
       }
       // Only inspect already-resolved constraints. Never call user-provided predicate builders.
       const options = table[Table.OptionsSymbol]
       for (const option of Array.isArray(options) ? options : [options]) {
-        visitor.tableOption?.(option)
+        if (visitor.ddl) table[Table.TypeId].checks.optionRequirements(option, visitor.ddl.requirements)
         if (option?.kind === "check") ddlExpression(option.predicate)
       }
     }

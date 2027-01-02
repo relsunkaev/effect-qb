@@ -1654,6 +1654,43 @@ test("postgres cli canonicalizes pulled enums, schemas, and sequences in new fil
   }
 })
 
+test("pull round-trips named primary keys on tables with nullable columns", async () => {
+  const { workspace, schemaName } = await makeEmptyWorkspace()
+  const config = configFile(workspace)
+  const file = join(workspace, "src", `${schemaName}.schema.ts`)
+  try {
+    await execPostgres(`
+      create schema "${schemaName}";
+      create table "${schemaName}".people (
+        id integer, bio text, constraint "People Key" primary key (id)
+      );
+      create table "${schemaName}".translations (
+        locale text, org integer, note text,
+        constraint translations_pk primary key (org, locale) deferrable initially deferred,
+        constraint translations_note_key unique (org, note)
+      );
+      create table "${schemaName}".tags (
+        tag text, description text, constraint tags_pk primary key (tag) deferrable
+      );
+    `)
+    const pull = await runCli("pull", "--config", config)
+    expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
+    const pulled = await readFile(file, "utf8")
+    expect(pulled).toContain('PrimaryKey.named("People Key")')
+    expect(pulled).toContain('PrimaryKey.make((table) => [table.org, table.locale], PrimaryKey.named("translations_pk")')
+    expect(pulled).toContain('Unique.named("translations_note_key")')
+    expect(pulled).toContain('PrimaryKey.named("tags_pk")')
+    expect(pulled).toContain("Pg.PrimaryKey.initiallyDeferred")
+    expect(pulled).toContain("Pg.PrimaryKey.deferrable")
+    await Bun.$`bunx --no-install tsrs --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --module NodeNext ${file}`
+    await assertIdempotentPullPush(config)
+    expect(await readFile(file, "utf8")).toBe(pulled)
+  } finally {
+    await dropSchema(schemaName)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
 test("pull preserves occupied import aliases across additions and repeated pulls", async () => {
   const { workspace, schemaName } = await makeEmptyWorkspace()
   const config = configFile(workspace)
@@ -1683,7 +1720,7 @@ export const ForeignKey = "application key"`
     expect(pulled).toContain('import * as Schema_2 from "effect/Schema"')
     expect(pulled).toContain("Column as Column_2")
     expect(pulled).toContain('Table_2.make("people"')
-    expect(pulled).toContain("PrimaryKey_2.make(")
+    expect(pulled).toContain('PrimaryKey_2.make((table) => table.id, PrimaryKey_2.named("people_pkey"))')
     expect(pulled).toContain("ForeignKey as ForeignKey_2")
     expect(pulled).toContain("Pg_3.Column.jsonb(Schema_2.Unknown)")
     expect(pulled).toContain("Column_2.int()")
@@ -1901,6 +1938,43 @@ test("postgres cli pull preserves non-default index collations", async () => {
   }
 }, 30000)
 
+test("pull preserves inferred constraints in mixed and composite foreign key cycles", async () => {
+  const { workspace, schemaName } = await makeEmptyWorkspace()
+  const config = configFile(workspace)
+  const file = join(workspace, "src", `${schemaName}.schema.ts`)
+  try {
+    await execPostgres(`
+      create schema "${schemaName}";
+      create table "${schemaName}".teams (
+        id integer primary key, "pipe" integer
+      );
+      create table "${schemaName}".members (
+        team_id integer, "columns" integer, primary key (team_id, "columns"),
+        foreign key (team_id) references "${schemaName}".teams (id) deferrable initially deferred
+      );
+      alter table "${schemaName}".teams add constraint owner_fk
+        foreign key (id, "pipe") references "${schemaName}".members (team_id, "columns");
+      create table "${schemaName}".nodes (
+        tenant integer, id integer, parent_id integer, primary key (tenant, id),
+        foreign key (tenant, parent_id) references "${schemaName}".nodes (tenant, id) deferrable
+      );
+    `)
+    const pull = await runCli("pull", "--config", config)
+    expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
+    const pulled = await readFile(file, "utf8")
+    expect(pulled).toContain("owner_fk")
+    expect(pulled).toContain("table.columns.pipe")
+    expect(pulled).toContain("members.columns.columns")
+    expect(pulled).toContain("members_team_id_fkey")
+    expect(pulled).toContain("nodes_tenant_parent_id_fkey")
+    await Bun.$`bunx --no-install tsrs --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --module NodeNext ${file}`
+    await assertIdempotentPullPush(config)
+  } finally {
+    await dropSchema(schemaName)
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 30000)
+
 test("postgres cli pulls composite foreign keys into canonical source definitions", async () => {
   const { workspace, schemaName } = await makeSourceWorkspace(`
 import * as Pg from "effect-qb/postgres"
@@ -1958,7 +2032,8 @@ export { orgs, memberships }
     expect(pulledSchema).toContain(`ForeignKey.onUpdate("noAction")`)
     expect(pulledSchema).toContain(`Pg.ForeignKey.deferrable`)
     expect(pulledSchema).toContain(`Pg.ForeignKey.initiallyDeferred`)
-
+    await Bun.$`bunx --no-install tsrs --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --module NodeNext ${schemaFile(workspace)}`
+    await assertIdempotentPullPush(config)
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })
@@ -2087,18 +2162,28 @@ export class Sessions extends Table.Class<Sessions>("sessions", "__SCHEMA__")({
 
       create index "sessions_email_idx"
       on "${schemaName}"."sessions" ("email");
+
+      alter table "${schemaName}"."sessions"
+      add constraint sessions_id_email_key unique (id, email);
+
+      create table "${schemaName}".events (
+        session_id uuid, email text,
+        foreign key (session_id, email) references "${schemaName}".sessions (id, email)
+      );
     `)
 
     const pull = await runCli("pull", "--config", config)
     expect(pull.exitCode, pull.stdout + pull.stderr).toBe(0)
 
     const pulledSchema = await readSchema(workspace)
-    expect(pulledSchema).toContain(`class Sessions extends Table.Class<Sessions>("sessions", "${schemaName}")({`)
+    expect(pulledSchema).toContain(`class Sessions extends Table.Class<Sessions, "${schemaName}", "sessions">("sessions", "${schemaName}")({`)
     expect(pulledSchema).toContain(`lastSeenAt: Column.timestamp().pipe(`)
     expect(pulledSchema).toContain(`Column.timestamp().pipe(Column.nullable)`)
     expect(pulledSchema).toContain(`email: Column.text().pipe(Pg.Column.index({ name: "sessions_email_idx"`)
     expect(pulledSchema).toContain(`sessions_email_idx`)
-
+    expect(pulledSchema).toContain("() => [Sessions.columns.id, Sessions.columns.email]")
+    await Bun.$`bunx --no-install tsrs --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --module NodeNext ${schemaFile(workspace)}`
+    await assertIdempotentPullPush(config)
   } finally {
     await dropSchema(schemaName).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true })

@@ -67,7 +67,7 @@ test("citext rejects invalid type qualifiers and mismatched SQL operands", () =>
 test("generic comparisons keep citext spelling and still infer SQL nullability", () => {
   const users = Table.make("users", {
     email: Citext.column().pipe(Column.nullable),
-    display: Column.text()
+    display: Column.text().pipe(Column.exactStringEquality)
   })
   const select = Query.select({ email: users.email, display: users.display }).pipe(
     Query.from(users), Query.where(Query.eq(users.display, "Ada"))

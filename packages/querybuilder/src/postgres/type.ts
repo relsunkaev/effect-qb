@@ -1,4 +1,6 @@
 import * as Schema from "effect/Schema"
+import type { DatatypeFamilySpec, DatatypeKindSpec, RuntimeOfTag } from "../internal/datatypes/shape.js"
+import { runtimeSchemaForDbType } from "../internal/runtime/schema.js"
 import type * as Expression from "../internal/scalar.js"
 import type { ColumnDefinition } from "../internal/column-state.js"
 import type { StoredJson } from "../internal/json/storage.js"
@@ -9,15 +11,16 @@ import {
   postgresSpecificDatatypeKeys,
   type PostgresSpecificDatatypeKey
 } from "../internal/datatypes/matrix.js"
-import { postgresDatatypes } from "./datatypes/index.js"
+import { postgresDatatypes, postgresDatatypeFamilies, postgresDatatypeKinds } from "./datatypes/index.js"
 import type { PgType } from "./internal/routine.js"
 import { typeIdentifier } from "../internal/datatypes/postgres-type.js"
-import { validateIdentifier } from "./internal/schema-identifier.js"
+import { type IdentifierInput, type TypeNameInput, validateIdentifier } from "./internal/schema-identifier.js"
 
 type PostgresSpecificDatatypes = Pick<typeof postgresDatatypes, PostgresSpecificDatatypeKey>
 
 type PostgresTypeNamespace = PostgresSpecificDatatypes & {
   readonly define: typeof define
+  readonly checked: typeof checked
   readonly array: typeof array
   readonly range: typeof range
   readonly multirange: typeof multirange
@@ -95,7 +98,10 @@ const custom = <Kind extends string>(
 })
 
 /** A PostgreSQL type witness with its own scalar codec and column constructor. */
-export interface DefinedType<Name extends string, Codec extends Schema.Codec<unknown, unknown>>
+export type DefinedType<Name extends string, Codec extends Schema.Codec<unknown, unknown>, Extension extends string = string> =
+  DefinedTypeBase<Name, Codec> & (string extends Extension ? {} : { readonly extension: Extension })
+
+export interface DefinedTypeBase<Name extends string, Codec extends Schema.Codec<unknown, unknown>>
   extends Expression.DbType.Base<"postgres", Name>, StoredJson<Codec["Encoded"]> {
   readonly codec: Codec
   readonly extension?: string
@@ -107,12 +113,12 @@ export interface DefinedType<Name extends string, Codec extends Schema.Codec<unk
 const typeName = new RegExp(String.raw`^(${typeIdentifier})(?:\.(${typeIdentifier}))?$`)
 
 /** Use a PostgreSQL type name, optionally schema-qualified, with SQL quoting as needed. */
-const define = <const Name extends string, Codec extends Schema.Codec<unknown, unknown>>(options: {
-  readonly name: NonEmptyStringInput<Name>
+const define = <const Name extends string, Codec extends Schema.Codec<unknown, unknown>, const Extension extends string = string>(options: {
+  readonly name: TypeNameInput<Name>
   readonly schema: Codec
-  readonly extension?: string
+  readonly extension?: IdentifierInput<Extension>
   readonly driverValueMapping?: Expression.DriverValueMapping
-}): DefinedType<Name, Codec> => {
+}): DefinedType<Name, Codec, Extension> => {
   const parts = typeof options.name === "string" && typeName.exec(options.name)
   if (!parts) throw new TypeError("Expected a PostgreSQL type name or schema.type")
   for (const part of parts.slice(1)) {
@@ -122,14 +128,85 @@ const define = <const Name extends string, Codec extends Schema.Codec<unknown, u
   if (!Schema.isSchema(options.schema)) throw new TypeError("Expected a type codec")
   // The stored shape is a phantom on the witness so columns, casts and
   // routine results agree when PostgreSQL embeds a value in JSON.
-  return {
+  const witness = {
     dialect: "postgres",
     kind: options.name as Name,
     codec: options.schema,
     ...(options.extension === undefined ? {} : { extension: options.extension }),
     ...(options.driverValueMapping === undefined ? {} : { driverValueMapping: options.driverValueMapping }),
     column() { return customColumn(this.codec, this) }
-  } as DefinedType<Name, Codec>
+  } as DefinedTypeBase<Name, Codec>
+  return witness as DefinedType<Name, Codec, Extension>
+}
+
+type Storage = DatatypeKindSpec & DatatypeFamilySpec
+type Families = typeof postgresDatatypeFamilies
+type KnownKind = (typeof postgresDatatypeKinds)[keyof typeof postgresDatatypeKinds]
+type FamilyMetadata<D extends Storage, F extends string = D["family"]> = F extends keyof Families
+  ? { readonly compareGroup: Families[F]["compareGroup"] } & (F extends KnownKind["family"]
+    ? { readonly runtime: Extract<KnownKind, { family: F }>["runtime"] } : {})
+  : unknown
+
+// The database stores the encoded side of the application codec. The
+// driver's wire codec, if supplied, must decode to precisely that side.
+type Implicit<D> = D extends { readonly implicitTargets: readonly string[] } ? D["implicitTargets"][number] : never
+type Coherent<D extends Storage, Encoded, Wire> =
+  [Encoded] extends [RuntimeOfTag<D["runtime"]>]
+    ? [D, Implicit<D>] extends [FamilyMetadata<D>, D["castTargets"][number]]
+      ? [Wire] extends [undefined] ? unknown
+        : [Wire] extends [Schema.Codec<infer Stored, unknown>]
+          ? [Stored, Encoded] extends [Encoded, Stored] ? unknown : never
+          : never
+      : never
+    : never
+
+export type CheckedType<
+  Name extends string,
+  Codec extends Schema.Codec<unknown, unknown>,
+  Descriptor extends Storage,
+  Extension extends string = string,
+  Wire extends Schema.Codec<unknown, unknown> | undefined = Schema.Codec<unknown, unknown> | undefined
+> = DefinedType<Name, Codec, Extension> & Pick<Descriptor, keyof Storage> & { readonly wire: Wire }
+
+const wireMapping = (wire: Schema.Codec<unknown, unknown>, storedSchema?: Schema.Top): Expression.DriverValueMapping => {
+  const validate = storedSchema ? Schema.is(storedSchema) : () => true
+  const stored = (value: unknown) => {
+    if (!validate(value)) throw new TypeError("Unexpected PostgreSQL stored value")
+    return value
+  }
+  const decode = Schema.decodeUnknownSync(wire)
+  const encode = Schema.encodeUnknownSync(wire)
+  return {
+    fromDriver: value => stored(decode(value)),
+    toDriver: value => encode(stored(value))
+  }
+}
+
+/** Carry declared SQL operations through casts, predicates and column selection.
+ * A built-in witness such as Type.text() is also a valid storage contract. */
+const checked = <
+  const Name extends string, Codec extends Schema.Codec<unknown, unknown>, const Descriptor extends Storage,
+  const Extension extends string = string, Wire extends Schema.Codec<unknown, unknown> | undefined = undefined
+>(options: {
+  readonly name: TypeNameInput<Name>
+  readonly schema: Codec
+  readonly extension?: IdentifierInput<Extension>
+  readonly storage: Descriptor
+  readonly wire?: Wire
+} & NoInfer<Coherent<Descriptor, Codec["Encoded"], Wire>>): CheckedType<Name, Codec, Descriptor, Extension, Wire> => {
+  const { name, schema, extension, wire, storage } = options
+  if (wire !== undefined && !Schema.isSchema(wire)) throw new TypeError("Expected a wire codec")
+  const { family, runtime, compareGroup, castTargets, implicitTargets = [], traits } = storage
+  const known = Object.hasOwn(postgresDatatypeFamilies, family) ? postgresDatatypeFamilies[family as keyof Families] : undefined
+  const kinds = Object.values(postgresDatatypeKinds).filter(kind => kind.family === family)
+  const storedSchema = runtimeSchemaForDbType({ dialect: "postgres", kind: name, runtime })
+  if (!family || !compareGroup || (!storedSchema && runtime !== "unknown") ||
+      (known && compareGroup !== known.compareGroup) || (kinds.length && !kinds.some(kind => kind.runtime === runtime)) ||
+      !implicitTargets.every(target => castTargets.includes(target))) throw new TypeError("Inconsistent PostgreSQL storage descriptor")
+  const mapping = wire === undefined ? undefined : wireMapping(wire, storedSchema)
+  return Object.assign(define<Name, Codec, Extension>({ name, schema, extension, driverValueMapping: mapping }), {
+    family, runtime, compareGroup, castTargets, implicitTargets, traits, wire
+  }) as CheckedType<Name, Codec, Descriptor, Extension, Wire>
 }
 
 const driverValueMapping = <Db extends Expression.DbType.Any>(
@@ -151,5 +228,6 @@ export const type: PostgresTypeNamespace = {
   enum: enum_,
   custom,
   define,
+  checked,
   driverValueMapping
 }

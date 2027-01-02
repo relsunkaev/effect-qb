@@ -8,7 +8,7 @@ export const make = BaseTable.unique
 export const named = <const Name extends string>(
   name: BaseTable.NonEmptyStringInput<Name>
 ) =>
-  <Spec extends UniqueSpec, TableContext extends BaseTable.TableDefinition<any, any, any, "schema", any>>(
+  <Spec extends UniqueSpec, TableContext extends BaseTable.SchemaTableDefinition>(
     option: BaseTable.TableOption<Spec, TableContext>
   ): BaseTable.TableOption<Spec & { readonly name: Name }, TableContext> =>
     BaseTable.mapOption(option, (spec) => ({

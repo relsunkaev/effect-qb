@@ -1,9 +1,68 @@
 import type { Brand } from "effect/Brand"
+import type { IntegerInRange, IntegerOrder } from "../literal-number.js"
 import type * as Expression from "../scalar.js"
 import type * as ExpressionAst from "../expression-ast.js"
 import type { StoredJsonValueOf, StoredOf } from "./storage.js"
 import type * as JsonPath from "./path.js"
 import type { JsonPathUsageError } from "./errors.js"
+
+// Exact PostgreSQL path positions are signed int32. MySQL also supports
+// unsigned positions and last-relative offsets, SQLite accepts safe integers.
+type PositionRequirement<Index extends number | undefined> = Index extends number
+  ? IntegerInRange<JsonIndexNumber<Index>, -2147483648, 2147483647> extends true
+    ? never
+    : IntegerInRange<JsonIndexNumber<Index>, -4294967296, 4294967295> extends true
+      ? "jsonWideIndex" : "jsonLargeIndex"
+  : never
+
+type Negative<Index extends number> = `${Index}` extends `-${string}` ? true : false
+
+// Ordering between an absolute and a last-relative endpoint depends on
+// the array length. MySQL rejects reversed endpoints in the same direction.
+type SliceOrder<Start, End> = Start extends number ? End extends number
+  ? Negative<Start> extends Negative<End>
+    ? IntegerOrder<Start, End> extends 1 ? "jsonDescendingSlice" : never
+    : never
+  : never : never
+
+type PathRequirement<Segment> = 0 extends (1 & Segment) ? never
+  : Segment extends JsonPath.IndexSegment<infer Position> ? PositionRequirement<Position>
+  : Segment extends JsonPath.SliceSegment<infer Start, infer End>
+    ? "jsonSlice" | PositionRequirement<Start | End>
+      | SliceOrder<JsonIndexNumber<Extract<Start, number>>, JsonIndexNumber<Extract<End, number>>>
+  : Segment extends { readonly kind: "wildcard" } ? "jsonWildcard"
+  : Segment extends { readonly kind: "descend" } ? "jsonDescend"
+  : never
+
+type RecursivePath<Segments extends readonly unknown[]> =
+  Segments extends readonly [infer Head, ...infer Tail]
+    ? Head extends JsonPath.DescendSegment
+      ? Tail extends [] | [JsonPath.DescendSegment, ...unknown[]] ? "jsonUnboundedDescend" : RecursivePath<Tail>
+      : RecursivePath<Tail>
+    : never
+
+type PathRequirements<Segments extends readonly unknown[]> =
+  PathRequirement<Segments[number]> |
+  ([Extract<Segments[number], JsonPath.DescendSegment>] extends [never] ? never : RecursivePath<Segments>)
+
+type InsertRequirement<Segments, After> =
+  Segments extends readonly [...unknown[], infer Last]
+    ? Last extends JsonPath.IndexSegment ? After extends true ? "jsonInsertAfter" : "jsonInsertArrayIndex"
+      : never
+    : never
+
+/** Only this node's syntax. The plan traversal already visits its operands. */
+export type JsonRequirements<Node> =
+  Node extends { readonly segments: infer Segments extends readonly unknown[] }
+    ? PathRequirements<Segments>
+      | (Node extends { readonly kind: "jsonInsert"; readonly insertAfter: infer After }
+          ? InsertRequirement<Segments, After> : never)
+  : Node extends { readonly kind: "jsonPathExists"; readonly query: { readonly segments: infer Segments extends readonly unknown[] } }
+    ? PathRequirements<Segments>
+  : Node extends { readonly kind: "jsonStripNulls" | "jsonPathMatch" } ? Node["kind"]
+  : Node extends { readonly kind: "contains" | "containedBy"; readonly left: infer Left extends Expression.Any }
+    ? Expression.DbTypeOf<Left> extends Expression.DbType.Json<any, any> ? "jsonContainment" : never
+  : never
 
 export type JsonPrimitive = string | number | boolean | null
 
@@ -40,6 +99,23 @@ export type JsonLiteralInput = JsonPrimitive | readonly JsonLiteralInput[] | {
 
 type StripNull<Value> = Exclude<Value, null>
 
+// String and template index signatures admit an empty record. Only a
+// required, named property guarantees that inserting this key is a no-op.
+type RequiredKeys<Root> = keyof {
+  [K in keyof Root as {} extends Record<K, never> ? never
+    : {} extends Pick<Root, K> ? never : K]: Root[K]
+}
+
+// A branded string still addresses its underlying key or set of keys.
+type JsonKey<Key extends string> = Key extends Brand<any> ? Extract<Brand.Unbranded<Key>, string>
+  : keyof Key extends keyof string ? Key
+  : Key extends (infer K extends string) & Omit<Key, keyof string>
+    ? keyof K extends keyof string ? K : string
+    : string
+
+// Both reads and edits normalize the entire root before descending. Index
+// into that shape directly instead of rebuilding the subtree at every hop.
+// An optional member still contributes undefined when indexed in TypeScript.
 type KeyStep<
   Root,
   Key extends string,
@@ -49,9 +125,9 @@ type KeyStep<
   ? JsonPathUsageError<Operation, Root, JsonPath.KeySegment<Key>, "key segments cannot be applied to arrays">
   : Root extends object
     ? Key extends keyof Root
-      ? NormalizeJsonLiteral<Exclude<Root[Key], undefined>> |
-        (string extends keyof Root ? Missing : {} extends Pick<Root, Key> ? Missing : never)
-      : [keyof Root & Key] extends [never] ? Missing : NormalizeJsonLiteral<Root[keyof Root]> | Missing
+      ? Exclude<Root[Key], undefined> |
+        (Key extends RequiredKeys<Root> ? never : Missing)
+      : [keyof Root & Key] extends [never] ? Missing : Exclude<Root[keyof Root & Key], undefined> | Missing
     : JsonPathUsageError<Operation, Root, JsonPath.KeySegment<Key>, "key segments require an object-like json value">
 
 type TupleIndex<
@@ -182,9 +258,10 @@ type NumericIndex<I extends number> =
     ? keyof N extends keyof number ? N : number
     : number
 
-type Position<Segment> = Segment extends JsonPath.IndexSegment<infer I>
-  ? NumericIndex<I extends Brand<any> ? Extract<Brand.Unbranded<I>, number> : I>
-  : never
+export type JsonIndexNumber<I extends number> =
+  NumericIndex<I extends Brand<any> ? Extract<Brand.Unbranded<I>, number> : I>
+
+type Position<Segment> = Segment extends JsonPath.IndexSegment<infer I> ? JsonIndexNumber<I> : never
 
 type IndexStep<
   Root,
@@ -195,9 +272,9 @@ type IndexStep<
   // A dynamic index can select any position or miss the tuple. Distribute
   // literal unions before lookup so each position, including a miss, survives.
   ? number extends Root["length"] | Index
-    ? NormalizeJsonLiteral<Root[number]> | Missing
+    ? Root[number] | Missing
     : Index extends number
-      ? NormalizeJsonLiteral<TupleIndexAt<Root, Index>> | (TupleIndexAt<Root, Index> extends never ? Missing : never)
+      ? TupleIndexAt<Root, Index> | (TupleIndexAt<Root, Index> extends never ? Missing : never)
       : never
   : JsonPathUsageError<Operation, Root, JsonPath.IndexSegment<Index>, "index segments require an array-like json value">
 
@@ -207,10 +284,41 @@ type StepValue<
   Operation extends string,
   Missing = null
 > = Segment extends JsonPath.KeySegment<infer Key extends string>
-  ? KeyStep<Root, Key, Operation, Missing>
+  ? KeyStep<Root, JsonKey<Key>, Operation, Missing>
   : Segment extends JsonPath.IndexSegment
     ? IndexStep<Root, Position<Segment>, Operation, Missing>
-    : NormalizeJsonLiteral<Root> | Missing
+    : Root | Missing
+
+// An edited named property can coexist with a record index signature only
+// when that signature also accepts its new value. Retain explicit siblings.
+type WriteKey<Root, Key extends string, Value> = {
+  readonly [K in keyof Root as K extends Key ? never : K]: Key extends K ? Root[K] | Value : Root[K]
+} & { readonly [K in Key]: Value }
+
+// A dynamic key might leave every known member alone. Insertion additionally
+// preserves any member that is guaranteed to be present.
+type WriteDynamicKey<Root, Key extends string, Value, Insert extends boolean> = {
+  readonly [K in keyof Root]: [K & Key] extends [never] ? Root[K]
+    : Insert extends true ? K extends RequiredKeys<Root> ? Root[K] : Root[K] | Value
+    : Root[K] | Value
+} & { readonly [K in Key]: Exclude<Root[keyof Root & Key], undefined> | Value }
+
+type EditKey<Root, Key extends string, Value, Insert extends boolean> =
+  Key extends unknown
+    ? {} extends Record<Key, never> ? WriteDynamicKey<Root, Key, Value, Insert>
+      : Insert extends false ? WriteKey<Root, Key, Value>
+      : Key extends RequiredKeys<Root> ? Root
+      : WriteKey<Root, Key, (Key extends keyof Root ? Exclude<Root[Key], undefined> : never) | Value>
+    : never
+
+type DeleteKey<Root, Key extends string> = Key extends unknown
+  ? {} extends Record<Key, never>
+    // Only matching named properties become optional. An index signature
+    // already permits missing entries and must not acquire undefined values.
+    ? { readonly [K in keyof Root as K extends Key & RequiredKeys<Root> ? never : K]: Root[K] }
+      & { readonly [K in keyof Root as K extends Key & RequiredKeys<Root> ? K : never]?: Root[K] }
+    : { readonly [K in keyof Root as K extends Key ? never : K]: Root[K] }
+  : never
 
 type StepSet<
   Root,
@@ -222,9 +330,7 @@ type StepSet<
   ? Root extends readonly unknown[]
     ? JsonPathUsageError<Operation, Root, Segment, "key segments cannot update arrays">
     : Root extends object
-      ? Omit<Root, Key> & {
-          readonly [K in Key]: NormalizeJsonLiteral<Next>
-        }
+      ? EditKey<Root, JsonKey<Key>, NormalizeJsonLiteral<Next>, false>
       : JsonPathUsageError<Operation, Root, Segment, "key segments require an object-like json value">
   : Segment extends JsonPath.IndexSegment
     ? Root extends readonly unknown[]
@@ -243,7 +349,7 @@ type StepDelete<
   ? Root extends readonly unknown[]
     ? JsonPathUsageError<Operation, Root, Segment, "key segments cannot delete from arrays">
     : Root extends object
-      ? Omit<Root, Key>
+      ? DeleteKey<Root, JsonKey<Key>>
       : JsonPathUsageError<Operation, Root, Segment, "key segments require an object-like json value">
   : Segment extends JsonPath.IndexSegment
     ? Root extends readonly unknown[]
@@ -270,11 +376,7 @@ type StepInsert<
     ? Root extends readonly unknown[]
       ? JsonPathUsageError<Operation, Root, Segment, "key segments cannot insert into arrays">
       : Root extends object
-        ? Key extends keyof Root
-          ? Root
-          : Root & {
-              readonly [K in Key]: NormalizeJsonLiteral<Next>
-            }
+        ? EditKey<Root, JsonKey<Key>, NormalizeJsonLiteral<Next>, true>
         : JsonPathUsageError<Operation, Root, Segment, "key segments require an object-like json value">
     : JsonPathUsageError<Operation, Root, Segment, "mutation paths require exact key/index segments">
 
@@ -382,7 +484,7 @@ type StripNullsObject<ObjectType extends object> = (
       ? null extends NormalizeJsonLiteral<Exclude<ObjectType[Key], undefined>>
         ? never
         : Key
-      : never]-?: JsonStripNullsResult<Exclude<ObjectType[Key], null>>
+      : never]: JsonStripNullsResult<Exclude<ObjectType[Key], null>>
   } & {
     readonly [Key in keyof ObjectType as Key extends string
       ? null extends NormalizeJsonLiteral<Exclude<ObjectType[Key], undefined>>
@@ -436,6 +538,7 @@ type JsonLengthResultOfNormalized<Value> =
       null
 
 export type JsonLengthResult<Value> =
+  unknown extends Value ? number | null :
   [NormalizeJsonLiteral<Value>] extends [never]
     ? null
     : NormalizeJsonLiteral<Value> extends infer Normalized

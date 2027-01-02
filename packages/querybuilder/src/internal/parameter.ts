@@ -1,5 +1,6 @@
 import type { QueryAnalysis } from "./query/analysis.js"
 
+declare const OwnerId: unique symbol
 const ParameterId: unique symbol = Symbol.for("effect-qb/Parameter")
 const TemplateId: unique symbol = Symbol("effect-qb/Template")
 
@@ -10,7 +11,8 @@ export interface UnboundPlan<Parameterized extends boolean = true> {
 }
 
 /** An identity scoped to one statement. Names are never interpolated in SQL. */
-export interface ParameterMarker<Name extends string = string> {
+export interface ParameterMarker<Name extends string = string, Owner = unknown> {
+  readonly [OwnerId]?: Owner
   readonly [ParameterId]: symbol
   readonly name: Name
   readonly jsonValue?: true

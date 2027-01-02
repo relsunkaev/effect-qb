@@ -1,6 +1,7 @@
 import type { Pipeable } from "effect/Pipeable"
 import type * as Schema from "effect/Schema"
 import type { RuntimeOfDbType as RuntimeOfDbTypeLookup } from "./datatypes/lookup.js"
+import type { portableDatatypeFamilies, portableDatatypeKinds, PortableDatatypeKind } from "./datatypes/matrix.js"
 import type { DatatypeTraits, RuntimeTag } from "./datatypes/shape.js"
 
 export type {
@@ -51,12 +52,22 @@ export declare namespace DbType {
     readonly family?: string
     readonly runtime?: RuntimeTag
     readonly compareGroup?: string
-    /** False when equal strings can have different spellings, as with citext. */
+    /** True only when SQL equality guarantees identical spelling. False for types such as citext. */
     readonly exactStringEquality?: boolean
     readonly castTargets?: readonly string[]
     readonly implicitTargets?: readonly string[]
     readonly traits?: DatatypeTraits
     readonly driverValueMapping?: DriverValueMapping
+  }
+
+  /** The standard properties of a built-in scalar type. */
+  export interface Standard<Kind extends PortableDatatypeKind> extends Base<"standard", Kind> {
+    readonly family: (typeof portableDatatypeKinds)[Kind]["family"]
+    readonly runtime: (typeof portableDatatypeKinds)[Kind]["runtime"]
+    readonly compareGroup: (typeof portableDatatypeFamilies)[this["family"]]["compareGroup"]
+    readonly castTargets: (typeof portableDatatypeFamilies)[this["family"]]["castTargets"]
+    readonly implicitTargets: readonly []
+    readonly traits: (typeof portableDatatypeFamilies)[this["family"]]["traits"]
   }
 
   /** JSON-like database type. */
@@ -207,6 +218,8 @@ export type DbTypeOf<Value extends Any> = Value[typeof TypeId]["dbType"]
 export type NullabilityOf<Value extends Any> = Value[typeof TypeId]["nullability"]
 /** Extracts an expression's kind. */
 export type KindOf<Value extends Any> = Value[typeof TypeId]["kind"]
+/** Read a known column pair directly, without distributing over its operand union. */
+export type ColumnDependencies<Value extends Any> = Value[typeof DependenciesTypeId] & string
 /** Extracts an expression's source dependency union. */
 export type DependenciesOf<Value extends Any> =
   Value extends unknown ? Value[typeof DependenciesTypeId] & string : never

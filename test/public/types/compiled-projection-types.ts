@@ -85,7 +85,7 @@ const events = Table.make("events", {
   payload: Column.json(Schema.Union([
     Schema.Struct({ kind: Schema.Literal("created"), id: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("deleted"), reason: Schema.String })
-  ]))
+  ])).pipe(Column.exactStringEquality)
 })
 const kind = events.payload.kind.pipe(Json.text)
 const byStoredAmount = Query.select({ data: children.payload }).pipe(
@@ -93,7 +93,7 @@ const byStoredAmount = Query.select({ data: children.payload }).pipe(
 )
 type DecodedAmount = Expect<Equal<Query.ResultRow<typeof byStoredAmount>["data"], { readonly amount: number }>>
 const twoShapes = Table.make("two_shapes", {
-  data: Column.json(Schema.Struct({ amount: Schema.NumberFromString, kind: Schema.String }))
+  data: Column.json(Schema.Struct({ amount: Schema.NumberFromString, kind: Schema.String })).pipe(Column.exactStringEquality)
 })
 const byAmount = Query.select({ data: twoShapes.data }).pipe(
   Query.from(twoShapes),

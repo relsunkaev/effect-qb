@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Column, Query, Table } from "#standard"
 import { analyzeFormula, formulaOfExpression, predicateKeyOfExpression } from "#internal/predicate/runtime.ts"
 
-const { label } = Table.make("items", { label: Column.text().pipe(Column.nullable) })
+const { label } = Table.make("items", { label: Column.text().pipe(Column.nullable, Column.exactStringEquality) })
 const key = predicateKeyOfExpression(label)!
 
 test("alternative branches combine allowed literals but only retain shared exclusions", () => {

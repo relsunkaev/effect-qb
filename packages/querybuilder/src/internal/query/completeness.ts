@@ -7,7 +7,6 @@ export const incompleteInsert = ({ id, ast }: QueryScope): QueryAnalysis["incomp
   if (ast.kind !== "insert" && !ast.merge?.whenNotMatched) return
   const target = ast.into ?? ast.target
   if (!target) return
-  Table.assertWritable(target.source)
   const fields = (target.source as Table.AnyTable)[Table.TypeId].fields
   const values = ast.values ?? ast.merge?.whenNotMatched?.values
   const names = Object.keys(fields)
@@ -22,9 +21,12 @@ export const incompleteInsert = ({ id, ast }: QueryScope): QueryAnalysis["incomp
 }
 
 /** Check only the assembled query, so a nested expression can still bind an outer source. */
-export const assertComplete = (analysis: Pick<QueryAnalysis, "dependencies" | "incompleteInsert">): void => {
+export const assertComplete = (analysis: Pick<QueryAnalysis, "dependencies" | "incompleteInsert" | "nullableObjectKey">): void => {
   const missing = analysis.incompleteInsert
   if (missing) throw new Error(`Missing required insert columns for '${missing.table}': ${missing.columns.join(", ")}`)
+  if (analysis.nullableObjectKey) {
+    throw new Error(`${analysis.nullableObjectKey} requires a non-null key after joins. Exclude NULL keys with WHERE or FILTER.`)
+  }
   // Query.column is an explicitly unqualified SQL name, including in DDL expressions.
   const unresolved = analysis.dependencies.find(({ source, sourceScope }) => source !== "" && sourceScope === undefined)
   if (unresolved) throw new Error(`Unbound source '${unresolved.source}' for column '${unresolved.column}'`)
