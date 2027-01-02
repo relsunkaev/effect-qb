@@ -453,7 +453,7 @@ export type JoinPlan<
   Source extends { readonly kind: "lateral"; readonly columns: infer Columns }
     ? Source & { readonly [ClauseTableTypeId]: CoreQuery.LateralWitnessKeys<Columns, PlanValue> }
     : Source,
-  DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>>
+  Predicate extends Expression.Any ? Predicate : DialectAsExpression<Predicate, Dialect, TextDb, NumericDb, BoolDb, TimestampDb, NullDb>>>
 
 export type JoinApi<
   Dialect extends string,

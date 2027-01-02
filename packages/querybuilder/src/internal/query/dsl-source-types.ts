@@ -970,26 +970,26 @@ type SameOperand<A, B> = [A, B] extends [B, A] ? true : false
 // Distribute over the operands first. Read each node once and check it as
 // a whole so alternative table identities cannot match independently.
 type Matches<Input extends ColumnOperand, Columns, S extends SourceBinding> = Input extends unknown
-  ? MatchesColumn<Input, Columns, S, Input[typeof ExpressionAst.TypeId]>
+  ? Input[typeof ExpressionAst.TypeId]["tableName"] extends S["name"]
+    ? [Columns] extends [readonly unknown[]]
+      ? MatchesAlias<Input, Columns, S, Input[typeof ExpressionAst.TypeId]>
+      : SameOperand<Input, Columns[keyof Columns & Input[typeof ExpressionAst.TypeId]["columnName"]]>
+    : true
   : never
 
-type MatchesColumn<
+type MatchesAlias<
   Input extends ColumnOperand,
   Columns,
   S extends SourceBinding,
   Node extends ExpressionAst.ColumnNode
-> = Node["tableName"] extends S["name"]
-  ? [Columns] extends [readonly unknown[]]
-    ? Input extends Expression.Any
-      ? [Node] extends [ExpressionAst.ColumnNode<S["name"], infer Key, S["schemaName"] & (string | undefined), S["baseName"] & string>]
-        ? [Node] extends [{ readonly owner: symbol }] ? false
-          : Extract<Columns, readonly [Key, ...unknown[]]> extends Signature<Key, Input>
-            ? Signature<Key, Input> extends Columns ? true : false
-          : false
+> = Input extends Expression.Any
+  ? [Node] extends [ExpressionAst.ColumnNode<S["name"], infer Key, S["schemaName"] & (string | undefined), S["baseName"] & string>]
+    ? [Node] extends [{ readonly owner: symbol }] ? false
+      : Extract<Columns, readonly [Key, ...unknown[]]> extends Signature<Key, Input>
+        ? Signature<Key, Input> extends Columns ? true : false
         : false
-      : false
-    : SameOperand<Input, Columns[keyof Columns & Node["columnName"]]>
-  : true
+    : false
+  : false
 
 export type JoinIssue<P, S> = S extends SourceBinding
   ? S extends { readonly columns: unknown }
