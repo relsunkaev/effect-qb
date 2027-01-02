@@ -11,24 +11,6 @@ const defaultIndexName = (
   unique: boolean
 ): string => `${tableName}_${columns.join("_")}_${unique ? "uniq" : "idx"}`
 
-export const renderTransactionIsolationLevel = (
-  isolationLevel: unknown
-): string => {
-  if (isolationLevel === undefined) {
-    return ""
-  }
-  return `isolation level ${isolationLevel as string}`
-}
-
-export const expectDdlClauseKind = <
-  Ddl extends { readonly kind: string },
-  Kind extends Ddl["kind"]
->(
-  ddl: Ddl | undefined,
-  _kind: Kind
-): Extract<Ddl, { readonly kind: Kind }> =>
-  ddl as Extract<Ddl, { readonly kind: Kind }>
-
 export const expectTruncateClause = <
   Truncate extends { readonly kind: string }
 >(
@@ -38,13 +20,6 @@ export const expectTruncateClause = <
 
 export const normalizeStatementFlag = (value: unknown): boolean =>
   (value as boolean | undefined) ?? false
-
-export const normalizeStatementIdentifier = (
-  _apiName: string,
-  _identifierName: string,
-  value: unknown
-): string =>
-  value as string
 
 const control = (transaction: TransactionClause) => makeRuntimePlan({
   selection: {}, required: [], available: {}, dialect: "standard"

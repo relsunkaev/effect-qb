@@ -5,7 +5,7 @@ import { renderJsonDocument, unsupportedJsonFeature, extractJsonBase, isJsonPath
 import { renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
 import { expressionDriverContext, renderAggregate, renderWindow, numericOperators, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderBinaryExpression } from "./common-expression.js"
-import { renderPhysicalTable, casingForTable, casedTableReferenceName, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
+import { renderPhysicalTable, casedTableReferenceName, quoteColumn, stateWithTableCasing } from "./source-context.js"
 import { isArray } from "../datatypes/guards.js"
 
 import { isExpressionValue } from "../query/is-expression.js"
@@ -19,7 +19,8 @@ import { renderPortableDatatypeCastType, renderPortableDatatypeDdlType } from ".
 import * as ExpressionAst from "../expression-ast.js"
 import type * as JsonPath from "../json/path.js"
 import { expectConflictClause } from "../query/mutations.js"
-import { expectDdlClauseKind, normalizeStatementFlag, normalizeStatementIdentifier } from "../query/statements.js"
+import { renderDefinition } from "./definition.js"
+import { renderTransactionClause } from "./transaction.js"
 import {
   isJsonDbType,
   renderJsonSelectSql,
@@ -27,7 +28,7 @@ import {
 } from "../runtime/driver-value-mapping.js"
 import type { Projection } from "../projections.js"
 import * as SchemaExpression from "../schema-expression-value.js"
-import { renderReferentialAction, validateOptions, type DdlExpressionLike, type TableOptionSpec } from "../table-options.js"
+import type { DdlExpressionLike } from "../table-options.js"
 import * as Casing from "../casing.js"
 
 const renderDbType = (
@@ -158,93 +159,6 @@ const renderColumnDefinition = (
     clauses.push("not null")
   }
   return clauses.join(" ")
-}
-
-const renderCreateTableSql = (
-  targetSource: QueryAst.FromClause,
-  state: RenderState,
-  dialect: SqlDialect,
-  ifNotExists: unknown
-): string => {
-  const normalizedIfNotExists = normalizeStatementFlag(ifNotExists)
-  const table = targetSource.source as Table.AnyTable
-  const tableCasing = casingForTable(table, state)
-  const fields = table[Table.TypeId].fields
-  const definitions = Object.entries(fields).map(([columnName, column]) =>
-    renderColumnDefinition(dialect, state, columnName, column, targetSource.tableName, tableCasing)
-  )
-  const options = table[Table.OptionsSymbol] as unknown
-  const tableOptions = (Array.isArray(options) ? options : [options]) as readonly TableOptionSpec[]
-  validateOptions(table[Table.TypeId].name, fields, tableOptions, tableCasing)
-  for (const option of tableOptions) {
-    if (typeof option !== "object" || option === null || !("kind" in option)) {
-      continue
-    }
-    switch (option.kind) {
-      case "primaryKey":
-        if (option.deferrable || option.initiallyDeferred) {
-          throw new Error("Unsupported sqlite primary key constraint options")
-        }
-        definitions.push(`${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}primary key (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`)
-        break
-      case "unique":
-        if (option.nullsNotDistinct || option.deferrable || option.initiallyDeferred) {
-          throw new Error("Unsupported sqlite unique constraint options")
-        }
-        definitions.push(`${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}unique (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`)
-        break
-      case "foreignKey": {
-        const reference = typeof option.references === "function"
-          ? option.references()
-          : option.references
-        definitions.push(
-          `${option.name ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} ` : ""}foreign key (${option.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")}) references ${renderReferenceTable(reference, state, dialect)} (${reference.columns.map((column) => quoteReferenceColumn(column, reference, state, dialect)).join(", ")})${option.onDelete !== undefined ? ` on delete ${renderReferentialAction(option.onDelete)}` : ""}${option.onUpdate !== undefined ? ` on update ${renderReferentialAction(option.onUpdate)}` : ""}${option.deferrable ? ` deferrable${option.initiallyDeferred ? " initially deferred" : ""}` : ""}`
-        )
-        break
-      }
-      case "check":
-        if (option.noInherit) {
-          throw new Error("Unsupported sqlite check constraint options")
-        }
-        definitions.push(
-          `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} check (${renderDdlExpression(option.predicate, { ...state, casing: tableCasing, rowLocalColumns: true }, dialect)})`
-        )
-        break
-      case "index":
-        break
-      default:
-        throw new Error("Unsupported table option kind")
-    }
-  }
-  return `create table${normalizedIfNotExists ? " if not exists" : ""} ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)} (${definitions.join(", ")})`
-}
-
-const renderCreateIndexSql = (
-  targetSource: QueryAst.FromClause,
-  ddl: Extract<QueryAst.DdlClause, { readonly kind: "createIndex" }>,
-  state: RenderState,
-  dialect: SqlDialect
-): string => {
-  const unique = normalizeStatementFlag(ddl.unique)
-  const ifNotExists = normalizeStatementFlag(ddl.ifNotExists)
-  const name = normalizeStatementIdentifier("createIndex", "option 'name'", ddl.name)
-  const maybeIfNotExists = ifNotExists ? " if not exists" : ""
-  const table = targetSource.source as Table.AnyTable
-  const tableCasing = casingForTable(table, state)
-  return `create${unique ? " unique" : ""} index${maybeIfNotExists} ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSourceReference(targetSource.source, targetSource.tableName, targetSource.baseTableName, state, dialect)} (${ddl.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`
-}
-
-const renderDropIndexSql = (
-  targetSource: QueryAst.FromClause,
-  ddl: Extract<QueryAst.DdlClause, { readonly kind: "dropIndex" }>,
-  state: RenderState,
-  dialect: SqlDialect
-): string => {
-  const ifExists = normalizeStatementFlag(ddl.ifExists)
-  const name = normalizeStatementIdentifier("dropIndex", "option 'name'", ddl.name)
-  const table = targetSource.source as Table.AnyTable
-  const tableCasing = casingForTable(table, state)
-  return `drop index${ifExists ? " if exists" : ""} ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))}`
 }
 
 const renderSqliteJsonIndex = (index: number): string =>
@@ -598,34 +512,6 @@ const renderJoinPredicatesForMutation = (
       : [renderExpression(join.on, state, dialect)]
   )
 
-const renderTransactionClause = (
-  clause: QueryAst.TransactionClause,
-  dialect: SqlDialect
-): string => {
-  switch (clause.kind) {
-    case "transaction": {
-      if (clause.readOnly !== undefined) {
-        normalizeStatementFlag(clause.readOnly)
-      }
-      if (clause.isolationLevel !== undefined || clause.readOnly !== undefined) {
-        throw new Error("Unsupported sqlite transaction options")
-      }
-      return "begin"
-    }
-    case "commit":
-      return "commit"
-    case "rollback":
-      return "rollback"
-    case "savepoint":
-      return `savepoint ${dialect.quoteIdentifier(normalizeStatementIdentifier("savepoint", "name", clause.name))}`
-    case "rollbackTo":
-      return `rollback to savepoint ${dialect.quoteIdentifier(normalizeStatementIdentifier("rollbackTo", "name", clause.name))}`
-    case "releaseSavepoint":
-      return `release savepoint ${dialect.quoteIdentifier(normalizeStatementIdentifier("releaseSavepoint", "name", clause.name))}`
-  }
-  return "begin"
-}
-
 export const renderQueryAst = /*#__PURE__*/ scopedQuery((ast, state, dialect) => {
   let sql = ""
   let projections: readonly Projection[] = []
@@ -750,49 +636,17 @@ export const renderQueryAst = /*#__PURE__*/ scopedQuery((ast, state, dialect) =>
     case "rollback":
     case "savepoint":
     case "rollbackTo":
-    case "releaseSavepoint": {
+    case "releaseSavepoint":
       sql = renderTransactionClause(ast.transaction!, dialect)
       break
-    }
-    case "createTable": {
-      const createTableAst = ast as QueryAst.Ast<Record<string, unknown>, any, "createTable">
-      const ddl = expectDdlClauseKind(createTableAst.ddl, "createTable")
-      sql = renderCreateTableSql(createTableAst.target!, state, dialect, ddl.ifNotExists)
+    case "createTable":
+    case "dropTable":
+    case "createIndex":
+    case "dropIndex":
+      sql = renderDefinition(ast, state, dialect, renderColumnDefinition, renderDdlExpression)
       break
-    }
-    case "dropTable": {
-      const dropTableAst = ast as QueryAst.Ast<Record<string, unknown>, any, "dropTable">
-      const ddl = expectDdlClauseKind(dropTableAst.ddl, "dropTable")
-      const ifExists = normalizeStatementFlag(ddl.ifExists)
-      sql = `drop table${ifExists ? " if exists" : ""} ${renderSourceReference(dropTableAst.target!.source, dropTableAst.target!.tableName, dropTableAst.target!.baseTableName, state, dialect)}`
-      break
-    }
-    case "createIndex": {
-      const createIndexAst = ast as QueryAst.Ast<Record<string, unknown>, any, "createIndex">
-      sql = renderCreateIndexSql(
-        createIndexAst.target!,
-        expectDdlClauseKind(createIndexAst.ddl, "createIndex"),
-        state,
-        dialect
-      )
-      break
-    }
-    case "dropIndex": {
-      const dropIndexAst = ast as QueryAst.Ast<Record<string, unknown>, any, "dropIndex">
-      sql = renderDropIndexSql(
-        dropIndexAst.target!,
-        expectDdlClauseKind(dropIndexAst.ddl, "dropIndex"),
-        state,
-        dialect
-      )
-      break
-    }
-    default: {
-      if (ast.transaction !== undefined) {
-        sql = renderTransactionClause(ast.transaction, dialect)
-      }
-      break
-    }
+    default:
+      if (ast.transaction !== undefined) sql = renderTransactionClause(ast.transaction, dialect)
   }
 
   return { sql, projections }

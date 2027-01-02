@@ -3,7 +3,7 @@ import { renderJsonDocument, unsupportedJsonFeature, extractJsonBase, isJsonPath
 import { renderProjectedExpression, renderSelectClauses, renderSelectionList, renderSetQuery, renderInsertSource, validateGrouping } from "./common-query.js"
 import { renderNestedQuery, scopedQuery, withConflictAlias } from "./query-scope.js"
 import { isJsonb, renderBinaryExpression, isJsonExpression, expressionDriverContext, renderAggregate, renderWindow, numericOperators, comparisonOperators, renderFilter, renderCommonExpression, expectValueExpression, expectBinaryExpressions, renderSubqueryExpressionPlan } from "./common-expression.js"
-import { renderPhysicalTable, casingForTable, quoteColumn, stateWithTableCasing, renderReferenceTable, quoteReferenceColumn } from "./source-context.js"
+import { renderPhysicalTable, quoteColumn, stateWithTableCasing } from "./source-context.js"
 import { isDomain, isArray, hasSubtype } from "../datatypes/guards.js"
 
 import { isExpressionValue } from "../query/is-expression.js"
@@ -20,7 +20,9 @@ import * as ExpressionAst from "../expression-ast.js"
 import type * as JsonPath from "../json/path.js"
 import { renderSelectLockMode } from "../query/modifiers.js"
 import { conflictConstraintName, expectConflictClause } from "../query/mutations.js"
-import { expectDdlClauseKind, expectTruncateClause, normalizeStatementFlag, normalizeStatementIdentifier, renderTransactionIsolationLevel } from "../query/statements.js"
+import { expectTruncateClause } from "../query/statements.js"
+import { renderDefinition } from "./definition.js"
+import { renderTransactionClause } from "./transaction.js"
 import {
   postgresMappedArrayElement,
   type PostgresArrayMapping,
@@ -31,23 +33,13 @@ import {
 import { groupingKeyOfExpression } from "../grouping-key.js"
 import { expressionChildren, expressionNode } from "../query/visitor.js"
 import * as SchemaExpression from "../schema-expression-value.js"
-import { renderReferentialAction, validateOptions, type DdlExpressionLike, type TableOptionSpec } from "../table-options.js"
+import type { DdlExpressionLike } from "../table-options.js"
 import * as Casing from "../casing.js"
 
 const renderCastType = (dialect: SqlDialect, dbType: Expression.DbType.Any): string =>
   dialect.name === "postgres" && dbType && isArray(dbType)
     ? postgresColumnType(dbType)
     : renderDbTypeName(renderPortableDatatypeCastType(dialect.name, dbType?.kind) ?? dbType?.kind)
-
-const casedSchemaName = (
-  table: Table.AnyTable,
-  state: RenderState
-): string | undefined => {
-  const schemaName = table[Table.TypeId].schemaName
-  return schemaName === undefined
-    ? undefined
-    : Casing.applyCategory(casingForTable(table, state), "schemas", schemaName)
-}
 
 const renderPostgresDdlString = (value: string, state: RenderState): string => {
   const escaped = sqlText(value).replaceAll("'", "''")
@@ -139,125 +131,6 @@ const renderColumnDefinition = (
     clauses.push("not null")
   }
   return clauses.join(" ")
-}
-
-const renderCreateTableSql = (
-  targetSource: QueryAst.FromClause,
-  state: RenderState,
-  dialect: SqlDialect,
-  ifNotExists: unknown
-): string => {
-  const normalizedIfNotExists = normalizeStatementFlag(ifNotExists)
-  if (dialect.name !== "postgres" && normalizedIfNotExists) {
-    throw new Error(`Unsupported ${dialect.name} create table options`)
-  }
-  const table = targetSource.source as Table.AnyTable
-  const tableCasing = casingForTable(table, state)
-  const fields = table[Table.TypeId].fields
-  const definitions = Object.entries(fields).map(([columnName, column]) =>
-    renderColumnDefinition(dialect, state, columnName, column, targetSource.tableName, tableCasing)
-  )
-  const options = table[Table.OptionsSymbol] as unknown
-  const tableOptions = (Array.isArray(options) ? options : [options]) as readonly TableOptionSpec[]
-  validateOptions(table[Table.TypeId].name, fields, tableOptions, tableCasing)
-  for (const option of tableOptions) {
-    if (typeof option !== "object" || option === null || !("kind" in option)) {
-      continue
-    }
-    switch (option.kind) {
-      case "primaryKey":
-      case "unique":
-      case "foreignKey": {
-        const kind = { primaryKey: "primary key", unique: "unique", foreignKey: "foreign key" }[option.kind]
-        const nullsNotDistinct = option.kind === "unique" && option.nullsNotDistinct
-        if (dialect.name !== "postgres" && (nullsNotDistinct || option.deferrable || option.initiallyDeferred)) {
-          throw new Error(`Unsupported ${dialect.name} ${kind} constraint options`)
-        }
-        const foreignKey = option.kind === "foreignKey" ? {
-          reference: typeof option.references === "function" ? option.references() : option.references,
-          actions: option
-        } : undefined
-        const name = option.name
-          ? `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} `
-          : ""
-        const columns = option.columns.map(column => quoteColumn(column, state, dialect, targetSource.tableName))
-        let constraint = `${name}${kind}${nullsNotDistinct ? " nulls not distinct" : ""} (${columns.join(", ")})`
-        if (foreignKey) {
-          const { reference, actions } = foreignKey
-          const tableName = renderReferenceTable(reference, state, dialect)
-          const targets = reference.columns.map(column => quoteReferenceColumn(column, reference, state, dialect))
-          constraint += ` references ${tableName} (${targets.join(", ")})`
-          if (actions.onDelete !== undefined) constraint += ` on delete ${renderReferentialAction(actions.onDelete)}`
-          if (actions.onUpdate !== undefined) constraint += ` on update ${renderReferentialAction(actions.onUpdate)}`
-        }
-        if (option.deferrable) constraint += option.initiallyDeferred ? " deferrable initially deferred" : " deferrable"
-        definitions.push(constraint)
-        break
-      }
-      case "check":
-        if (dialect.name !== "postgres" && option.noInherit) {
-          throw new Error(`Unsupported ${dialect.name} check constraint options`)
-        }
-        definitions.push(
-          `constraint ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "constraints", option.name))} check (${renderDdlExpression(option.predicate, { ...state, casing: tableCasing, rowLocalColumns: true }, dialect)})${option.noInherit ? " no inherit" : ""}`
-        )
-        break
-      case "index":
-        break
-      default:
-        throw new Error("Unsupported table option kind")
-    }
-  }
-  return `create table${normalizedIfNotExists ? " if not exists" : ""} ${renderSource(targetSource, state, dialect)} (${definitions.join(", ")})`
-}
-
-const renderCreateIndexSql = (
-  targetSource: QueryAst.FromClause,
-  ddl: Extract<QueryAst.DdlClause, { readonly kind: "createIndex" }>,
-  state: RenderState,
-  dialect: SqlDialect
-): string => {
-  const unique = normalizeStatementFlag(ddl.unique)
-  const ifNotExists = normalizeStatementFlag(ddl.ifNotExists)
-  const name = normalizeStatementIdentifier("createIndex", "option 'name'", ddl.name)
-  if (dialect.name !== "postgres" && ifNotExists) {
-    throw new Error(`Unsupported ${dialect.name} create index options`)
-  }
-  const maybeIfNotExists = dialect.name === "postgres" && ifNotExists ? " if not exists" : ""
-  const table = targetSource.source as Table.AnyTable
-  const tableCasing = casingForTable(table, state)
-  return `create${unique ? " unique" : ""} index${maybeIfNotExists} ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSource(targetSource, state, dialect)} (${ddl.columns.map((column) => quoteColumn(column, state, dialect, targetSource.tableName)).join(", ")})`
-}
-
-const renderDropIndexSql = (
-  targetSource: QueryAst.FromClause,
-  ddl: Extract<QueryAst.DdlClause, { readonly kind: "dropIndex" }>,
-  state: RenderState,
-  dialect: SqlDialect
-): string => {
-  const ifExists = normalizeStatementFlag(ddl.ifExists)
-  const name = normalizeStatementIdentifier("dropIndex", "option 'name'", ddl.name)
-  if (dialect.name !== "postgres" && ifExists) {
-    throw new Error(`Unsupported ${dialect.name} drop index options`)
-  }
-  if (dialect.name === "postgres") {
-    const table = typeof targetSource.source === "object" &&
-      targetSource.source !== null &&
-      Table.TypeId in targetSource.source
-      ? targetSource.source as Table.AnyTable
-      : undefined
-    const schemaName = table?.[Table.TypeId].schemaName
-    const tableCasing = table === undefined ? state.casing : casingForTable(table, state)
-    const renderedSchemaName = table === undefined ? schemaName : casedSchemaName(table, state)
-    const renderedIndexName = Casing.applyCategory(tableCasing, "indexes", name)
-    const indexName = schemaName === undefined || schemaName === "public"
-      ? dialect.quoteIdentifier(renderedIndexName)
-      : `${dialect.quoteIdentifier(renderedSchemaName ?? schemaName)}.${dialect.quoteIdentifier(renderedIndexName)}`
-    return `drop index${ifExists ? " if exists" : ""} ${indexName}`
-  }
-  const table = targetSource.source as Table.AnyTable
-  const tableCasing = casingForTable(table, state)
-  return `drop index ${dialect.quoteIdentifier(Casing.applyCategory(tableCasing, "indexes", name))} on ${renderSource(targetSource, state, dialect)}`
 }
 
 const renderNumericExpression = (
@@ -710,38 +583,6 @@ const renderSource = (
   dialect: SqlDialect
 ): string => renderSourceReference(source.source, source.tableName, source.baseTableName, state, dialect)
 
-const renderTransactionClause = (
-  clause: QueryAst.TransactionClause,
-  dialect: SqlDialect
-): string => {
-  switch (clause.kind) {
-    case "transaction": {
-      const modes: string[] = []
-      const isolationLevel = renderTransactionIsolationLevel(clause.isolationLevel)
-      if (isolationLevel) {
-        modes.push(isolationLevel)
-      }
-      if (normalizeStatementFlag(clause.readOnly)) {
-        modes.push("read only")
-      }
-      return modes.length > 0
-        ? `start transaction ${modes.join(", ")}`
-        : "start transaction"
-    }
-    case "commit":
-      return "commit"
-    case "rollback":
-      return "rollback"
-    case "savepoint":
-      return `savepoint ${dialect.quoteIdentifier(normalizeStatementIdentifier("savepoint", "name", clause.name))}`
-    case "rollbackTo":
-      return `rollback to savepoint ${dialect.quoteIdentifier(normalizeStatementIdentifier("rollbackTo", "name", clause.name))}`
-    case "releaseSavepoint":
-      return `release savepoint ${dialect.quoteIdentifier(normalizeStatementIdentifier("releaseSavepoint", "name", clause.name))}`
-  }
-  return "start transaction"
-}
-
 export const renderQueryAst = /*#__PURE__*/ scopedQuery((ast, state, dialect) => {
   let sql = ""
 
@@ -887,52 +728,17 @@ export const renderQueryAst = /*#__PURE__*/ scopedQuery((ast, state, dialect) =>
     case "rollback":
     case "savepoint":
     case "rollbackTo":
-    case "releaseSavepoint": {
+    case "releaseSavepoint":
       sql = renderTransactionClause(ast.transaction!, dialect)
       break
-    }
-    case "createTable": {
-      const createTableAst = ast as QueryAst.Ast<Record<string, unknown>, any, "createTable">
-      const ddl = expectDdlClauseKind(createTableAst.ddl, "createTable")
-      sql = renderCreateTableSql(createTableAst.target!, state, dialect, ddl.ifNotExists)
+    case "createTable":
+    case "dropTable":
+    case "createIndex":
+    case "dropIndex":
+      sql = renderDefinition(ast, state, dialect, renderColumnDefinition, renderDdlExpression)
       break
-    }
-    case "dropTable": {
-      const dropTableAst = ast as QueryAst.Ast<Record<string, unknown>, any, "dropTable">
-      const ddl = expectDdlClauseKind(dropTableAst.ddl, "dropTable")
-      const ifExists = normalizeStatementFlag(ddl.ifExists)
-      if (dialect.name !== "postgres" && ifExists) {
-        throw new Error(`Unsupported ${dialect.name} drop table options`)
-      }
-      sql = `drop table${ifExists ? " if exists" : ""} ${renderSource(dropTableAst.target!, state, dialect)}`
-      break
-    }
-    case "createIndex": {
-      const createIndexAst = ast as QueryAst.Ast<Record<string, unknown>, any, "createIndex">
-      sql = renderCreateIndexSql(
-        createIndexAst.target!,
-        expectDdlClauseKind(createIndexAst.ddl, "createIndex"),
-        state,
-        dialect
-      )
-      break
-    }
-    case "dropIndex": {
-      const dropIndexAst = ast as QueryAst.Ast<Record<string, unknown>, any, "dropIndex">
-      sql = renderDropIndexSql(
-        dropIndexAst.target!,
-        expectDdlClauseKind(dropIndexAst.ddl, "dropIndex"),
-        state,
-        dialect
-      )
-      break
-    }
-    default: {
-      if (ast.transaction !== undefined) {
-        sql = renderTransactionClause(ast.transaction, dialect)
-      }
-      break
-    }
+    default:
+      if (ast.transaction !== undefined) sql = renderTransactionClause(ast.transaction, dialect)
   }
 
   if (ast.kind === "insert" || ast.kind === "update" || ast.kind === "delete") {
