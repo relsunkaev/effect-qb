@@ -2,12 +2,7 @@ import * as Expression from "./scalar.js"
 import * as ProjectionAlias from "./projection-alias.js"
 import { PresenceId } from "./presence.js"
 
-/**
- * Flat projection metadata shared by renderers and executors.
- *
- * `path` identifies where a value should be decoded in the nested result row,
- * while `alias` is the flat SQL column alias used by the rendered query.
- */
+/** Maps a flat SQL column alias to its decode path in the nested result row. */
 export interface Projection {
   readonly path: readonly string[]
   readonly alias: string
@@ -44,28 +39,28 @@ const formatProjectionPath = (path: readonly string[]): string => path.join(".")
 const collectSelection = (
   fields: FlattenedProjection[],
   selection: Record<string, unknown>,
-  path: readonly string[]
+  path: readonly string[],
+  prefix: string
 ): void => {
   for (const key of Object.keys(selection)) {
     const value = selection[key]
     const nextPath = path.length === 0 ? [key] : [...path, key]
     if (isExpression(value)) {
-      const alias = projectionAliasOf(value) ?? (path.length === 0 ? key : nextPath.join("__"))
+      const alias = projectionAliasOf(value) ?? prefix + key
       fields.push(key === "$present" && PresenceId in value
         ? { path: nextPath, expression: value, alias, presence: true }
         : { path: nextPath, expression: value, alias })
       continue
     }
-    collectSelection(fields, value as Record<string, unknown>, nextPath)
+    collectSelection(fields, value as Record<string, unknown>, nextPath, prefix + key + "__")
   }
 }
 
 export const flattenSelection = (
-  selection: Record<string, unknown>,
-  path: readonly string[] = []
+  selection: Record<string, unknown>
 ): readonly FlattenedProjection[] => {
   const fields: FlattenedProjection[] = []
-  collectSelection(fields, selection, path)
+  collectSelection(fields, selection, [], "")
   return fields
 }
 
