@@ -95,7 +95,8 @@ export type SchemaNamespace<SchemaName extends string, C extends Casing.Settings
     Table[typeof BaseTable.TypeId]["conflictArbiters"][number],
     BaseTable.CheckDialectsOf<Table> | BaseTable.CheckFeaturesOf<Table>,
     Table[typeof BaseTable.TypeId]["baseName"],
-    BaseTable.DeclaredNames<Table>
+    BaseTable.DeclaredNames<Table>,
+    BaseTable.ForeignKeyTargetsOf<Table>
   >>
   readonly [Casing.TypeId]: Casing.FactoryState<C, RebindSchema<SchemaName>>
   readonly withCasing: <const Override extends Casing.Options>(options: Override) =>

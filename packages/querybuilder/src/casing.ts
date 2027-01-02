@@ -54,7 +54,8 @@ type WithCasing<Value, C extends Options> =
           Value[typeof BaseTable.TypeId]["conflictArbiters"][number],
           BaseTable.CheckDialectsOf<Value> | BaseTable.CheckFeaturesOf<Value>,
           Value[typeof BaseTable.TypeId]["baseName"],
-          BaseTable.DeclaredNames<Value>
+          BaseTable.DeclaredNames<Value>,
+          BaseTable.ForeignKeyTargetsOf<Value>
         >,
         InternalCasing.Merged<InternalCasing.Of<Value>, C>
       >
