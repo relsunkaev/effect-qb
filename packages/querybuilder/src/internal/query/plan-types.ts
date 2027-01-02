@@ -2006,22 +2006,19 @@ type Reachable<
 > = [Pending] extends [never] ? Seen
   : Reachable<Edges, Exclude<Edges[true extends HasOpenName<Names> ? Extract<Names, Pending> : Names & Pending], Pending | Seen>, Pending | Seen, Names>
 
-type AbsentIfOptional<Source extends RowSet.AnySource, Name> = Source["mode"] extends "required" ? never : Name
-
 // Reading the effective mode can resolve the entire join graph. Only do it
 // when the filter contradicts the join or rules out a non-null witness.
 type DirectlyAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
-  Facts extends PredicateContext
-> = Extract<{
+  NullKeys extends string
+> = {
   readonly [K in AvailableNames<Available>]:
     JoinFacts<FactsOfFormula<Assumptions>, PresentFormulaOfSource<Available[K]>>["contradiction"] extends true
-      ? AbsentIfOptional<Available[K], K>
-      : [KnownGuaranteedNullKeys<Facts>] extends [never] ? never
-      : Extract<PresenceWitnessesOfSource<Available[K]>, KnownGuaranteedNullKeys<Facts>> extends never
-        ? never : AbsentIfOptional<Available[K], K>
-}[AvailableNames<Available>], string>
+      ? Available[K]["mode"] extends "required" ? never : K
+      : Extract<PresenceWitnessesOfSource<Available[K]>, NullKeys> extends never ? never
+      : Available[K]["mode"] extends "required" ? never : K
+}[AvailableNames<Available>]
 
 // Most queries never rule out a source. Build the reverse index only
 // when the filter can prove at least one source is absent.
@@ -2038,8 +2035,8 @@ type AbsentSourceNamesInScope<
   [KnownGuaranteedNullKeys<Facts>] extends [never]
     ? UnconstrainedPresence<FactsOfFormula<Assumptions>, Available[keyof Available]["_presentFormula"]> extends true
       ? never
-      : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
-    : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
+      : DirectlyAbsentSourceNames<Available, Assumptions, never>
+    : DirectlyAbsentSourceNames<Available, Assumptions, KnownGuaranteedNullKeys<Facts>>
 >
 
 type RequiredSourceNamesInScope<
