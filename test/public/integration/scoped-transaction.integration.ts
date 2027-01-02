@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Stream from "effect/Stream"
-import { Column, Query as Q, Table } from "#standard"
+import { Checked, Column, Query as Q, Table } from "#standard"
 import * as Pg from "#postgres"
 import * as Mysql from "#mysql"
 import { unsafeNever } from "../../helpers/unsafe.ts"
@@ -81,6 +81,44 @@ test("MySQL scoped row locks and named rollback leave only the outer write", asy
       }))
       expect(yield* db.execute(read)).toEqual([{ id: 1 }])
     }),
+    () => db.execute(Q.dropTable(items)).pipe(Effect.orDie)
+  ))
+})
+
+const project = Checked.project({
+  connectedJoins: true, strictScalar: true, mutationFilter: true, deterministicPagination: true
+})
+const lookup = Q.select({ id: items.id }).pipe(Q.from(items), Q.where(Q.eq(items.id, 7)))
+const single = Q.select({ id: project.Query.scalar(lookup) })
+
+test("PostgreSQL project transactions enforce write filters before executing SQL", async () => {
+  const db = Pg.Executor.make().pipe(project.executor)
+  await runPostgres(Effect.acquireUseRelease(
+    db.execute(Q.createTable(items)),
+    () => Pg.Transaction.forProject(project)(tx => Effect.gen(function*() {
+      yield* tx.execute(Q.insert(items, { id: 7 }))
+      const dynamic = Q.scalar(Q.select(items.columns).pipe(Q.from(items), Q.limit(1)))
+      const batch = yield* Effect.flip(tx.insertMany(items, [unsafeNever({ id: dynamic })]))
+      expect(batch).toMatchObject({ _tag: "BulkInsertError", reason: "invalid-row" })
+      const failure = yield* Effect.flip(tx.execute(unsafeNever(Q.delete(items))))
+      expect(failure).toMatchObject({ _tag: "QueryPolicyError", policy: "requireMutationFilter" })
+      expect(yield* tx.execute(single)).toEqual([{ id: 7 }])
+    }), { isolationLevel: "serializable" }),
+    () => db.execute(Q.dropTable(items)).pipe(Effect.orDie)
+  ))
+})
+
+test("MySQL project transactions check page order in prepared statements", async () => {
+  const db = Mysql.Executor.make().pipe(project.executor)
+  await runMysql(Effect.acquireUseRelease(
+    db.execute(Q.createTable(items)),
+    () => Mysql.Transaction.forProject(project)(tx => Effect.gen(function*() {
+      yield* tx.execute(Q.insert(items, { id: 7 }))
+      const page = Q.select(items.columns).pipe(Q.from(items), Q.limit(1))
+      const failure = yield* Effect.flip(tx.execute(unsafeNever(page)))
+      expect(failure).toMatchObject({ _tag: "QueryPolicyError", policy: "deterministicPagination" })
+      expect(yield* tx.prepare(read.pipe(project.Query.limit(1))).execute).toEqual([{ id: 7 }])
+    })),
     () => db.execute(Q.dropTable(items)).pipe(Effect.orDie)
   ))
 })

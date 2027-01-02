@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { SqliteClient } from "@effect/sql-sqlite-bun"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 import { Checked, Column, Executor, Query as Q, Statement, Table } from "effect-qb"
@@ -96,4 +97,26 @@ test("prepared, bound, streamed and nested plans use the same project policy", (
   Effect.runSync(db.execute(read.pipe(Q.innerJoin(posts, link))))
   Effect.runSync(db.execute(read.pipe(Q.where(Q.exists(tied)))))
   expect(calls).toBe(4)
+})
+
+test("SQLite project transactions apply the same policies inside savepoints", async () => {
+  const db = Lite.Executor.make().pipe(strict.executor)
+  const transaction = Lite.Transaction.forProject(strict)
+  await Effect.runPromise(Effect.gen(function*() {
+    yield* db.execute(Q.createTable(users))
+    yield* db.execute(Q.insert(users, { id: 1, score: 9 }))
+    yield* transaction(tx => tx.savepoint("point", point => Effect.gen(function*() {
+      for (const [plan, policy] of [
+        [write, "requireMutationFilter"], [tied, "deterministicPagination"],
+        [many, "strictScalar"], [joined, "connectedJoins"]
+      ] as const) {
+        const problem = yield* Effect.flip(unsafeAny(point).execute(plan) as Effect.Effect<unknown, unknown>)
+        expect(problem).toMatchObject({ _tag: "QueryPolicyError", policy })
+      }
+      const page = read.pipe(strict.Query.orderBy(users.id), strict.Query.limit(1))
+      expect(yield* point.execute(page)).toEqual([{ id: 1 }])
+      yield* point.execute(write.pipe(Q.where(Q.eq(users.id, 1))))
+    })))
+    expect(yield* db.execute(read)).toEqual([])
+  }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true }))))
 })

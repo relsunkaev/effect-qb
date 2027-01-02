@@ -110,6 +110,18 @@ pages.Query.scalar(read)
 // @ts-expect-error Misspelled policy
 Checked.project({ mutationFilters: true })
 
+export const transaction = Pg.Transaction.forProject(project)
+transaction(tx => tx.execute(page), { isolationLevel: "serializable" })
+// @ts-expect-error A scoped write still requires consent.
+transaction(tx => tx.execute(remove))
+// @ts-expect-error The same rule applies in a savepoint.
+Lite.Transaction.forProject(project)(tx => tx.savepoint("nested", point => point.execute(remove)))
+// @ts-expect-error A prebuilt page still needs deterministic order.
+My.Transaction.forProject(project)(tx => tx.execute(paged))
+// @ts-expect-error Project settings cannot override read-only mode.
+transaction(tx => tx.execute(remove.pipe(Q.allowAllRows)), { readOnly: true })
+transaction(tx => tx.execute(remove.pipe(Q.allowAllRows)))
+Pg.Transaction.run(tx => tx.execute(remove))
 
 // @ts-expect-error The executor also checks joins composed outside the project.
 db.execute(read.pipe(Native.innerJoin(posts, loose)))

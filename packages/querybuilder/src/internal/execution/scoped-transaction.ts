@@ -110,14 +110,16 @@ interface Setup {
   readonly insertMany?: InsertMany
 }
 
-// The single erased boundary replaces the executor's ambient SqlClient
-// requirement with the callback's fresh Active<Id>. Each subscription still
-// checks both service identity and the exact driver transaction level.
-export function runScoped<E extends Client, D, ReadOnly extends boolean, A, F, R>(
-  setup: Setup & { readonly executor: { readonly dialect: E["dialect"] } },
-  body: Body<E, D, ReadOnly, never, A, F, R>
-): Outcome<A, F, R, D>
-export function runScoped(setup: Setup, body: unknown) {
+// Replace the ambient SQL client with a fresh scope for every callback.
+// Each subscription checks service identity and transaction level.
+export function scopedTransaction<E extends Client, D, Settings extends { readonly readOnly?: boolean } = Options, SetupError = never>(
+  configure: (options: Partial<Settings>) => Setup & { readonly executor: { readonly dialect: E["dialect"] } }
+): Run<E, D, Settings, SetupError>
+export function scopedTransaction(configure: (options: Options) => Setup): unknown {
+  return (body: unknown, options: Options = {}) => runScoped(configure(options), body)
+}
+
+function runScoped(setup: Setup, body: unknown) {
   return Effect.gen(function*() {
     const { executor, transact, nested = transact } = setup
     const sql = yield* SqlClient.SqlClient
