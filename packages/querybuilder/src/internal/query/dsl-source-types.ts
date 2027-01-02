@@ -770,7 +770,7 @@ type AliasColumns<Fields, Bound> = {
 /** Project each table to its clause metadata before typing the pipe callback. */
 export type ClauseSource<Source extends FromInput> =
   0 extends (1 & Source) ? Source :
-    Source extends CoreQuery.TableLike<any, any>
+    Source extends CoreQuery.AnyTableSource
       ? Source extends { readonly kind: "values" | "unnest" } ? Source
         : Source[typeof Table.TypeId] extends { readonly kind: "view" } ? Source
         : BoundSource<Source>
@@ -778,10 +778,10 @@ export type ClauseSource<Source extends FromInput> =
 
 // Keep metadata lookups indexed. Testing a bare type parameter here
 // would split a union of definitions and change inference for erased tables.
-type Binding<S extends CoreQuery.TableLike<any, any>> = S[typeof Table.TypeId]
+type Binding<S extends CoreQuery.AnyTableSource> = S[typeof Table.TypeId]
 
 type BoundSource<
-  Source extends CoreQuery.TableLike<any, any>,
+  Source extends CoreQuery.AnyTableSource,
   Selection = Source[typeof Plan.TypeId]["selection"]
 > = ClauseTable<
   Binding<Source>["name"],
