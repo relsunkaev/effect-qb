@@ -3,8 +3,10 @@ import { pipe } from "effect/Function"
 import * as Schema from "effect/Schema"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as Struct from "effect/Struct"
-import { Column, Query, Statement, Table } from "effect-qb"
+import { Checked, Column, Query, Statement, Table } from "effect-qb"
 import * as Errors from "effect-qb/errors"
+import * as My from "effect-qb/mysql"
+import * as Lite from "effect-qb/sqlite"
 import * as Pg from "effect-qb/postgres"
 import * as JsonSchema from "effect-qb/postgres/json-schema"
 import * as Selection from "effect-qb/selection"
@@ -45,3 +47,15 @@ export const publish = Effect.gen(function*() {
   return "published" as const
 }).pipe(Pg.Executor.withNormalizedTransaction({ isolationLevel: "serializable" }))
 export const conflict = (error: Pg.PostgresDriverError) => Errors.isSerializationFailure(error) ? error : undefined
+
+const project = Checked.project({
+  connectedJoins: true, strictScalar: true, mutationFilter: true, deterministicPagination: true
+})
+export const sql = project.Query
+export const pg = Pg.Executor.make().pipe(project.executor)
+export const transaction = Pg.Transaction.forProject(project)
+export const mysql = My.Transaction.forProject(project)
+export const sqlite = Lite.Transaction.forProject(project)
+const books = Table.make("books", { author: Column.int().pipe(Column.references(() => authors.id)) })
+export const schema = Table.closedSchema({ authors, books })
+export const recent = sql.select(authors.columns).pipe(sql.from(authors), sql.orderBy(authors.id), sql.limit(10))
