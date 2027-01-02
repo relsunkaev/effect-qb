@@ -3,6 +3,7 @@ import type { Pipeable } from "effect/Pipeable"
 import type * as Stream from "effect/Stream"
 import type { ExactInput, Statement } from "../../statement.js"
 import type { BoundQuery, CompiledStatement } from "../compiler.js"
+import type { DeterministicPage } from "../query/pagination.js"
 import type * as Query from "../query/plan.js"
 import type { FlatRow } from "../row-decoder.js"
 import type { ExecutionResult, PreparedQuery } from "../executor.js"
@@ -30,7 +31,9 @@ export interface Configurable extends Pipeable {
 
 type Plan = Query.Plan.Any
 
-type Accepts<C extends Contract, P extends Plan> = Access<C, P> & (
+type Accepts<C extends Contract, P extends Plan> = Access<C, P> &
+  (C extends { readonly reject: infer Denied } ? [Extract<Query.PlanRequirements<P>, keyof Denied>] extends [never] ? unknown : never : unknown) &
+  (C extends { readonly deterministicPagination: true } ? DeterministicPage<P, C["dialect"]> : unknown) & (
   C extends { readonly mutationFilter: true }
     ? [Query.UnfilteredMutation<P> | Extract<Query.PlanRequirements<P>, { readonly unfilteredMutation: true }>] extends [never]
       ? unknown : never
@@ -144,13 +147,15 @@ type Restricted<C extends Contract, ReadOnly extends boolean, R = C["context"]> 
   readonly readOnly: ReadOnly extends true ? true : C["readOnly"]
   readonly explain: C["explain"]
   readonly transport: C["transport"]
-} & Pick<C, Extract<"mutationFilter" | "preciseErrors", keyof C>>
+} & Pick<C, Extract<"reject" | "mutationFilter" | "deterministicPagination" | "preciseErrors", keyof C>>
 
 type ContractOf<E extends Configurable> = NonNullable<E[typeof Config]["types"]>
 
-export type Guarded<E extends Configurable, ReadOnly extends boolean = false, Filter extends boolean = false> =
+export type Guarded<E extends Configurable, ReadOnly extends boolean = false, Filter extends boolean = false, Page extends boolean = false, Denied extends string = never> =
   Api<Restricted<ContractOf<E>, ReadOnly> & Pick<ContractOf<E>, Extract<"transaction", keyof ContractOf<E>>> &
-    (Filter extends true ? { readonly mutationFilter: true } : {})>
+    (Filter extends true ? { readonly mutationFilter: true } : {}) &
+    (Page extends true ? { readonly deterministicPagination: true } : {}) &
+    ([Denied] extends [never] ? {} : { readonly reject: Record<Denied, true> })>
 
 export type WithoutLocks<E extends Configurable> =
   Api<Restricted<ContractOf<E>, false> & { readonly transaction: "outside" }>

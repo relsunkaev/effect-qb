@@ -1,4 +1,5 @@
 import type { QueryAnalysis } from "../query/analysis.js"
+import type { Plan } from "../query/plan.js"
 import type { QueryStatement } from "../query/ast.js"
 import { Config, type Configurable, type Guarded } from "./contract.js"
 
@@ -29,7 +30,10 @@ export interface QueryPolicyError {
 
 export interface Settings {
   readonly observers: readonly ExecutionObserver[]
-  readonly policies: readonly { readonly name: string; readonly allow: ExecutionPolicy }[]
+  readonly policies: readonly (
+    | { readonly name: string; readonly allow: ExecutionPolicy }
+    | { readonly name: string; readonly inspect: (plan: Plan.Any, dialect: string) => string | undefined }
+  )[]
   readonly spanName?: string
 }
 
@@ -46,24 +50,27 @@ export const withTracing = (name = "effect-qb.query") =>
   <E extends Configurable>(executor: E): E =>
     executor[Config].configure((settings) => ({ ...settings, spanName: name })) as E
 
+export const addPolicy = (allow: ExecutionPolicy, name: string) =>
+  (executor: Configurable): Configurable => executor[Config].configure(settings => ({
+    ...settings,
+    policies: [...settings.policies, { name, allow }]
+  }))
+
 // Infer E from the incoming executor. Inferring it again through the policy's
 // return type compares every overload of the executor during pipe composition.
 /** Require a predicate over analyzed plans to pass before any driver call. */
 export const withPolicy = (allow: ExecutionPolicy, name = "custom") =>
   <E extends Configurable>(executor: E): NoInfer<Guarded<E>> =>
-    executor[Config].configure((settings) => ({
-      ...settings,
-      policies: [...settings.policies, { name, allow }]
-    })) as Guarded<E>
+    addPolicy(allow, name)(executor) as Guarded<E>
 
 /** Reject writes, DDL, transaction control, row locks and opaque fragments. */
 export const readOnly = <E extends Configurable>(executor: E): NoInfer<Guarded<E, true>> =>
-  withPolicy(
+  addPolicy(
     (query) => !query.opaque && query.capabilities.every((capability) => capability === "read"),
     "readOnly"
   )(executor) as Guarded<E, true>
 
-const filterMutations = withPolicy(
+const filterMutations = addPolicy(
   (query) => query.unboundedMutations.every(mutation => mutation.allowAllRows === true),
   "requireMutationFilter"
 )
