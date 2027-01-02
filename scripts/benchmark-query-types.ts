@@ -224,8 +224,9 @@ const budgets: Record<string, { types: number; instantiations: number }> = {
   bulkInsert: { types: 51000, instantiations: 20000 },
   mutations: { types: 17500, instantiations: 56000 },
   nestedCtes: { types: 17500, instantiations: 91000 },
-  // PublicName enumerates five instantiations per package entry.
-  publicImports: { types: 1700, instantiations: 32 * 5 },
+  // PublicName enumerates five instantiations per entry. Allow up to 25 additional
+  // types per direct import over the original 32-entry baseline.
+  publicImports: { types: 1700 + 65 * 25, instantiations: (32 + 65) * 5 },
   declarations: { types: 100000, instantiations: 430000 },
   combined: { types: 205000, instantiations: 1100000 }
 }

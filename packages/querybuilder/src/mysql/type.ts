@@ -19,7 +19,7 @@ type MysqlTypeNamespace = MysqlSpecificDatatypes & {
   ) => Db
 }
 
-const enum_ = <Kind extends string>(
+export const enum_ = <Kind extends string>(
   kind: NonEmptyStringInput<Kind>
 ): Expression.DbType.Enum<"mysql", Kind> => ({
   dialect: "mysql",
@@ -27,7 +27,7 @@ const enum_ = <Kind extends string>(
   variant: "enum"
 })
 
-const set = <Kind extends string>(
+export const set = <Kind extends string>(
   kind: NonEmptyStringInput<Kind>
 ): Expression.DbType.Set<"mysql", Kind> => ({
   dialect: "mysql",
@@ -35,14 +35,14 @@ const set = <Kind extends string>(
   variant: "set"
 })
 
-const custom = <Kind extends string>(
+export const custom = <Kind extends string>(
   kind: NonEmptyStringInput<Kind>
 ): Expression.DbType.Base<"mysql", Kind> => ({
   dialect: "mysql",
   kind: kind as Kind
 })
 
-const driverValueMapping = <Db extends Expression.DbType.Any>(
+export const driverValueMapping = <Db extends Expression.DbType.Any>(
   dbType: Db,
   mapping: Expression.DriverValueMapping
 ): Db => ({

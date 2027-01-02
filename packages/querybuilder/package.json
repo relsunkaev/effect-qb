@@ -25,69 +25,121 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./query": {
-      "types": "./dist/standard/query.d.ts",
-      "import": "./dist/standard/query.js"
-    },
     "./aggregate": {
       "types": "./dist/public/aggregate.d.ts",
       "import": "./dist/aggregate.js"
     },
-    "./selection": {
-      "types": "./dist/selection.d.ts",
-      "import": "./dist/selection.js"
+    "./analysis": {
+      "types": "./dist/standard/analysis.d.ts",
+      "import": "./dist/standard/analysis.js"
+    },
+    "./casing": {
+      "types": "./dist/casing.d.ts",
+      "import": "./dist/casing.js"
+    },
+    "./cast": {
+      "types": "./dist/standard/cast.d.ts",
+      "import": "./dist/standard/cast.js"
+    },
+    "./check": {
+      "types": "./dist/standard/check.d.ts",
+      "import": "./dist/standard/check.js"
+    },
+    "./checked": {
+      "types": "./dist/standard/checked.d.ts",
+      "import": "./dist/standard/checked.js"
+    },
+    "./column": {
+      "types": "./dist/standard/column.d.ts",
+      "import": "./dist/standard/column.js"
+    },
+    "./datatypes": {
+      "types": "./dist/standard/datatypes/index.d.ts",
+      "import": "./dist/standard/datatypes/index.js"
     },
     "./errors": {
       "types": "./dist/errors.d.ts",
       "import": "./dist/errors.js"
     },
+    "./executor": {
+      "types": "./dist/internal/executor.d.ts",
+      "import": "./dist/internal/executor.js"
+    },
+    "./foreign-key": {
+      "types": "./dist/standard/foreign-key.d.ts",
+      "import": "./dist/standard/foreign-key.js"
+    },
+    "./fragment": {
+      "types": "./dist/internal/fragment.d.ts",
+      "import": "./dist/internal/fragment.js"
+    },
+    "./function": {
+      "types": "./dist/standard/function/index.d.ts",
+      "import": "./dist/standard/function/index.js"
+    },
+    "./index": {
+      "types": "./dist/standard/index.d.ts",
+      "import": "./dist/standard/index.js"
+    },
     "./inspection": {
       "types": "./dist/inspection.d.ts",
       "import": "./dist/inspection.js"
     },
-    "./relations": {
-      "types": "./dist/public/relations.d.ts",
-      "import": "./dist/relations.js"
+    "./json": {
+      "types": "./dist/standard/json.d.ts",
+      "import": "./dist/standard/json.js"
     },
     "./lint": {
       "types": "./dist/public/lint.d.ts",
       "import": "./dist/lint.js"
     },
-    "./testing": {
-      "types": "./dist/public/testing.d.ts",
-      "import": "./dist/testing.js"
+    "./mysql": {
+      "types": "./dist/public/mysql.d.ts",
+      "import": "./dist/mysql.js"
     },
-    "./postgres/copy": {
-      "types": "./dist/public/postgres/copy.d.ts",
-      "import": "./dist/postgres/copy.js"
+    "./mysql/column": {
+      "types": "./dist/public/mysql/column-extension.d.ts",
+      "import": "./dist/mysql/column-extension.js"
     },
-    "./postgres/citext": {
-      "types": "./dist/public/postgres/citext.d.ts",
-      "import": "./dist/postgres/citext.js"
+    "./mysql/compiler": {
+      "types": "./dist/public/mysql/compiler.d.ts",
+      "import": "./dist/mysql/compiler.js"
     },
-    "./postgres/vector": {
-      "types": "./dist/public/postgres/vector.d.ts",
-      "import": "./dist/postgres/vector.js"
+    "./mysql/datatypes": {
+      "types": "./dist/public/mysql/datatypes/index.d.ts",
+      "import": "./dist/mysql/datatypes/index.js"
     },
-    "./postgres/full-text": {
-      "types": "./dist/public/postgres/full-text.d.ts",
-      "import": "./dist/postgres/full-text.js"
+    "./mysql/errors": {
+      "types": "./dist/public/mysql/errors/index.d.ts",
+      "import": "./dist/mysql/errors/index.js"
     },
-    "./postgres/postgis": {
-      "types": "./dist/public/postgres/postgis.d.ts",
-      "import": "./dist/postgres/postgis.js"
+    "./mysql/executor": {
+      "types": "./dist/public/mysql/executor.d.ts",
+      "import": "./dist/mysql/executor.js"
     },
-    "./postgres/ltree": {
-      "types": "./dist/public/postgres/ltree.d.ts",
-      "import": "./dist/postgres/ltree.js"
+    "./mysql/function": {
+      "types": "./dist/public/mysql/function/index.d.ts",
+      "import": "./dist/mysql/function/index.js"
     },
-    "./postgres/hstore": {
-      "types": "./dist/public/postgres/hstore.d.ts",
-      "import": "./dist/postgres/hstore.js"
+    "./mysql/json": {
+      "types": "./dist/public/mysql/json.d.ts",
+      "import": "./dist/mysql/json.js"
     },
-    "./statement": {
-      "types": "./dist/statement.d.ts",
-      "import": "./dist/statement.js"
+    "./mysql/query": {
+      "types": "./dist/public/mysql/query-extension.d.ts",
+      "import": "./dist/mysql/query-extension.js"
+    },
+    "./mysql/renderer": {
+      "types": "./dist/public/mysql/renderer.d.ts",
+      "import": "./dist/mysql/renderer.js"
+    },
+    "./mysql/transaction": {
+      "types": "./dist/public/mysql/transaction.d.ts",
+      "import": "./dist/mysql/transaction.js"
+    },
+    "./mysql/type": {
+      "types": "./dist/public/mysql/type-constructors.d.ts",
+      "import": "./dist/mysql/type-constructors.js"
     },
     "./postgres": {
       "types": "./dist/public/postgres.d.ts",
@@ -101,25 +153,233 @@
       "types": "./dist/public/postgres/bulk.d.ts",
       "import": "./dist/postgres/bulk.js"
     },
-    "./postgres/metadata": {
-      "types": "./dist/public/postgres/metadata.d.ts",
-      "import": "./dist/postgres/metadata.js"
+    "./postgres/check": {
+      "types": "./dist/public/postgres/check.d.ts",
+      "import": "./dist/postgres/check.js"
+    },
+    "./postgres/citext": {
+      "types": "./dist/public/postgres/citext.d.ts",
+      "import": "./dist/postgres/citext.js"
+    },
+    "./postgres/column": {
+      "types": "./dist/public/postgres/column-extension.d.ts",
+      "import": "./dist/postgres/column-extension.js"
+    },
+    "./postgres/compiler": {
+      "types": "./dist/public/postgres/compiler.d.ts",
+      "import": "./dist/postgres/compiler.js"
+    },
+    "./postgres/copy": {
+      "types": "./dist/public/postgres/copy.d.ts",
+      "import": "./dist/postgres/copy.js"
+    },
+    "./postgres/datatypes": {
+      "types": "./dist/public/postgres/datatypes/index.d.ts",
+      "import": "./dist/postgres/datatypes/index.js"
+    },
+    "./postgres/errors": {
+      "types": "./dist/public/postgres/errors/index.d.ts",
+      "import": "./dist/postgres/errors/index.js"
+    },
+    "./postgres/executor": {
+      "types": "./dist/public/postgres/executor.d.ts",
+      "import": "./dist/postgres/executor.js"
+    },
+    "./postgres/extension": {
+      "types": "./dist/public/postgres/extension.d.ts",
+      "import": "./dist/postgres/extension.js"
+    },
+    "./postgres/foreign-key": {
+      "types": "./dist/public/postgres/foreign-key.d.ts",
+      "import": "./dist/postgres/foreign-key.js"
+    },
+    "./postgres/full-text": {
+      "types": "./dist/public/postgres/full-text.d.ts",
+      "import": "./dist/postgres/full-text.js"
+    },
+    "./postgres/function": {
+      "types": "./dist/public/postgres/function/index.d.ts",
+      "import": "./dist/postgres/function/index.js"
+    },
+    "./postgres/hstore": {
+      "types": "./dist/public/postgres/hstore.d.ts",
+      "import": "./dist/postgres/hstore.js"
+    },
+    "./postgres/index": {
+      "types": "./dist/public/postgres/index-extension.d.ts",
+      "import": "./dist/postgres/index-extension.js"
+    },
+    "./postgres/json": {
+      "types": "./dist/public/postgres/json-extension.d.ts",
+      "import": "./dist/postgres/json-extension.js"
     },
     "./postgres/json-schema": {
       "types": "./dist/postgres/json-schema.d.ts",
       "import": "./dist/postgres/json-schema.js"
     },
+    "./postgres/jsonb": {
+      "types": "./dist/public/postgres/jsonb.d.ts",
+      "import": "./dist/postgres/jsonb.js"
+    },
+    "./postgres/ltree": {
+      "types": "./dist/public/postgres/ltree.d.ts",
+      "import": "./dist/postgres/ltree.js"
+    },
+    "./postgres/metadata": {
+      "types": "./dist/public/postgres/metadata.d.ts",
+      "import": "./dist/postgres/metadata.js"
+    },
+    "./postgres/operator": {
+      "types": "./dist/public/postgres/operator.d.ts",
+      "import": "./dist/postgres/operator.js"
+    },
+    "./postgres/postgis": {
+      "types": "./dist/public/postgres/postgis.d.ts",
+      "import": "./dist/postgres/postgis.js"
+    },
+    "./postgres/primary-key": {
+      "types": "./dist/public/postgres/primary-key.d.ts",
+      "import": "./dist/postgres/primary-key.js"
+    },
+    "./postgres/query": {
+      "types": "./dist/public/postgres/query-extension.d.ts",
+      "import": "./dist/postgres/query-extension.js"
+    },
+    "./postgres/renderer": {
+      "types": "./dist/public/postgres/renderer.d.ts",
+      "import": "./dist/postgres/renderer.js"
+    },
+    "./postgres/schema": {
+      "types": "./dist/public/postgres/schema.d.ts",
+      "import": "./dist/postgres/schema.js"
+    },
+    "./postgres/schema-expression": {
+      "types": "./dist/public/postgres/schema-expression.d.ts",
+      "import": "./dist/postgres/schema-expression.js"
+    },
+    "./postgres/transaction": {
+      "types": "./dist/public/postgres/scoped-transaction.d.ts",
+      "import": "./dist/postgres/scoped-transaction.js"
+    },
     "./postgres/trigram": {
       "types": "./dist/public/postgres/trigram.d.ts",
       "import": "./dist/postgres/trigram.js"
     },
-    "./mysql": {
-      "types": "./dist/public/mysql.d.ts",
-      "import": "./dist/mysql.js"
+    "./postgres/type": {
+      "types": "./dist/public/postgres/type-constructors.d.ts",
+      "import": "./dist/postgres/type-constructors.js"
+    },
+    "./postgres/unique": {
+      "types": "./dist/public/postgres/unique.d.ts",
+      "import": "./dist/postgres/unique.js"
+    },
+    "./postgres/vector": {
+      "types": "./dist/public/postgres/vector.d.ts",
+      "import": "./dist/postgres/vector.js"
+    },
+    "./postgres/view": {
+      "types": "./dist/public/postgres/view.d.ts",
+      "import": "./dist/postgres/view.js"
+    },
+    "./primary-key": {
+      "types": "./dist/standard/primary-key.d.ts",
+      "import": "./dist/standard/primary-key.js"
+    },
+    "./projection": {
+      "types": "./dist/standard/projection.d.ts",
+      "import": "./dist/standard/projection.js"
+    },
+    "./query": {
+      "types": "./dist/standard/query.d.ts",
+      "import": "./dist/standard/query.js"
+    },
+    "./relations": {
+      "types": "./dist/public/relations.d.ts",
+      "import": "./dist/relations.js"
+    },
+    "./renderer": {
+      "types": "./dist/standard/renderer.d.ts",
+      "import": "./dist/standard/renderer.js"
+    },
+    "./row-set": {
+      "types": "./dist/internal/row-set.d.ts",
+      "import": "./dist/internal/row-set.js"
+    },
+    "./scalar": {
+      "types": "./dist/internal/scalar.d.ts",
+      "import": "./dist/internal/scalar.js"
+    },
+    "./selection": {
+      "types": "./dist/selection.d.ts",
+      "import": "./dist/selection.js"
     },
     "./sqlite": {
       "types": "./dist/public/sqlite.d.ts",
       "import": "./dist/sqlite.js"
+    },
+    "./sqlite/column": {
+      "types": "./dist/public/sqlite/column-extension.d.ts",
+      "import": "./dist/sqlite/column-extension.js"
+    },
+    "./sqlite/compiler": {
+      "types": "./dist/public/sqlite/compiler.d.ts",
+      "import": "./dist/sqlite/compiler.js"
+    },
+    "./sqlite/datatypes": {
+      "types": "./dist/public/sqlite/datatypes/index.d.ts",
+      "import": "./dist/sqlite/datatypes/index.js"
+    },
+    "./sqlite/errors": {
+      "types": "./dist/public/sqlite/errors/index.d.ts",
+      "import": "./dist/sqlite/errors/index.js"
+    },
+    "./sqlite/executor": {
+      "types": "./dist/public/sqlite/executor.d.ts",
+      "import": "./dist/sqlite/executor.js"
+    },
+    "./sqlite/function": {
+      "types": "./dist/public/sqlite/function/index.d.ts",
+      "import": "./dist/sqlite/function/index.js"
+    },
+    "./sqlite/json": {
+      "types": "./dist/public/sqlite/json.d.ts",
+      "import": "./dist/sqlite/json.js"
+    },
+    "./sqlite/query": {
+      "types": "./dist/public/sqlite/query-extension.d.ts",
+      "import": "./dist/sqlite/query-extension.js"
+    },
+    "./sqlite/renderer": {
+      "types": "./dist/public/sqlite/renderer.d.ts",
+      "import": "./dist/sqlite/renderer.js"
+    },
+    "./sqlite/transaction": {
+      "types": "./dist/public/sqlite/transaction.d.ts",
+      "import": "./dist/sqlite/transaction.js"
+    },
+    "./sqlite/type": {
+      "types": "./dist/public/sqlite/type-constructors.d.ts",
+      "import": "./dist/sqlite/type-constructors.js"
+    },
+    "./statement": {
+      "types": "./dist/statement.d.ts",
+      "import": "./dist/statement.js"
+    },
+    "./table": {
+      "types": "./dist/standard/table.d.ts",
+      "import": "./dist/standard/table.js"
+    },
+    "./testing": {
+      "types": "./dist/public/testing.d.ts",
+      "import": "./dist/testing.js"
+    },
+    "./type": {
+      "types": "./dist/public/standard/type-constructors.d.ts",
+      "import": "./dist/standard/type-constructors.js"
+    },
+    "./unique": {
+      "types": "./dist/standard/unique.d.ts",
+      "import": "./dist/standard/unique.js"
     },
     "./package.json": "./package.json"
   },

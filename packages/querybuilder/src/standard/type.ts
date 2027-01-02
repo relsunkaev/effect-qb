@@ -1,7 +1,7 @@
 import type * as Expression from "../internal/scalar.js"
 import { standardDatatypes } from "./datatypes/index.js"
 
-const driverValueMapping = <Db extends Expression.DbType.Any>(
+export const driverValueMapping = <Db extends Expression.DbType.Any>(
   dbType: Db,
   mapping: Expression.DriverValueMapping
 ): Db => ({
@@ -10,7 +10,7 @@ const driverValueMapping = <Db extends Expression.DbType.Any>(
 })
 
 /** Portable database-type constructors for casts and typed references. */
-export const type = {
+export const type = /*#__PURE__*/ (() => ({
   ...standardDatatypes,
   driverValueMapping
-}
+}))()

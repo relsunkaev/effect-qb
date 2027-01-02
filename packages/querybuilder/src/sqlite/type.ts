@@ -17,14 +17,14 @@ type SqliteTypeNamespace = SqliteSpecificDatatypes & {
   ) => Db
 }
 
-const custom = <Kind extends string>(
+export const custom = <Kind extends string>(
   kind: NonEmptyStringInput<Kind>
 ): Expression.DbType.Base<"sqlite", Kind> => ({
   dialect: "sqlite",
   kind: kind as Kind
 })
 
-const driverValueMapping = <Db extends Expression.DbType.Any>(
+export const driverValueMapping = <Db extends Expression.DbType.Any>(
   dbType: Db,
   mapping: Expression.DriverValueMapping
 ): Db => ({

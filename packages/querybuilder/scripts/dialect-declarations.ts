@@ -84,6 +84,7 @@ export const emitDialectDeclarations = async (dist: string) => {
   }
 
   for (const entry of [
+    "standard/type-constructors.js", "postgres/type-constructors.js", "mysql/type-constructors.js", "sqlite/type-constructors.js",
     "postgres.js", "mysql.js", "sqlite.js", "postgres/trigram.js", "postgres/citext.js",
     "postgres/vector.js", "postgres/full-text.js", "postgres/postgis.js", "postgres/ltree.js", "postgres/hstore.js",
     "postgres/copy.js", "aggregate.js", "relations.js", "lint.js", "testing.js"
