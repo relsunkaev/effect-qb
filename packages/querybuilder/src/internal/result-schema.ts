@@ -46,7 +46,21 @@ export const cachedResult = <A extends object>(derive: (input: A) => A) => {
 export const applicationType = /*#__PURE__*/ cachedResult<Schema.Top>(Schema.toType)
 export const nullableType = /*#__PURE__*/ cachedResult<Schema.Top>(Schema.NullOr)
 
-export const literalCheck = (allowed?: ReadonlySet<string>, excluded?: ReadonlySet<string>) => {
+// A single equality admits one literal key. Reuse the verified primitive
+// across rows, but always recheck mutable values such as dates.
+export const singleLiteralCheck = (expected: string) => {
+  let matched: unknown = NaN
+  return (value: unknown) => {
+    if (value === matched) return true
+    const key = valueKeyOfLiteral(value)
+    if (key === "unknown") return true
+    if (key !== expected) return false
+    if (typeof value !== "object") matched = value
+    return true
+  }
+}
+
+const literalCheck = (allowed?: ReadonlySet<string>, excluded?: ReadonlySet<string>) => {
   if (allowed || excluded) return (value: unknown) => {
     const literal = valueKeyOfLiteral(value)
     return literal === "unknown" || ((!allowed || allowed.has(literal)) && !excluded?.has(literal))

@@ -9,7 +9,7 @@ import type { StoredOf } from "./json/storage.js"
 import type { PredicateFormula } from "./predicate/formula.js"
 import { assumeFormulaTrue, nullTestFormula, hideBindings, predicateKeyOfExpression, sourceNameOfKey, trueFormula } from "./predicate/runtime.js"
 import { hasPresence } from "./presence.js"
-import { cachedResult, columnResultSchema, literalCheck, nullableType } from "./result-schema.js"
+import { cachedResult, columnResultSchema, singleLiteralCheck, nullableType } from "./result-schema.js"
 import { flattenSelection, sameProjection, validateProjections, type FlattenedProjection, type Projection } from "./projections.js"
 import { inspectExpression } from "./query/inspect-expression.js"
 import * as Query from "./query/plan.js"
@@ -324,7 +324,7 @@ export const inheritProjection = <A extends Expression.Any>(value: A, plan: Quer
 }
 
 export interface PlanProjection {
-  readonly checks?: Array<ReturnType<typeof literalCheck>>
+  readonly checks?: Array<ReturnType<typeof singleLiteralCheck>>
   readonly columns: readonly ProjectionColumn[]
   compiled?: CompiledProjection<unknown>
   application?: ApplicationProjection
@@ -509,7 +509,7 @@ const describeColumns = (
       const key = predicateKeyOfExpression(expression)
       if (simple && base.nullability === "never" && !isJsonDbType(base.dbType)) {
         if (atom?.kind === "eq-literal" && key === atom.key) {
-          const check = literalCheck(new Set([atom.value]))!
+          const check = singleLiteralCheck(atom.value)
           checks[index] = check
           let schema: Schema.Top | undefined
           return Object.freeze({
@@ -536,7 +536,7 @@ export const planProjection = (plan: Query.Plan.Any, fields?: readonly Flattened
   const cached = projections.get(plan)
   if (cached) return cached
   const operands = resultOperands(plan)
-  const checks: Array<ReturnType<typeof literalCheck>> = []
+  const checks: Array<ReturnType<typeof singleLiteralCheck>> = []
   const columns = operands
     ? setColumns(plan, operands.map(projectionColumns))
     : describeColumns(plan, undefined, checks, fields)
