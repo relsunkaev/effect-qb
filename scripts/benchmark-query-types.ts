@@ -5,9 +5,10 @@ import { parseArgs } from "node:util"
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { check: { type: "boolean" }, extended: { type: "boolean" } }
+  options: { check: { type: "boolean" }, extended: { type: "boolean" }, "single-checker": { type: "boolean" } }
 })
 const traceDir = positionals[0] === undefined ? undefined : resolve(positionals[0])
+const checkerArgs = values["single-checker"] ? ["--checkers", "1"] : []
 const compiler = resolve("node_modules/.bin/tsrs")
 const benchDir = await mkdtemp(join(tmpdir(), "effect-qb-type-bench-"))
 
@@ -331,7 +332,7 @@ try {
     }))
     const samples: number[][] = []
     for (let i = 0; i < 5; i++) {
-      const output = await runCompiler([compiler, "-p", project, "--extendedDiagnostics"])
+      const output = await runCompiler([compiler, "-p", project, "--extendedDiagnostics", ...checkerArgs])
       samples.push(metrics.map((metric) => {
         const match = output.match(new RegExp(`^${metric}:\\s*(\\d+(?:\\.\\d+)?)`, "m"))
         if (match === null) throw new Error(`Missing ${metric} in compiler diagnostics`)

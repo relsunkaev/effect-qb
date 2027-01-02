@@ -131,18 +131,23 @@ type DdlRequirements<Value, Column, Requirements = ExpressionRequirements<Value>
       readonly __effect_qb_ddl_dialect__?: DdlDialect<Value>
     }
 
-type HasDefaultColumn<Column extends AnyColumnDefinition, Value extends DdlExpression> = ColumnDefinition<
-  SelectType<Column>,
-  InsertType<Column>,
-  UpdateType<Column>,
-  Column[typeof ColumnTypeId]["dbType"],
-  IsNullable<Column>,
-  true,
-  IsGenerated<Column>,
-  IsPrimaryKey<Column>,
-  Column[typeof ColumnTypeId]["unique"],
-  ReferencesOf<Column>
-> & PreserveColumnModifiers<Column, true> & DdlRequirements<Value, Column> & ComputedState<Value, "default">
+// Resolve the column once the pipe input is known. Checking a generic
+// modifier against Pipeable would otherwise expand the full DDL expression.
+type ComputedColumn<Input, Value extends DdlExpression, Mode extends "default" | "generated"> =
+  [Input] extends [infer Column extends AnyColumnDefinition]
+    ? ColumnDefinition<
+        SelectType<Column>,
+        InsertType<Column>,
+        UpdateType<Column>,
+        Column[typeof ColumnTypeId]["dbType"],
+        IsNullable<Column>,
+        Mode extends "default" ? true : false,
+        Mode extends "generated" ? true : IsGenerated<Column>,
+        IsPrimaryKey<Column>,
+        Column[typeof ColumnTypeId]["unique"],
+        ReferencesOf<Column>
+      > & PreserveColumnModifiers<Column, true> & DdlRequirements<Value, Column> & ComputedState<Value, Mode>
+    : never
 
 type DdlTypedColumn<Column extends AnyColumnDefinition> = ColumnDefinition<
   SelectType<Column>,
@@ -170,19 +175,6 @@ type DriverValueMappedColumn<Column extends AnyColumnDefinition> = ColumnDefinit
   ReferencesOf<Column>,
   Column[typeof ColumnTypeId]["dependencies"]
 > & PreserveColumnModifiers<Column>
-
-type GeneratedColumn<Column extends AnyColumnDefinition, Value extends DdlExpression> = ColumnDefinition<
-  SelectType<Column>,
-  InsertType<Column>,
-  UpdateType<Column>,
-  Column[typeof ColumnTypeId]["dbType"],
-  IsNullable<Column>,
-  false,
-  true,
-  IsPrimaryKey<Column>,
-  Column[typeof ColumnTypeId]["unique"],
-  ReferencesOf<Column>
-> & PreserveColumnModifiers<Column, true> & DdlRequirements<Value, Column> & ComputedState<Value, "generated">
 
 const identityKinds = ["int", "int2", "int4", "int8", "integer", "smallint", "bigint"] as const
 
@@ -610,7 +602,7 @@ const applyDefault = <Value extends DdlExpression>(value: Value, mode: "default"
   <Column extends AnyColumnDefinition>(
     column: Column["metadata"] extends { readonly identity: unknown } ? never :
       IsGenerated<Column> extends true ? never : CompatibleDdlExpression<Column, Value>
-  ): HasDefaultColumn<Column, Value> => {
+  ): ComputedColumn<Column, Value, "default"> => {
     if (column.metadata.identity) throw new Error("An identity column cannot have a default")
     if (column.metadata.generated) throw new Error("A generated column cannot have a default")
     validateDdlExpression(value, undefined, undefined, mode)
@@ -621,7 +613,7 @@ const applyDefault = <Value extends DdlExpression>(value: Value, mode: "default"
       defaultValue: value,
       generatedValue: undefined,
       identity: undefined
-    }) as HasDefaultColumn<Column, Value>
+    }) as ComputedColumn<Column, Value, "default">
   }
 
 /** Marks a column as having a database default expression and therefore optional on insert. */
@@ -641,7 +633,7 @@ export const generated = <Value extends DdlExpression>(
   <Column extends AnyColumnDefinition>(
     column: Column["metadata"] extends { readonly identity: unknown } ? never :
       HasDefault<Column> extends true ? never : CompatibleDdlExpression<Column, Value>
-  ): GeneratedColumn<Column, Value> => {
+  ): ComputedColumn<Column, Value, "generated"> => {
     if (column.metadata.identity) throw new Error("An identity column cannot have a generated expression")
     if (column.metadata.hasDefault) throw new Error("A column with a default cannot have a generated expression")
     validateDdlExpression(value, undefined, undefined, "generated")
@@ -653,7 +645,7 @@ export const generated = <Value extends DdlExpression>(
       defaultValue: undefined,
       generatedValue: value,
       identity: undefined
-    }) as GeneratedColumn<Column, Value>
+    }) as ComputedColumn<Column, Value, "generated">
   }
 
 /** Preserves the exact SQL type used for DDL rendering. */

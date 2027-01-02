@@ -1278,7 +1278,7 @@ export type PublicStructuredFromConstraint<
 // expand every arm of a recursive CTE before the next clause sees it.
 export type FromPlan<MutationTable extends Table.AnyTable<string>, Source extends FromInput, Dialect extends string> =
   <PlanValue extends CoreQuery.Plan.Any>(
-    plan: PlanValue & FromPlanConstraint<MutationTable, PlanValue, Source, Dialect>
+    plan: PlanValue & NoInfer<FromPlanConstraint<MutationTable, PlanValue, Source, Dialect>>
   ) => NoInfer<FromPlanResult<PlanValue, Source, Dialect>>
 
 export type PublicNonStructuredFromApi<EngineDialect extends string, MutationTable extends Table.AnyTable<string>> = <Source extends Exclude<FromInput, CoreQuery.AnyValuesSource | CoreQuery.AnyUnnestSource | CoreQuery.AnyTableFunctionSource>>(

@@ -22,8 +22,12 @@ type WriteMode<Column extends AnyColumnDefinition> =
   IsNullable<Column> extends true ? "optional" :
   HasDefault<Column> extends true ? "optional" : "required"
 
+// Reuse the same field decision across tables with matching column definitions.
+type WriteKey<K extends PropertyKey, Column extends AnyColumnDefinition, Mode extends "optional" | "generated"> =
+  WriteMode<Column> extends Mode ? K : never
+
 type WriteKeys<Fields extends TableFieldMap, Mode extends "optional" | "generated"> = {
-  [K in keyof Fields]: WriteMode<Fields[K]> extends Mode ? K : never
+  [K in keyof Fields]: WriteKey<K, Fields[K], Mode>
 }[keyof Fields]
 
 type RequiredInsertKeys<Fields extends TableFieldMap> =
