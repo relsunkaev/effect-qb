@@ -26,6 +26,7 @@ import {
   allowsForeignKey,
   collectInlineOptions,
   resolvePrimaryKeyColumns,
+  renderReferentialAction,
   type ColumnList,
   type DdlExpressionLike,
   type IndexKeySpec,
@@ -603,7 +604,7 @@ type TableSchemaCache<
 // Table-dependent checks need column and key metadata. Keep their implementation
 // with the source so plans without tables do not pull it into the query builder.
 const makeChecks = () => Object.freeze({
-  validateDdlFields, validateOptions, columnRequirements, optionRequirements, invalidAssignment, unboundedTargets, keyLookup, assertUniqueValues, conflictClause,
+  validateDdlFields, validateOptions, renderReferentialAction, columnRequirements, optionRequirements, invalidAssignment, unboundedTargets, keyLookup, assertUniqueValues, conflictClause,
   checkSnapshot, readMutationRow, writableValues, incompleteInsert, proveOrdering, updatePredicate
 })
 let sharedChecks: ReturnType<typeof makeChecks> | undefined

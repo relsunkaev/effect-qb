@@ -31,7 +31,7 @@ import {
 import { groupingKeyOfExpression } from "../grouping-key.js"
 import { expressionChildren, expressionNode } from "../query/visitor.js"
 import * as SchemaExpression from "../schema-expression-value.js"
-import { renderReferentialAction, type DdlExpressionLike, type TableOptionSpec } from "../table-options.js"
+import type { DdlExpressionLike, TableOptionSpec } from "../table-options.js"
 import * as Casing from "../casing.js"
 
 const renderCastType = (dialect: SqlDialect, dbType: Expression.DbType.Any): string =>
@@ -159,7 +159,8 @@ const renderCreateTableSql = (
   )
   const options = table[Table.OptionsSymbol] as unknown
   const tableOptions = (Array.isArray(options) ? options : [options]) as readonly TableOptionSpec[]
-  table[Table.TypeId].checks.validateOptions(table[Table.TypeId].name, fields, tableOptions, tableCasing)
+  const { validateOptions, renderReferentialAction } = table[Table.TypeId].checks
+  validateOptions(table[Table.TypeId].name, fields, tableOptions, tableCasing)
   for (const option of tableOptions) {
     if (typeof option !== "object" || option === null || !("kind" in option)) {
       continue
