@@ -57,7 +57,7 @@ type LocalRequirement =
   | "localDistinct" | "localLock" | "localRowLock" | "localLockRestriction" | GroupClause | { readonly correlatedClause: unknown }
 // EXCLUDED can be referenced by a correlated subquery in an update expression.
 // Carry its origin through plan boundaries, up to the owning conflict clause.
-export type PlanRequirement = { readonly unorderedPage: true } | QueryRequirement | Cte.Requirement | typeof Unbound | ParameterMarker | LocalRequirement | Unfiltered | "sqliteNegativePage" | { readonly excluded: unknown }
+export type PlanRequirement = "disconnectedJoin" | "multiRowScalar" | { readonly ambiguousPage: string } | { readonly unorderedPage: true } | QueryRequirement | Cte.Requirement | typeof Unbound | ParameterMarker | LocalRequirement | Unfiltered | "sqliteNegativePage" | { readonly excluded: unknown }
   | "localPage" | "distinctOnOrder" | "distinctOrder" | "mysqlDistinctOrder" | "emptySelect" | "computedPage" | "unqualifiedColumn"
   | { readonly inspectedReads: string; readonly inspectedWrites: string } | { readonly extension: string }
 
@@ -1466,7 +1466,7 @@ export type UnfilteredMutation<P extends Plan.Any> = P extends unknown
 
 export type NestedRequirements<P extends Plan.Any, Exists extends boolean = false, DirectCte extends boolean = false> =
   | Ordering.Issues<P>
-  | (Exists extends true ? never : UnorderedPage<P>)
+  | (Exists extends true ? never : UnorderedPage<P, true>)
   | Exclude<PlanRequirements<P>, LocalRequirement> | LockRequirements<P> | ShadowedExcluded<P> | UnfilteredMutation<P> | NestedAccess<P>
   // Direct CTE dependencies share a single WITH list and are carried by Cte.Declared.
   | (DirectCte extends true ? never : Cte.Nested<P>)
@@ -1503,7 +1503,10 @@ type NodeRequirements<Node> =
         ? (M extends { readonly filter: infer P } ? "aggregateFilter" | ExpressionRequirements<P> : never)
           | (M extends { readonly orderBy: infer Terms } ? "aggregateOrder" | ExpressionRequirements<Fields<ArrayMember<Terms>, "value">> : never)
         : never)
-    | (Node extends { readonly plan: infer Nested extends Plan.Any } ? NestedRequirements<Nested, Node extends { readonly kind: "exists" } ? true : false> | Cte.Embedded<Nested> : never)
+    | (Node extends { readonly plan: infer Nested extends Plan.Any }
+        ? NestedRequirements<Nested, Node extends { readonly kind: "exists" } ? true : false> | Cte.Embedded<Nested>
+          | (Node extends { readonly kind: "scalarSubquery" } ? "many" extends RowCount<Nested> ? "multiRowScalar" : never : never)
+        : never)
     | JsonRequirements<Node>
     | import("../datatypes/capabilities.js").PostgresNodeRequirements<Node>
     | ExpressionRequirements<ExpressionChildren<Node>>
@@ -1726,7 +1729,7 @@ export type AddJoinRequired<
   SourceRequired extends string = never
 > = Exclude<
   Required | SourceRequired | Expression.DependenciesOf<Predicate>,
-  AvailableNames<Available> | JoinedName
+  (keyof Available & string) | JoinedName
 >
 
 /** Merges two aggregation kinds through a derived expression. */
@@ -2036,10 +2039,10 @@ interface EffectiveSource<
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext,
   K extends keyof Available
-> extends RowSet.Source<
-  Available[K]["name"], RowSet.SourceMode,
-  PresentFormulaOfSource<Available[K]>, PresenceWitnessesOfSource<Available[K]>
-> {
+> extends RowSet.AnySource {
+  readonly name: Available[K]["name"]
+  readonly _presentFormula?: PresentFormulaOfSource<Available[K]>
+  readonly _presenceWitnesses?: readonly PresenceWitnessesOfSource<Available[K]>[]
   readonly mode: K extends RequiredSourceNamesInScope<Available, Assumptions, Facts> ? "required" : Available[K]["mode"]
   readonly baseName?: Available[K]["baseName"] & string
 }

@@ -6,7 +6,7 @@ import type * as JsonSchema from "effect-qb/postgres/json-schema"
 import * as Sq from "effect-qb/sqlite"
 import {
   allDetails, authors, byId, conflict, details, lines, matches, optionalProfile, profiles, publish,
-  read, report, same, strict, summary
+  read, report, same, strict, summary, sql, pg, transaction, schema, recent, mysql, sqlite
 } from "./dist/optins.js"
 import * as Standalone from "./dist/optins-standalone.js"
 
@@ -65,3 +65,20 @@ if (retryable) {
   // @ts-expect-error transaction conflicts here are specifically serialization failures
   const duplicate: "unique_violation" = retryable.condition
 }
+
+pg.execute(recent)
+const bookIds = sql.select({ id: schema.books.author }).pipe(sql.from(schema.books))
+const bookId: Query.ResultRow<typeof bookIds>["id"] = 1
+// @ts-expect-error Closure preserves foreign column types.
+const invalidBookId: Query.ResultRow<typeof bookIds>["id"] = "1"
+const allAuthors = sql.select(authors.columns).pipe(sql.from(authors))
+// @ts-expect-error A scalar requires at most one row.
+sql.scalar(allAuthors)
+// @ts-expect-error A project join still needs a link.
+allAuthors.pipe(sql.innerJoin(profiles, sql.eq(profiles.id, 1)))
+// @ts-expect-error A prebuilt unordered page fails after declaration emission.
+pg.execute(allAuthors.pipe(Query.limit(1)))
+// @ts-expect-error A transaction retains the configured filter requirement.
+transaction(tx => tx.execute(sql.delete(authors)))
+mysql(tx => tx.execute(recent))
+sqlite(tx => tx.execute(recent))

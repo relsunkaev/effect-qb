@@ -5,7 +5,7 @@ type Size<Requirements, Kind extends "limit" | "offset"> =
 
 // LIMIT takes precedence, including LIMIT 0 OFFSET n. A computed size or
 // a literal union containing zero needs the runtime visit to decide.
-type Page<Requirements> = [Size<Requirements, "limit">] extends [never]
+export type Page<Requirements> = [Size<Requirements, "limit">] extends [never]
   ? Size<Requirements, "offset"> : Size<Requirements, "limit">
 
 type Local<P extends Query.Plan.Any, Requirements = Query.PlanRequirements<P>, Value = Page<Requirements>> =
@@ -17,6 +17,6 @@ type Local<P extends Query.Plan.Any, Requirements = Query.PlanRequirements<P>, V
     : never
 
 /** A closed scope cannot gain ordering from another SELECT. */
-export type UnorderedPage<P extends Query.Plan.Any> =
+export type UnorderedPage<P extends Query.Plan.Any, Closed extends boolean = false> =
   [Extract<Query.PlanRequirements<P>, { readonly page: string }>] extends [never] ? never
-    : P extends unknown ? Local<P> : never
+    : P extends unknown ? Local<P> | (Closed extends true ? import("./pagination.js").PageIssue<P> : never) : never

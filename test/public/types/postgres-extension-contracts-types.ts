@@ -27,6 +27,8 @@ tree.matches(path, tree.path("Books"))
 Ltree.depth(path)
 
 const hs = Hstore.make("extras")
+Column.boolean().pipe(Column.generated(hs.hasKey(hs.fromEntries(["id", "1"]), "id")))
+Column.int().pipe(Column.generated(Postgis.geometry.srid(Postgis.geometry.point(1, 2, 4326))))
 const left = hs.fromEntries(["a", "old"], ["blank", null], ["empty", ""])
 const right = hs.fromEntries(["a", "first"], ["a", "new"], ["other", "x"])
 const merged = hs.merge(left, right)
