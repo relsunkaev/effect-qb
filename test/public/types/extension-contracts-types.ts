@@ -83,6 +83,28 @@ Table.make("answers", { n: Column.int().pipe(Column.generated(immutable())) })
 // @ts-expect-error a generated value may not call a volatile function
 Table.make("random", { n: Column.int().pipe(Column.generated(volatile())) })
 
+const sample = Pg.Function.define({
+  ...current.declaration, name: "sample", parameters: [], returns: Pg.Type.int4(), readOnly: true, nullability: "never"
+})
+const compare = Pg.Operator.binary({
+  ...current.declaration, operator: "#=", left: Pg.Type.int4(), right: Pg.Type.int4(), result: Type.boolean()
+})
+Query.select({ sample: sample(), same: compare(1, 2) })
+Column.int().pipe(Column.default(sample()))
+// @ts-expect-error read-only routines need explicit immutability to generate a column
+Column.int().pipe(Column.generated(sample()))
+// @ts-expect-error wrapping the call in arithmetic cannot establish immutability
+Table.option({ kind: "index", keys: [{ kind: "expression", expression: Query.add(sample(), 1) }] })
+// @ts-expect-error a partial index also requires an immutable operator
+Pg.Column.index({ predicate: compare(1, 2) })
+Pg.Column.index({ predicate: op(1, 2) })
+declare const volatility: "stable" | "immutable"
+const uncertain = Pg.Function.define({ name: "uncertain", parameters: [], returns: Pg.Type.int4(), volatility })
+// @ts-expect-error an uncertain volatility category cannot guarantee immutability
+Column.int().pipe(Column.generated(uncertain()))
+// @ts-expect-error an opaque function name has no immutability declaration either
+Pg.Column.index({ predicate: Query.isNotNull(Pg.Function.call("hidden", 1)) })
+
 Table.make("scores", { n: Pg.Column.float4().pipe(Column.generated(Trigram.similarity("cat", "cats"))) })
 // @ts-expect-error a trigram threshold depends on the current session's settings
 Table.make("threshold", { n: Column.boolean().pipe(Column.generated(Trigram.matches("cat", "cats"))) })

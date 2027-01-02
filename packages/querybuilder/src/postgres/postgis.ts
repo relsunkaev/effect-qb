@@ -26,12 +26,12 @@ type Int = ReturnType<typeof Pg.int4>
 type Bool = ReturnType<typeof Pg.bool>
 type Text = ReturnType<typeof Type.text>
 type Fn<S extends string, N extends string, P extends readonly PgType[], R extends PgType> =
-  Routine<P, R, N extends "st_distance" ? "maybe" : "propagate", false, true, N, S, "postgis">
+  Routine<P, R, N extends "st_distance" ? "maybe" : "propagate", false, true, N, S, "postgis", string, "immutable">
 
 type Coordinates = readonly [Float, Float, Int]
 export type Call<S extends string, N extends string, P extends readonly PgType[], R extends PgType,
   Args extends readonly unknown[]> = RoutineExpression<
-    Args, R, N extends "st_distance" ? "maybe" : "propagate", false, true, N, S, P, "postgis"
+    Args, R, N extends "st_distance" ? "maybe" : "propagate", false, true, N, S, P, "postgis", string, "immutable"
   >
 
 // Different subtypes and Z/M axes are legal in 2D comparisons. The strict
@@ -93,7 +93,7 @@ export function make(): Postgis<"">
 export function make<S extends string>(schema: IdentifierInput<S>): Postgis<S>
 export function make<S extends string = "">(schema?: IdentifierInput<S>) {
   const common = {
-    extension: "postgis", readOnly: true, nullability: "propagate",
+    extension: "postgis", readOnly: true, nullability: "propagate", volatility: "immutable",
     ...(schema === undefined ? {} : { schema })
   } as const
   const spatial = (kind: string) => Object.assign(Pg.define({

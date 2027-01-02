@@ -9,6 +9,16 @@ import * as Postgis from "effect-qb/postgres/postgis"
 
 const renderer = Pg.Renderer.make()
 
+test("built-in hstore and PostGIS operations declare immutability for generated columns", () => {
+  const table = Table.make("metrics", {
+    hasId: Column.boolean().pipe(Column.generated(Hstore.hasKey(Hstore.fromEntries(["id", "1"]), "id"))),
+    srid: Column.int().pipe(Column.generated(Postgis.geometry.srid(Postgis.geometry.point(1, 2, 4326))))
+  })
+  const { sql } = renderer.render(Q.createTable(table))
+  expect(sql).toContain("as hstore) ?")
+  expect(sql).toContain('"st_srid"("st_point"')
+})
+
 test("spatial references survive columns, transforms and derived queries", () => {
   const { geometry, geography } = Postgis.strict("My GIS")
   const places = Table.make("places", {
