@@ -9,11 +9,12 @@ import type * as Expression from "../internal/scalar.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { enrichDbType } from "../internal/datatypes/enrich.js"
 import {
-  BigIntStringSchema,
-  DecimalStringSchema,
-  LocalDateStringSchema,
-  LocalDateTimeStringSchema,
-  LocalTimeStringSchema,
+  lazySchema,
+  bigIntStringSchema,
+  decimalStringSchema,
+  localDateStringSchema,
+  localDateTimeStringSchema,
+  localTimeStringSchema,
   type BigIntString,
   type DecimalString,
   type LocalDateString,
@@ -43,7 +44,7 @@ const boundedString = (length?: number): Schema.Schema<string> =>
     ? Schema.String
     : Schema.String.check(Schema.isMaxLength(length))
 
-const finiteNumber = /*#__PURE__*/ Schema.Number.check(/*#__PURE__*/ Schema.isFinite())
+const finiteNumber = /*#__PURE__*/ lazySchema(() => Schema.Number.check(Schema.isFinite()))
 
 export const custom = <SchemaType extends Schema.Top, Db extends Expression.DbType.Any>(
   schema: SchemaType,
@@ -92,11 +93,11 @@ export const char = <const N extends number = 1>(length?: Parameters.Length<N>) 
   })
 }
 export const int = () => primitive(Schema.Int, standardDatatypes.int())
-export const bigint = () => primitive(BigIntStringSchema, standardDatatypes.bigint())
+export const bigint = () => primitive(bigIntStringSchema(), standardDatatypes.bigint())
 export const number = <const P extends number = number, const S extends number = 0>(
   options?: Parameters.DecimalParameters<P, S>
 ) =>
-  makeColumnDefinition(DecimalStringSchema, {
+  makeColumnDefinition(decimalStringSchema(), {
     dbType: Parameters.decimal<ReturnType<typeof standardDatatypes.decimal>, P, S>(standardDatatypes.decimal(), options),
     nullable: false,
     hasDefault: false,
@@ -107,15 +108,15 @@ export const number = <const P extends number = number, const S extends number =
     ddlType: Parameters.numericDdlType("decimal", options),
     identity: undefined
   })
-export const real = () => primitive(finiteNumber, standardDatatypes.real())
+export const real = () => primitive(finiteNumber(), standardDatatypes.real())
 export const boolean = () => primitive(Schema.Boolean, standardDatatypes.boolean())
-export const date = () => primitive(LocalDateStringSchema, standardDatatypes.date())
+export const date = () => primitive(localDateStringSchema(), standardDatatypes.date())
 export const time = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
-  primitive(LocalTimeStringSchema, standardDatatypes.time(), precision)
+  primitive(localTimeStringSchema(), standardDatatypes.time(), precision)
 export const datetime = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
-  primitive(LocalDateTimeStringSchema, standardDatatypes.datetime(), precision)
+  primitive(localDateTimeStringSchema(), standardDatatypes.datetime(), precision)
 export const timestamp = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
-  primitive(LocalDateTimeStringSchema, standardDatatypes.timestamp(), precision)
+  primitive(localDateTimeStringSchema(), standardDatatypes.timestamp(), precision)
 export const blob = () => primitive(Schema.Uint8Array, standardDatatypes.blob())
 export const json = <SchemaType extends Schema.Top>(
   schema: SchemaType

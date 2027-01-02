@@ -5,9 +5,9 @@ import type * as ExpressionAst from "../../internal/expression-ast.js"
 import { makeExpression } from "../../internal/query/plan.js"
 import { sqliteDatatypes } from "../datatypes/index.js"
 import {
-  LocalDateStringSchema,
-  LocalDateTimeStringSchema,
-  LocalTimeStringSchema,
+  localDateStringSchema,
+  localDateTimeStringSchema,
+  localTimeStringSchema,
   type LocalDateString,
   type LocalDateTimeString,
   type LocalTimeString
@@ -56,7 +56,7 @@ export const currentDate = () =>
   makeTemporal(
     "current_date",
     sqliteDatatypes.date(),
-    LocalDateStringSchema
+    localDateStringSchema()
   )
 
 /** SQLite current time. */
@@ -64,7 +64,7 @@ export const currentTime = () =>
   makeTemporal(
     "current_time",
     sqliteDatatypes.time(),
-    LocalTimeStringSchema
+    localTimeStringSchema()
   )
 
 /** SQLite current timestamp. */
@@ -72,7 +72,7 @@ export const currentTimestamp = () =>
   makeTemporal(
     "current_timestamp",
     sqliteDatatypes.timestamp(),
-    LocalDateTimeStringSchema
+    localDateTimeStringSchema()
   )
 
 /** SQLite local time. */
@@ -80,7 +80,7 @@ export const localTime = () =>
   makeTemporal(
     "localtime",
     sqliteDatatypes.time(),
-    LocalTimeStringSchema
+    localTimeStringSchema()
   )
 
 /** SQLite local timestamp. */
@@ -88,7 +88,7 @@ export const localTimestamp = () =>
   makeTemporal(
     "localtimestamp",
     sqliteDatatypes.timestamp(),
-    LocalDateTimeStringSchema
+    localDateTimeStringSchema()
   )
 
 /** SQLite current instant-like timestamp. */
@@ -96,5 +96,5 @@ export const now = () =>
   makeTemporal(
     "now",
     sqliteDatatypes.timestamp(),
-    LocalDateTimeStringSchema
+    localDateTimeStringSchema()
   )

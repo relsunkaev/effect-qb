@@ -10,15 +10,16 @@ import type { ProjectionScope } from "../projection-model.js"
 import { isJsonDbType } from "./driver-value-mapping.js"
 import { isRecord, runtimeTag } from "./value-validation.js"
 import {
-  BigIntStringSchema,
-  DecimalStringSchema,
-  InstantStringSchema,
-  JsonValueSchema,
-  LocalDateStringSchema,
-  LocalDateTimeStringSchema,
-  LocalTimeStringSchema,
-  OffsetTimeStringSchema,
-  YearStringSchema
+  lazySchema,
+  bigIntStringSchema,
+  decimalStringSchema,
+  instantStringSchema,
+  jsonValueSchema,
+  localDateStringSchema,
+  localDateTimeStringSchema,
+  localTimeStringSchema,
+  offsetTimeStringSchema,
+  yearStringSchema
 } from "./value.js"
 import type { RuntimeTag } from "../datatypes/shape.js"
 
@@ -26,26 +27,26 @@ export type RuntimeSchema = Schema.Top
 
 const schemaCache = new WeakMap<Expression.Any, RuntimeSchema | undefined>()
 
-const FiniteNumberSchema = /*#__PURE__*/ Schema.Number.check(/*#__PURE__*/ Schema.isFinite())
+const finiteNumberSchema = /*#__PURE__*/ lazySchema(() => Schema.Number.check(Schema.isFinite()))
 
-const runtimeSchemas: Readonly<Record<RuntimeTag, RuntimeSchema | undefined>> = {
-  string: Schema.String,
-  number: FiniteNumberSchema,
-  bigintString: BigIntStringSchema,
-  boolean: Schema.Boolean,
-  json: JsonValueSchema,
-  localDate: LocalDateStringSchema,
-  localTime: LocalTimeStringSchema,
-  offsetTime: OffsetTimeStringSchema,
-  localDateTime: LocalDateTimeStringSchema,
-  instant: InstantStringSchema,
-  year: YearStringSchema,
-  decimalString: DecimalStringSchema,
-  bytes: Schema.Uint8Array,
-  get array() { return Schema.Array(Schema.Unknown) },
-  get record() { return Schema.Record(Schema.String, Schema.Unknown) },
-  null: Schema.Null,
-  unknown: undefined
+const runtimeSchemas: Readonly<Record<RuntimeTag, () => RuntimeSchema | undefined>> = {
+  string: () => Schema.String,
+  number: finiteNumberSchema,
+  bigintString: bigIntStringSchema,
+  boolean: () => Schema.Boolean,
+  json: jsonValueSchema,
+  localDate: localDateStringSchema,
+  localTime: localTimeStringSchema,
+  offsetTime: offsetTimeStringSchema,
+  localDateTime: localDateTimeStringSchema,
+  instant: instantStringSchema,
+  year: yearStringSchema,
+  decimalString: decimalStringSchema,
+  bytes: () => Schema.Uint8Array,
+  array: () => Schema.Array(Schema.Unknown),
+  record: () => Schema.Record(Schema.String, Schema.Unknown),
+  null: () => Schema.Null,
+  unknown: () => undefined
 }
 
 export const runtimeSchemaForDbType = (
@@ -67,7 +68,7 @@ export const runtimeSchemaForDbType = (
     return Schema.Struct(fields as Record<string, RuntimeSchema>)
   }
   const tag = runtimeTag(dbType)
-  return tag !== undefined && Object.hasOwn(runtimeSchemas, tag) ? runtimeSchemas[tag] : undefined
+  return tag !== undefined && Object.hasOwn(runtimeSchemas, tag) ? runtimeSchemas[tag]() : undefined
 }
 
 const makeSchemaFromAst = (ast: SchemaAST.AST): RuntimeSchema =>
@@ -106,7 +107,7 @@ const literalJsonAst = (value: unknown): SchemaAST.AST => {
     new SchemaAST.PropertySignature(key, literalJsonAst(item))
   ), [])
   if (value === null) return Schema.Null.ast
-  return isLiteral(value) ? Schema.Literal(value).ast : JsonValueSchema.ast
+  return isLiteral(value) ? Schema.Literal(value).ast : jsonValueSchema().ast
 }
 
 // SQLite creates intermediate containers during json_set and json_insert.
@@ -130,7 +131,7 @@ export const requiredJsonParent = (
   expression: Expression.Any, segments: readonly JsonPath.ExactSegment[]
 ): number => {
   const schema = expressionRuntimeSchema(expression)
-  if (!schema || schema === JsonValueSchema) return 0
+  if (!schema || schema === jsonValueSchema()) return 0
   let current = SchemaAST.toEncoded(schema.ast)
   let required = 0
   for (let index = 1; index < segments.length; index++) {
@@ -158,7 +159,7 @@ const editJsonPathAst = (
 ): SchemaAST.AST => {
   const [head, ...tail] = segments
   if (head === undefined) return edit.kind === "delete" ? ast : edit.value
-  if (ast === JsonValueSchema.ast) return ast
+  if (ast === jsonValueSchema().ast) return ast
   if (ast._tag === "Suspend") return editJsonPathAst(ast.thunk(), segments, edit)
   if (ast._tag === "Union") {
     return unionAst(ast.types.map((member) => editJsonPathAst(member, segments, edit)))!
@@ -169,7 +170,7 @@ const editJsonPathAst = (
     const siblings = ast.propertySignatures.filter((property) => property.name !== head.key)
     if (!tail.length && edit.kind === "delete") return new SchemaAST.Objects(siblings, ast.indexSignatures)
     if (tail.length && !child) return ast
-    let field = editJsonPathAst(child ?? JsonValueSchema.ast, tail, edit)
+    let field = editJsonPathAst(child ?? jsonValueSchema().ast, tail, edit)
     if (tail.length && (!existing || child?.context?.isOptional)) field = optional(field)
     if (!tail.length && edit.kind === "insert" && child) {
       // Object insertion is a no-op if the key already exists.
@@ -210,7 +211,7 @@ const editJsonPathAst = (
     const members = [...ast.elements, ...ast.rest]
     const updated = members.map((member) => editJsonPathAst(member, tail, edit))
     return new SchemaAST.Arrays(ast.isMutable, [], [
-      unionAst([...members, ...updated]) ?? JsonValueSchema.ast
+      unionAst([...members, ...updated]) ?? jsonValueSchema().ast
     ])
   }
   // A null/scalar intermediate value cannot be traversed by a JSON mutation.
@@ -255,19 +256,19 @@ const stripJsonNulls = (ast: SchemaAST.AST): SchemaAST.AST => {
 const mergeJsonAst = (
   dialect: string, left: SchemaAST.AST, right: SchemaAST.AST, depth = 0
 ): SchemaAST.AST => {
-  if (depth >= 12) return JsonValueSchema.ast
-  if (right._tag === "Unknown" || right._tag === "Any") return JsonValueSchema.ast
+  if (depth >= 12) return jsonValueSchema().ast
+  if (right._tag === "Unknown" || right._tag === "Any") return jsonValueSchema().ast
   if (right._tag === "Suspend") return mergeJsonAst(dialect, left, right.thunk(), depth)
   if (right._tag === "Union") return unionAst(right.types.map(item => mergeJsonAst(dialect, left, item, depth)))!
   if (dialect === "sqlite" && right._tag !== "Objects") return right
-  if (left._tag === "Unknown" || left._tag === "Any") return JsonValueSchema.ast
+  if (left._tag === "Unknown" || left._tag === "Any") return jsonValueSchema().ast
   if (left._tag === "Suspend") return mergeJsonAst(dialect, left.thunk(), right, depth)
   if (left._tag === "Union") return unionAst(left.types.map(item => mergeJsonAst(dialect, item, right, depth)))!
   if (right._tag === "Objects" && (left._tag === "Objects" || dialect === "sqlite")) {
     const base = left._tag === "Objects" ? left : undefined
     // A record with dynamic keys can overwrite any statically known field.
     if (base?.indexSignatures.length || right.indexSignatures.length) {
-      return Schema.Record(Schema.String, JsonValueSchema).ast
+      return Schema.Record(Schema.String, jsonValueSchema()).ast
     }
     const fields = new Map(base?.propertySignatures.map(({ name, type }) => [name, type]))
     for (const { name, type } of right.propertySignatures) {
@@ -339,7 +340,7 @@ const jsonCompatibleSchema = (schema: RuntimeSchema | undefined): RuntimeSchema 
   if (schema === undefined) {
     return undefined
   }
-  return isJsonCompatibleAst(schema.ast) ? schema : JsonValueSchema
+  return isJsonCompatibleAst(schema.ast) ? schema : jsonValueSchema()
 }
 
 const elementSchema = (
@@ -363,13 +364,13 @@ const buildStructSchema = (
   context?: ProjectionScope
 ): RuntimeSchema => {
   const fields = Object.fromEntries(
-    entries.map((entry) => [entry.key, elementSchema(entry.value, context) ?? JsonValueSchema])
+    entries.map((entry) => [entry.key, elementSchema(entry.value, context) ?? jsonValueSchema()])
   )
   return Schema.Struct(fields as Record<string, RuntimeSchema>)
 }
 
 const buildTupleSchema = (values: readonly Expression.Any[], context?: ProjectionScope): RuntimeSchema =>
-  Schema.Tuple(values.map((value) => elementSchema(value, context) ?? JsonValueSchema))
+  Schema.Tuple(values.map((value) => elementSchema(value, context) ?? jsonValueSchema()))
 
 const deriveCaseSchema = (
   ast: ExpressionAst.CaseNode,
@@ -413,11 +414,11 @@ export const jsonSchema = (
       const rootSchema = expressionRuntimeSchema(ast.base!, context)
       const baseSchema = rootSchema === undefined ? undefined : Schema.toEncoded(rootSchema)
       if (baseSchema === undefined || ast.segments === undefined ||
-        !exactJsonSegments(ast.segments)) return JsonValueSchema
+        !exactJsonSegments(ast.segments)) return jsonValueSchema()
       const edit: JsonEdit = ast.kind === "jsonSet"
-        ? { kind: "set", value: (elementSchema(ast.newValue!, context) ?? JsonValueSchema).ast }
+        ? { kind: "set", value: (elementSchema(ast.newValue!, context) ?? jsonValueSchema()).ast }
         : ast.kind === "jsonInsert"
-          ? { kind: "insert", value: (elementSchema(ast.insert!, context) ?? JsonValueSchema).ast,
+          ? { kind: "insert", value: (elementSchema(ast.insert!, context) ?? jsonValueSchema()).ast,
               after: ast.insertAfter === true }
           : { kind: "delete" }
       const updated = makeSchemaFromAst(editJsonPathAst(baseSchema.ast, ast.segments, edit))
@@ -425,7 +426,7 @@ export const jsonSchema = (
     }
     case "jsonStripNulls": {
       const schema = expressionRuntimeSchema(ast.value!, context)
-      return schema ? makeSchemaFromAst(stripJsonNulls(Schema.toEncoded(schema).ast)) : JsonValueSchema
+      return schema ? makeSchemaFromAst(stripJsonNulls(Schema.toEncoded(schema).ast)) : jsonValueSchema()
     }
     case "jsonConcat":
     case "jsonMerge": {
@@ -433,7 +434,7 @@ export const jsonSchema = (
       const right = expressionRuntimeSchema(ast.right!, context)
       return left && right
         ? makeSchemaFromAst(mergeJsonAst(dialect, Schema.toEncoded(left).ast, Schema.toEncoded(right).ast))
-        : JsonValueSchema
+        : jsonValueSchema()
     }
     case "jsonBuildObject":
       return buildStructSchema(ast.entries ?? [], context)
@@ -465,7 +466,7 @@ const deriveRuntimeSchema = (
       if (!ast.collection) return
       const json = ast.collection !== "array"
       const owner = windowed ? context : context?.aggregate(expression)
-      const item = elementSchema(ast.args.at(-1)!, owner, json) ?? (json ? JsonValueSchema : Schema.Unknown)
+      const item = elementSchema(ast.args.at(-1)!, owner, json) ?? (json ? jsonValueSchema() : Schema.Unknown)
       return ast.collection === "object" ? Schema.Record(Schema.String, item) : Schema.Array(item)
     }
     case "column":
@@ -483,7 +484,7 @@ const deriveRuntimeSchema = (
     case "count":
       return runtimeSchemaForDbType(state.dbType)
     case "jsonLength":
-      return FiniteNumberSchema
+      return finiteNumberSchema()
     case "max":
     case "min":
       return expressionRuntimeSchema(ast.value, context)
@@ -509,7 +510,7 @@ const deriveRuntimeSchema = (
     case "jsonTraverse": {
       const rootSchema = expressionRuntimeSchema(ast.base!, context)
       const subAst = rootSchema && ast.segments && storedAstAtPath(rootSchema.ast, ast.segments)
-      return subAst === undefined ? JsonValueSchema : makeSchemaFromAst(subAst)
+      return subAst === undefined ? jsonValueSchema() : makeSchemaFromAst(subAst)
     }
     default:
       if (booleanKinds.has(ast.kind)) return Schema.Boolean

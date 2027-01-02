@@ -9,10 +9,10 @@ import type * as Expression from "../internal/scalar.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { enrichDbType } from "../internal/datatypes/enrich.js"
 import {
-  DecimalStringSchema,
-  LocalDateStringSchema,
-  LocalDateTimeStringSchema,
-  LocalTimeStringSchema,
+  decimalStringSchema,
+  localDateStringSchema,
+  localDateTimeStringSchema,
+  localTimeStringSchema,
   type DecimalString,
   type LocalDateString,
   type LocalDateTimeString,
@@ -56,7 +56,7 @@ export const int = () => primitive(Schema.Int, sqliteDatatypes.int())
 export const number = <const P extends number = number, const S extends number = number>(
   options?: Parameters.DecimalParameters<P, S>
 ) =>
-  makeColumnDefinition(DecimalStringSchema, {
+  makeColumnDefinition(decimalStringSchema(), {
     dbType: Parameters.decimal<ReturnType<typeof sqliteDatatypes.decimal>, P, S>(sqliteDatatypes.decimal(), options),
     nullable: false,
     hasDefault: false,
@@ -68,10 +68,10 @@ export const number = <const P extends number = number, const S extends number =
     identity: undefined
   })
 export const boolean = () => primitive(Schema.Boolean, sqliteDatatypes.boolean())
-export const date = () => primitive(LocalDateStringSchema, sqliteDatatypes.date())
-export const time = () => primitive(LocalTimeStringSchema, sqliteDatatypes.time())
-export const datetime = () => primitive(LocalDateTimeStringSchema, sqliteDatatypes.datetime())
-export const timestamp = () => primitive(LocalDateTimeStringSchema, sqliteDatatypes.timestamp())
+export const date = () => primitive(localDateStringSchema(), sqliteDatatypes.date())
+export const time = () => primitive(localTimeStringSchema(), sqliteDatatypes.time())
+export const datetime = () => primitive(localDateTimeStringSchema(), sqliteDatatypes.datetime())
+export const timestamp = () => primitive(localDateTimeStringSchema(), sqliteDatatypes.timestamp())
 export const json = <SchemaType extends Schema.Top>(
   schema: SchemaType
 ): JsonColumnDefinition<SchemaType, Expression.DbType.Json<"sqlite", "json">> =>

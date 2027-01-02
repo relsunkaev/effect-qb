@@ -5,11 +5,11 @@ import type * as ExpressionAst from "../../internal/expression-ast.js"
 import { makeExpression } from "../../internal/query/plan.js"
 import { postgresDatatypes } from "../datatypes/index.js"
 import {
-  InstantStringSchema,
-  LocalDateStringSchema,
-  LocalDateTimeStringSchema,
-  LocalTimeStringSchema,
-  OffsetTimeStringSchema,
+  instantStringSchema,
+  localDateStringSchema,
+  localDateTimeStringSchema,
+  localTimeStringSchema,
+  offsetTimeStringSchema,
   type InstantString,
   type LocalDateString,
   type LocalDateTimeString,
@@ -60,7 +60,7 @@ export const now = () =>
   makeTemporal(
     "now",
     postgresDatatypes.timestamptz(),
-    InstantStringSchema
+    instantStringSchema()
   )
 
 /** Postgres current date. */
@@ -68,7 +68,7 @@ export const currentDate = () =>
   makeTemporal(
     "current_date",
     postgresDatatypes.date(),
-    LocalDateStringSchema
+    localDateStringSchema()
   )
 
 /** Postgres current time with time zone. */
@@ -76,7 +76,7 @@ export const currentTime = () =>
   makeTemporal(
     "current_time",
     postgresDatatypes.timetz(),
-    OffsetTimeStringSchema
+    offsetTimeStringSchema()
   )
 
 /** Postgres current timestamp with time zone. */
@@ -84,7 +84,7 @@ export const currentTimestamp = () =>
   makeTemporal(
     "current_timestamp",
     postgresDatatypes.timestamptz(),
-    InstantStringSchema
+    instantStringSchema()
   )
 
 /** Postgres local time without time zone. */
@@ -92,7 +92,7 @@ export const localTime = () =>
   makeTemporal(
     "localtime",
     postgresDatatypes.time(),
-    LocalTimeStringSchema
+    localTimeStringSchema()
   )
 
 /** Postgres local timestamp without time zone. */
@@ -100,5 +100,5 @@ export const localTimestamp = () =>
   makeTemporal(
     "localtimestamp",
     postgresDatatypes.timestamp(),
-    LocalDateTimeStringSchema
+    localDateTimeStringSchema()
   )

@@ -8,13 +8,14 @@ import { makeColumnDefinition, type ColumnDefinition, type JsonColumnDefinition 
 import type * as Expression from "../internal/scalar.js"
 import { enrichDbType } from "../internal/datatypes/enrich.js"
 import {
-  BigIntStringSchema,
-  DecimalStringSchema,
-  InstantStringSchema,
-  LocalDateStringSchema,
-  LocalDateTimeStringSchema,
-  LocalTimeStringSchema,
-  OffsetTimeStringSchema,
+  lazySchema,
+  bigIntStringSchema,
+  decimalStringSchema,
+  instantStringSchema,
+  localDateStringSchema,
+  localDateTimeStringSchema,
+  localTimeStringSchema,
+  offsetTimeStringSchema,
   type BigIntString,
   type DecimalString,
   type InstantString,
@@ -46,7 +47,7 @@ const boundedString = (length?: number): Schema.Schema<string> =>
     ? Schema.String
     : Schema.String.check(Schema.isMaxLength(length))
 
-const finiteNumber = /*#__PURE__*/ Schema.Number.check(/*#__PURE__*/ Schema.isFinite())
+const finiteNumber = /*#__PURE__*/ lazySchema(() => Schema.Number.check(Schema.isFinite()))
 
 export const custom = <SchemaType extends Schema.Top, Db extends Expression.DbType.Any>(
   schema: SchemaType,
@@ -68,11 +69,11 @@ export const uuid = () => primitive(Schema.String.check(Schema.isUUID()), postgr
 export const text = () => primitive(Schema.String, postgresDatatypes.text())
 export const int = () => primitive(Schema.Int, postgresDatatypes.int4())
 export const int2 = () => primitive(Schema.Int, postgresDatatypes.int2())
-export const int8 = () => primitive(BigIntStringSchema, postgresDatatypes.int8())
+export const int8 = () => primitive(bigIntStringSchema(), postgresDatatypes.int8())
 export const number = <const P extends number = number, const S extends number = number>(
   options?: Parameters.DecimalParameters<P, S>
 ) =>
-  makeColumnDefinition(DecimalStringSchema, {
+  makeColumnDefinition(decimalStringSchema(), {
     dbType: Parameters.decimal<ReturnType<typeof postgresDatatypes.numeric>, P, S>(postgresDatatypes.numeric(), options),
     nullable: false,
     hasDefault: false,
@@ -83,18 +84,18 @@ export const number = <const P extends number = number, const S extends number =
     ddlType: Parameters.numericDdlType("numeric", options),
     identity: undefined
   })
-export const float4 = () => primitive(finiteNumber, postgresDatatypes.float4())
-export const float8 = () => primitive(finiteNumber, postgresDatatypes.float8())
+export const float4 = () => primitive(finiteNumber(), postgresDatatypes.float4())
+export const float8 = () => primitive(finiteNumber(), postgresDatatypes.float8())
 export const boolean = () => primitive(Schema.Boolean, postgresDatatypes.boolean())
-export const date = () => primitive(LocalDateStringSchema, postgresDatatypes.date())
+export const date = () => primitive(localDateStringSchema(), postgresDatatypes.date())
 export const timestamp = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
-  primitive(LocalDateTimeStringSchema, postgresDatatypes.timestamp(), precision)
+  primitive(localDateTimeStringSchema(), postgresDatatypes.timestamp(), precision)
 export const time = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
-  primitive(LocalTimeStringSchema, postgresDatatypes.time(), precision)
+  primitive(localTimeStringSchema(), postgresDatatypes.time(), precision)
 export const timetz = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
-  primitive(OffsetTimeStringSchema, postgresDatatypes.timetz(), precision)
+  primitive(offsetTimeStringSchema(), postgresDatatypes.timetz(), precision)
 export const timestamptz = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
-  primitive(InstantStringSchema, postgresDatatypes.timestamptz(), precision)
+  primitive(instantStringSchema(), postgresDatatypes.timestamptz(), precision)
 export const interval = <const P extends number = number>(precision?: Parameters.FractionalSeconds<P>) =>
   primitive(Schema.String, postgresDatatypes.interval(), precision)
 export const bytea = () => primitive(Schema.Uint8Array, postgresDatatypes.bytea())

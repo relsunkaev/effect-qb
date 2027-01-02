@@ -9,9 +9,9 @@ import type * as Expression from "../internal/scalar.js"
 import type { NonEmptyStringInput } from "../internal/table-options.js"
 import { enrichDbType } from "../internal/datatypes/enrich.js"
 import {
-  DecimalStringSchema,
-  LocalDateStringSchema,
-  LocalDateTimeStringSchema,
+  decimalStringSchema,
+  localDateStringSchema,
+  localDateTimeStringSchema,
   type DecimalString,
   type LocalDateString,
   type LocalDateTimeString
@@ -54,7 +54,7 @@ export const int = () => primitive(Schema.Int, mysqlDatatypes.int())
 export const number = <const P extends number = number, const S extends number = number>(
   options?: Parameters.DecimalParameters<P, S>
 ) =>
-  makeColumnDefinition(DecimalStringSchema, {
+  makeColumnDefinition(decimalStringSchema(), {
     dbType: Parameters.decimal<ReturnType<typeof mysqlDatatypes.decimal>, P, S>(mysqlDatatypes.decimal(), options),
     nullable: false,
     hasDefault: false,
@@ -66,9 +66,9 @@ export const number = <const P extends number = number, const S extends number =
     identity: undefined
   })
 export const boolean = () => primitive(Schema.Boolean, mysqlDatatypes.boolean())
-export const date = () => primitive(LocalDateStringSchema, mysqlDatatypes.date())
-export const datetime = () => primitive(LocalDateTimeStringSchema, mysqlDatatypes.datetime())
-export const timestamp = () => primitive(LocalDateTimeStringSchema, mysqlDatatypes.timestamp())
+export const date = () => primitive(localDateStringSchema(), mysqlDatatypes.date())
+export const datetime = () => primitive(localDateTimeStringSchema(), mysqlDatatypes.datetime())
+export const timestamp = () => primitive(localDateTimeStringSchema(), mysqlDatatypes.timestamp())
 export const json = <SchemaType extends Schema.Top>(
   schema: SchemaType
 ): JsonColumnDefinition<SchemaType, Expression.DbType.Json<"mysql", "json">> =>

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import * as Schema from "effect/Schema"
-import { LocalTimeStringSchema, OffsetTimeStringSchema } from "#internal/runtime/value.ts"
+import { localTimeStringSchema, offsetTimeStringSchema } from "#internal/runtime/value.ts"
 import { fromDriverValue } from "#internal/runtime/driver-value-mapping.ts"
 import { Type } from "#standard"
 
@@ -17,8 +17,8 @@ test("native PostgreSQL time decoding preserves microseconds and the local-time 
 })
 
 test("local time and offset schemas enforce each clock boundary independently", () => {
-  const local = Schema.is(LocalTimeStringSchema)
-  const offset = Schema.is(OffsetTimeStringSchema)
+  const local = Schema.is(localTimeStringSchema())
+  const offset = Schema.is(offsetTimeStringSchema())
   expect(local("23:59:59.999999")).toBe(true)
   for (const time of ["24:00:00", "00:60:00", "00:00:60"]) {
     expect(local(time)).toBe(false)

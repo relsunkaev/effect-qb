@@ -38,41 +38,42 @@ const stringSchema = <Name extends string>(
   return base.pipe(Schema.check(Schema.makeFilter(validate)), Schema.brand<Name>(name))
 }
 
-export const LocalDateStringSchema: Schema.Schema<LocalDateString> =
-  /*#__PURE__*/ stringSchema("LocalDateString", isValidLocalDateString, localDatePattern)
-export const LocalTimeStringSchema: Schema.Schema<LocalTimeString> =
-  /*#__PURE__*/ stringSchema("LocalTimeString", isValidLocalTimeString, localTimePattern)
-export const OffsetTimeStringSchema: Schema.Schema<OffsetTimeString> =
-  /*#__PURE__*/ stringSchema("OffsetTimeString", isValidOffsetTimeString, offsetTimePattern)
-export const LocalDateTimeStringSchema: Schema.Schema<LocalDateTimeString> =
-  /*#__PURE__*/ stringSchema("LocalDateTimeString", isValidLocalDateTimeString, localDateTimePattern)
-export const InstantStringSchema: Schema.Schema<InstantString> =
-  /*#__PURE__*/ stringSchema("InstantString", isValidInstantString, instantPattern)
+// Build each schema once, only when a column or runtime lookup needs it.
+export const lazySchema = <S extends Schema.Top>(make: () => S) => {
+  let cached: S | undefined
+  return () => cached ??= make()
+}
 
-export const YearStringSchema = /*#__PURE__*/ Schema.String.pipe(
-  /*#__PURE__*/ Schema.check(/*#__PURE__*/ Schema.isPattern(/^\d{4}$/)),
-  /*#__PURE__*/ Schema.brand("YearString")
+export const localDateStringSchema: () => Schema.Schema<LocalDateString> =
+  /*#__PURE__*/ lazySchema(() => stringSchema("LocalDateString", isValidLocalDateString, localDatePattern))
+export const localTimeStringSchema: () => Schema.Schema<LocalTimeString> =
+  /*#__PURE__*/ lazySchema(() => stringSchema("LocalTimeString", isValidLocalTimeString, localTimePattern))
+export const offsetTimeStringSchema: () => Schema.Schema<OffsetTimeString> =
+  /*#__PURE__*/ lazySchema(() => stringSchema("OffsetTimeString", isValidOffsetTimeString, offsetTimePattern))
+export const localDateTimeStringSchema: () => Schema.Schema<LocalDateTimeString> =
+  /*#__PURE__*/ lazySchema(() => stringSchema("LocalDateTimeString", isValidLocalDateTimeString, localDateTimePattern))
+export const instantStringSchema: () => Schema.Schema<InstantString> =
+  /*#__PURE__*/ lazySchema(() => stringSchema("InstantString", isValidInstantString, instantPattern))
+export const yearStringSchema = /*#__PURE__*/ lazySchema(() =>
+  Schema.String.pipe(Schema.check(Schema.isPattern(/^\d{4}$/)), Schema.brand("YearString")))
+export const bigIntStringSchema: () => Schema.Schema<BigIntString> =
+  /*#__PURE__*/ lazySchema(() => stringSchema("BigIntString", isCanonicalBigIntString))
+export const decimalStringSchema: () => Schema.Schema<DecimalString> =
+  /*#__PURE__*/ lazySchema(() => stringSchema("DecimalString", isCanonicalDecimalString))
+
+export const jsonValueSchema: () => Schema.Schema<JsonValue> = /*#__PURE__*/ lazySchema(() =>
+  Schema.suspend(() =>
+    Schema.Union([
+      Schema.String,
+      Schema.Number.check(Schema.isFinite()),
+      Schema.Boolean,
+      Schema.Null,
+      Schema.Array(jsonValueSchema()),
+      Schema.Record(Schema.String, jsonValueSchema())
+    ])
+  )
 )
 
-export const BigIntStringSchema: Schema.Schema<BigIntString> =
-  /*#__PURE__*/ stringSchema("BigIntString", isCanonicalBigIntString)
-export const DecimalStringSchema: Schema.Schema<DecimalString> =
-  /*#__PURE__*/ stringSchema("DecimalString", isCanonicalDecimalString)
-
-export const JsonValueSchema: Schema.Schema<JsonValue> = /*#__PURE__*/ Schema.suspend(() =>
-  Schema.Union([
-    Schema.String,
-    Schema.Number.check(Schema.isFinite()),
-    Schema.Boolean,
-    Schema.Null,
-    Schema.Array(JsonValueSchema),
-    Schema.Record(Schema.String, JsonValueSchema)
-  ])
+export const jsonPrimitiveSchema: () => Schema.Schema<JsonPrimitive> = /*#__PURE__*/ lazySchema(() =>
+  Schema.Union([Schema.String, Schema.Number.check(Schema.isFinite()), Schema.Boolean, Schema.Null])
 )
-
-export const JsonPrimitiveSchema: Schema.Schema<JsonPrimitive> = /*#__PURE__*/ Schema.Union([
-  Schema.String,
-  /*#__PURE__*/ Schema.Number.check(/*#__PURE__*/ Schema.isFinite()),
-  Schema.Boolean,
-  Schema.Null
-])

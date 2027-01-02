@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import { isUniqueViolation } from "./errors.js"
 import type { Executor } from "./internal/execution/contract.js"
-import { BigIntStringSchema, LocalDateStringSchema } from "./internal/runtime/value.js"
+import { bigIntStringSchema, localDateStringSchema } from "./internal/runtime/value.js"
 import * as Column from "./standard/column.js"
 import * as Query from "./standard/query.js"
 import * as Table from "./standard/table.js"
@@ -62,8 +62,8 @@ export const driverConformance = <R, Tx = R, Probe = never>(
   })
   const wide = "9007199254740993"
   const day = "2024-02-29"
-  Schema.asserts(BigIntStringSchema, wide)
-  Schema.asserts(LocalDateStringSchema, day)
+  Schema.asserts(bigIntStringSchema(), wide)
+  Schema.asserts(localDateStringSchema(), day)
   const first = {
     id: 1, label: "O'Brien ? $1 ✓", data: { quantity: 8 },
     wide, day

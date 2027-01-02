@@ -5,9 +5,9 @@ import type * as ExpressionAst from "../../internal/expression-ast.js"
 import { makeExpression } from "../../internal/query/plan.js"
 import { mysqlDatatypes } from "../datatypes/index.js"
 import {
-  LocalDateStringSchema,
-  LocalDateTimeStringSchema,
-  LocalTimeStringSchema,
+  localDateStringSchema,
+  localDateTimeStringSchema,
+  localTimeStringSchema,
   type LocalDateString,
   type LocalDateTimeString,
   type LocalTimeString
@@ -56,7 +56,7 @@ export const currentDate = () =>
   makeTemporal(
     "current_date",
     mysqlDatatypes.date(),
-    LocalDateStringSchema
+    localDateStringSchema()
   )
 
 /** MySQL current time. */
@@ -64,7 +64,7 @@ export const currentTime = () =>
   makeTemporal(
     "current_time",
     mysqlDatatypes.time(),
-    LocalTimeStringSchema
+    localTimeStringSchema()
   )
 
 /** MySQL current timestamp. */
@@ -72,7 +72,7 @@ export const currentTimestamp = () =>
   makeTemporal(
     "current_timestamp",
     mysqlDatatypes.datetime(),
-    LocalDateTimeStringSchema
+    localDateTimeStringSchema()
   )
 
 /** MySQL LOCALTIME, a synonym for NOW that returns a local date and time. */
@@ -80,7 +80,7 @@ export const localTime = () =>
   makeTemporal(
     "localtime",
     mysqlDatatypes.datetime(),
-    LocalDateTimeStringSchema
+    localDateTimeStringSchema()
   )
 
 /** MySQL local timestamp. */
@@ -88,7 +88,7 @@ export const localTimestamp = () =>
   makeTemporal(
     "localtimestamp",
     mysqlDatatypes.datetime(),
-    LocalDateTimeStringSchema
+    localDateTimeStringSchema()
   )
 
 /** MySQL current instant-like timestamp. */
@@ -96,5 +96,5 @@ export const now = () =>
   makeTemporal(
     "now",
     mysqlDatatypes.datetime(),
-    LocalDateTimeStringSchema
+    localDateTimeStringSchema()
   )

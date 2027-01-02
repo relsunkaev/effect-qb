@@ -5,7 +5,7 @@ import { isExpressionValue } from "../../internal/query/dsl-runtime.js"
 import { makeExpression, type ExpressionInput } from "../../internal/query/plan.js"
 import { functionCall, type CallArguments, type FunctionResult } from "../../internal/query/function-call.js"
 import type { SafeSqlIdentifierPathInput } from "../../internal/table-options.js"
-import { BigIntStringSchema } from "../../internal/runtime/value.js"
+import { bigIntStringSchema } from "../../internal/runtime/value.js"
 import * as Scalar from "../../internal/scalar.js"
 import { postgresDatatypes as postgresType } from "../datatypes/index.js"
 import { cast, literal, uuidGenerateV4 as uuid } from "../internal/dsl.js"
@@ -93,7 +93,7 @@ const sequenceCall = (name: "nextval" | "pg_catalog.nextval", value: unknown): S
     throw new TypeError("nextVal requires a sequence, sequence name or regclass-compatible expression")
   }
   return makeExpression({
-    runtime: undefined as unknown as Scalar.BigIntString, dbType: postgresType.int8(), runtimeSchema: BigIntStringSchema,
+    runtime: undefined as unknown as Scalar.BigIntString, dbType: postgresType.int8(), runtimeSchema: bigIntStringSchema(),
     nullability: state.nullability, dialect: "postgres", kind: state.kind, dependencies: state.dependencies
   }, { kind: "function", name, args: [input] })
 }
