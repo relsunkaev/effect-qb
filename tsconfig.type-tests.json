@@ -10,6 +10,7 @@
     "test/internal/types/**/*.ts",
     "test/public/behavior/cte-constraints.behavior.test.ts",
     "test/public/behavior/statement.behavior.test.ts",
+    "test/public/behavior/runtime-reuse.behavior.test.ts",
     "test/public/behavior/local-column-casing.behavior.test.ts",
     "test/public/integration/*conformance.integration.ts",
     "test/public/integration/coercion-kind-matrix.integration.ts",
