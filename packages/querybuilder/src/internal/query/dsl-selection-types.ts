@@ -303,12 +303,13 @@ export type FromApi<EngineDialect extends string, MutationTable extends Table.An
 // input before distributing the result, including duplicates on one branch.
 type JoinScope<
   Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
-  Predicate extends CoreQuery.PredicateInput
+  Predicate extends CoreQuery.PredicateInput,
+  Available extends Record<string, import("../row-set.js").AnySource> = CoreQuery.AvailableOfPlan<Input>
 > = Input & NoInfer<
   CoreQuery.StatementOfPlan<Input> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
-    ? keyof CoreQuery.AvailableOfPlan<Input> extends never ? never
+    ? keyof Available extends never ? never
       : Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<Input>> extends never
-        ? [JoinIssue<Predicate, JoinBindings<CoreQuery.AvailableOfPlan<Input>, Predicate>>] extends [never]
+        ? [JoinIssue<Predicate, JoinBindings<Available, Predicate>>] extends [never]
           ? DistinctSource<Input, Source> : never
         : never
     : never
