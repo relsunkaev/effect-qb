@@ -34,7 +34,7 @@ import type {
   GuaranteedSourceNamesInFacts,
   PredicateState
 } from "../predicate/analysis.js"
-import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext, UnconstrainedPresence } from "../predicate/context.js"
+import type { AssumeFactsFalse, AssumeFactsTrue, JoinFacts, PredicateContext, UnconstrainedPresence } from "../predicate/context.js"
 import type { FormulaOfPredicate } from "../predicate/normalize.js"
 import type { ColumnKey, ColumnKeyOfAst, PredicateKeyOfAst } from "../predicate/key.js"
 import type { PredicateFormula, TrueFormula } from "../predicate/formula.js"
@@ -1973,7 +1973,7 @@ type PresenceWitnessesOfSource<Source extends RowSet.AnySource> =
 // Each ON clause implies a set of required sources. Walk those edges in
 // reverse when a missing source rules out the rows that depend on it.
 type ImpliedNames<Source extends RowSet.AnySource> =
-  PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Source>>>>
+  PreciseFactSet<JoinFacts<EmptyFacts, PresentFormulaOfSource<Source>>["sourceNames"]>
 
 type JoinDependencies<Available extends Record<string, RowSet.AnySource>> = {
   [K in AvailableNames<Available>]: ImpliedNames<Available[K]>
@@ -1998,19 +1998,21 @@ type Reachable<
 > = [Pending] extends [never] ? Seen
   : Reachable<Edges, Exclude<Edges[true extends HasOpenName<Names> ? Extract<Names, Pending> : Names & Pending], Pending | Seen>, Pending | Seen, Names>
 
+type AbsentIfOptional<Source extends RowSet.AnySource, Name> = Source["mode"] extends "required" ? never : Name
+
+// Reading the effective mode can resolve the entire join graph. Only do it
+// when the filter contradicts the join or rules out a non-null witness.
 type DirectlyAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext
 > = Extract<{
   readonly [K in AvailableNames<Available>]:
-    Available[K]["mode"] extends "required"
-      ? never
-      // Analyze the shared assumptions once, then apply each source's ON condition.
-      : AssumeFactsTrue<FactsOfFormula<Assumptions>, PresentFormulaOfSource<Available[K]>>["contradiction"] extends true
-        ? K
-        : [KnownGuaranteedNullKeys<Facts>] extends [never] ? never
-        : Extract<PresenceWitnessesOfSource<Available[K]>, KnownGuaranteedNullKeys<Facts>> extends never ? never : K
+    JoinFacts<FactsOfFormula<Assumptions>, PresentFormulaOfSource<Available[K]>>["contradiction"] extends true
+      ? AbsentIfOptional<Available[K], K>
+      : [KnownGuaranteedNullKeys<Facts>] extends [never] ? never
+      : Extract<PresenceWitnessesOfSource<Available[K]>, KnownGuaranteedNullKeys<Facts>> extends never
+        ? never : AbsentIfOptional<Available[K], K>
 }[AvailableNames<Available>], string>
 
 // Most queries never rule out a source. Build the reverse index only
