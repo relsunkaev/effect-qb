@@ -431,7 +431,10 @@ type TextComparison = "like" | "ilike" | "regexMatch" | "regexIMatch" | "regexNo
 
 // Only two columns bypass literal binding. A wrapped literal, even in a
 // union, still needs the opposite column's codec.
-type ColumnOperand = Expression.Any & { readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode }
+interface ColumnOperand extends Expression.Any {
+  readonly [ExpressionAst.TypeId]: ExpressionAst.ColumnNode
+}
+
 type CheckedOperand<L extends CoreQuery.ExpressionInput, R extends CoreQuery.ExpressionInput, D extends Profile, K extends OrdinaryComparison> =
   ComparableInput<L, R, D["dialect"], D["textDb"], D["numericDb"], D["boolDb"], D["timestampDb"], D["nullDb"], K>
 
@@ -444,8 +447,8 @@ type ComparisonOperand<Value extends CoreQuery.ExpressionInput, D extends Profil
 
 // A pair of built-in numeric columns shares an operator family across all
 // three dialects. Neither operand is a literal requiring codec validation.
-type NumericColumn = ColumnOperand & {
-  readonly [Expression.TypeId]: {
+interface NumericColumn extends ColumnOperand {
+  readonly [Expression.TypeId]: Expression.Any[typeof Expression.TypeId] & {
     readonly kind: "scalar"
     readonly dialect: "standard"
     readonly dbType: {

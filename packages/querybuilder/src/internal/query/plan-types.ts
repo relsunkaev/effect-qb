@@ -548,13 +548,17 @@ export type SelectDialect<Selection, Default extends string> =
  * The query layer only needs the plan metadata and the static table name. It
  * deliberately avoids depending on the full table-definition surface.
  */
-export type TableLike<Name extends string = string, Dialect extends string = string> = RowSet.RowSet<any, any, Record<string, RowSet.AnySource>, Dialect> & {
+export interface TableLike<Name extends string = string, Dialect extends string = string>
+  extends RowSet.RowSet<any, any, Record<string, RowSet.AnySource>, Dialect> {
   readonly [Table.TypeId]: {
     readonly name: Name
     readonly baseName: string
     readonly schemaName?: string | undefined
   }
 }
+
+// Reuse the same relation target for FROM, joins and source metadata.
+export type AnyTableSource = TableLike<any, any>
 
 /** Concrete schema table accepted by DDL builders. */
 export type SchemaTableLike = Table.AnyTable & {
@@ -798,7 +802,7 @@ type TableFunctionSourceShape = {
 type DerivedSourceAliasError = DerivedSourceRequiredError<Plan.Any>
 
 export type SourceLike =
-  | TableLike<any, any>
+  | AnyTableSource
   | DerivedSourceShape
   | CteSourceShape
   | LateralSourceShape
@@ -1045,7 +1049,7 @@ export type MutationValuesInput<
 
 /** Extracts a source name from either a table or a derived source. */
 export type SourceNameOf<Source extends SourceLike> =
-  Source extends TableLike<any, any> ? Source[typeof Table.TypeId]["name"] :
+  Source extends AnyTableSource ? Source[typeof Table.TypeId]["name"] :
     Source extends { readonly kind: "derived"; readonly name: infer Alias extends string } ? Alias :
       Source extends { readonly kind: "cte"; readonly name: infer Alias extends string } ? Alias :
         Source extends { readonly kind: "lateral"; readonly name: infer Alias extends string } ? Alias :
@@ -1076,7 +1080,7 @@ export type UpdateInputOfTarget<Target extends MutationTargetInput> =
       : never
 
 type SourceDialectOfRaw<Source extends SourceLike> =
-  Source extends TableLike<any, any> ? Source[typeof RowSet.TypeId]["dialect"] :
+  Source extends AnyTableSource ? Source[typeof RowSet.TypeId]["dialect"] :
     Source extends { readonly kind: "derived"; readonly plan: infer PlanValue extends Plan.Any } ? PlanDialectOf<PlanValue> :
       Source extends { readonly kind: "cte"; readonly plan: infer PlanValue extends Plan.Any } ? PlanDialectOf<PlanValue> :
         Source extends { readonly kind: "lateral"; readonly plan: infer PlanValue extends Plan.Any } ? PlanDialectOf<PlanValue> :
@@ -1088,7 +1092,7 @@ export type SourceDialectOf<Source extends SourceLike> = NormalizeDialect<Source
 
 /** Extracts the outer-scope requirements carried by a source. */
 export type SourceRequiredOf<Source extends SourceLike> =
-  Source extends TableLike<any, any> ? never :
+  Source extends AnyTableSource ? never :
   Source extends { readonly kind: "lateral"; readonly required: infer Required extends string } ? Required :
   Source extends { readonly kind: "tableFunction"; readonly [QueryTypeId]?: infer Inputs }
     ? DependenciesOf<Extract<Inputs, Expression.Any>>
@@ -1477,10 +1481,16 @@ export type RequirementsOf<P extends Plan.Any> = Extract<PlanRequirements<P>, Sq
 /** Collect only expression operands, never literal payloads or data type metadata. */
 type ArrayMember<Values> = Values extends readonly unknown[] ? Values[number] : never
 type Fields<Value, Keys> = Value extends unknown ? Value[Extract<keyof Value, Keys>] : never
-export type ExpressionChildren<Node> =
-  | Fields<Node, "value" | "left" | "right" | "base" | "newValue" | "insert" | "query" | "else" | "offset" | "defaultValue">
-  | ArrayMember<Fields<Node, "values" | "args" | "partitionBy" | "arguments">>
-  | Fields<ArrayMember<Fields<Node, "entries" | "orderBy" | "branches">>, "value" | "when" | "then">
+
+// Distribute before reading the keys. A unary/binary union can carry
+// different operands on each branch. Modifiers are handled by the caller.
+export type ExpressionChildren<Node> = Node extends unknown
+  ? keyof Node extends "kind" | "value" | "left" | "right" | "modifiers"
+    ? Node[keyof Node & ("value" | "left" | "right")]
+    : Fields<Node, "value" | "left" | "right" | "base" | "newValue" | "insert" | "query" | "else" | "offset" | "defaultValue">
+      | ArrayMember<Fields<Node, "values" | "args" | "partitionBy" | "arguments">>
+      | Fields<ArrayMember<Fields<Node, "entries" | "orderBy" | "branches">>, "value" | "when" | "then">
+  : never
 
 type NodeRequirements<Node> =
   Node extends { readonly left: infer Left; readonly right: infer Right }
@@ -1523,7 +1533,9 @@ export type SimpleExpression<Dialect extends string = string> = {
 
 // Most joins compare two columns. Only PostgreSQL descriptors may require
 // installed extensions on otherwise simple leaves and their operands.
-export type ExpressionRequirements<Value> = Value extends SimpleExpression<"standard" | "mysql" | "sqlite">
+export type SimpleNonPgExpression = SimpleExpression<"standard" | "mysql" | "sqlite">
+
+export type ExpressionRequirements<Value> = Value extends SimpleNonPgExpression
   ? Value extends { readonly [ExpressionAst.TypeId]: infer Node extends { readonly modifiers: unknown } }
     ? NodeRequirements<Node> : never
   : 0 extends (1 & Value) ? never
@@ -1561,7 +1573,7 @@ export type ConflictRequirements<Target, Options, TableTarget = never> =
       { readonly excluded: unknown }>
 
 export type SourceRequirements<Source> =
-  Source extends TableLike<any, any> ? never :
+  Source extends AnyTableSource ? never :
   // The seed contributes its own requirements through UNION ALL. A self
   // reference reads the working table without evaluating the seed again.
   Source extends { readonly __effect_qb_recursive__: true; readonly name: infer Name extends string }
@@ -1619,7 +1631,7 @@ type NonNullFieldNames<Fields extends Record<string, Expression.Any>> = {
 }[keyof Fields] & string
 
 export type PresenceWitnessKeysOfSource<Source extends SourceLike> =
-  Source extends TableLike<any, any>
+  Source extends AnyTableSource
     ? Source[typeof Table.TypeId] extends {
         readonly kind: "schema" | "alias"
         readonly fields: infer Fields extends Record<string, Expression.Any>
