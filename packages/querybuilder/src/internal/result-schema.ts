@@ -30,22 +30,21 @@ const jsonMatches = (value: unknown, path: readonly string[], allowed: ReadonlyS
   return value !== undefined && value !== null && allowed.has(valueKeyOfLiteral(String(value)))
 }
 
-// The same codec can back many columns and queries. Keep parameter-specific
-// filters local to the projection, outside these identity caches.
-const cachedSchema = (derive: (codec: Schema.Top) => Schema.Top) => {
-  const cache = new WeakMap<Schema.Top, Schema.Top>()
-  return (codec: Schema.Top) => {
-    let schema = cache.get(codec)
-    if (!schema) {
-      schema = derive(codec)
-      cache.set(codec, schema)
+// Share immutable results by identity. Keep parameter-specific filters local to each plan.
+export const cachedResult = <A extends object>(derive: (input: A) => A) => {
+  const cache = new WeakMap<A, A>()
+  return (input: A): A => {
+    let result = cache.get(input)
+    if (!result) {
+      result = derive(input)
+      cache.set(input, result)
     }
-    return schema
+    return result
   }
 }
 
-export const applicationType = /*#__PURE__*/ cachedSchema(Schema.toType)
-export const nullableType = /*#__PURE__*/ cachedSchema(Schema.NullOr)
+export const applicationType = /*#__PURE__*/ cachedResult<Schema.Top>(Schema.toType)
+export const nullableType = /*#__PURE__*/ cachedResult<Schema.Top>(Schema.NullOr)
 
 export const literalCheck = (allowed?: ReadonlySet<string>, excluded?: ReadonlySet<string>) => {
   if (allowed || excluded) return (value: unknown) => {

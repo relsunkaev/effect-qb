@@ -7,9 +7,9 @@ import { jsonMergeOperandNullability } from "./json/merge.js"
 import { isExpression } from "./json/path-operation.js"
 import type { StoredOf } from "./json/storage.js"
 import type { PredicateFormula } from "./predicate/formula.js"
-import { assumeFormulaTrue, caseResults, formulaOfExpression, hideBindings, predicateKeyOfExpression, trueFormula } from "./predicate/runtime.js"
+import { assumeFormulaTrue, caseResults, formulaOfExpression, hideBindings, predicateKeyOfExpression, sourceNameOfKey, trueFormula } from "./predicate/runtime.js"
 import { hasPresence } from "./presence.js"
-import { columnResultSchema, literalCheck } from "./result-schema.js"
+import { cachedResult, columnResultSchema, literalCheck, nullableType } from "./result-schema.js"
 import { flattenSelection, sameProjection, validateProjections, type Projection } from "./projections.js"
 import { inspectExpression } from "./query/inspect-expression.js"
 import * as Query from "./query/plan.js"
@@ -428,6 +428,9 @@ export function describeExpression(expression: Expression.Any): ExpressionMetada
 }
 
 const scalarColumns = new WeakMap<Expression.Any, ProjectionColumn>()
+const optionalColumn = /*#__PURE__*/ cachedResult<ProjectionColumn>(column =>
+  Object.freeze({ ...column, nullability: "maybe" as const, resultSchema: nullableType(column.resultSchema) })
+)
 
 const describeColumns = (
   plan: Query.Plan.Any,
@@ -438,26 +441,32 @@ const describeColumns = (
   validateProjections(projections, true)
   const available: Readonly<Record<string, RowSet.Source>> = plan[RowSet.TypeId].available
   const where: PredicateFormula = Query.getQueryState(plan).assumptions
-  // A single equality on required sources has no join facts to propagate.
-  // Other columns, predicates and correlated scopes use full inference.
-  const equality = checks && where.kind === "atom" && where.atom.kind === "eq-literal" &&
-    Object.values(available).every(source => source.mode === "required" && source._presentFormula?.kind === "true") &&
-    where.atom
+  // A single comparison on required sources cannot force or exclude a
+  // match in an optional equijoin. Other predicates need full inference.
+  const atom = where.kind === "atom" ? where.atom : undefined
+  const keys = where.kind === "true" ? [] : atom?.kind === "eq-literal" ? [atom.key]
+    : atom?.kind === "strict-comparison" ? atom.keys : undefined
+  const simple = checks && keys &&
+    Object.values(available).every(({ mode, _presentFormula: on }) => mode === "required"
+      ? on?.kind === "true"
+      : on?.kind === "atom" && on.atom.kind === "eq-column" &&
+        keys.every(key => available[sourceNameOfKey(key)]?.mode === "required"))
   return Object.freeze(projections.map(({ path, expression, alias, presence }, index) => {
     const binding = { path: Object.freeze(path), alias, ...(presence && { presence }) }
     const state = expression[Expression.TypeId]
     // Ordinary table columns share their codec and origin across queries.
     // Resolve nullability and predicate filters in this plan's own scope.
-    if (astOf(expression)?.kind === "column" && !inherited.has(state) && primitiveTag(state.runtimeSchema)) {
+    const ast = astOf(expression)
+    if (ast?.kind === "column" && !inherited.has(state) && primitiveTag(state.runtimeSchema)) {
       let base = scalarColumns.get(expression)
       if (!base) {
         base = Object.freeze({ ...describeExpression(expression), path: binding.path, alias })
         scalarColumns.set(expression, base)
       }
       const key = predicateKeyOfExpression(expression)
-      if (equality && base.nullability === "never" && !isJsonDbType(base.dbType)) {
-        if (key === equality.key) {
-          const check = literalCheck(new Set([equality.value]))!
+      if (simple && base.nullability === "never" && !isJsonDbType(base.dbType)) {
+        if (atom?.kind === "eq-literal" && key === atom.key) {
+          const check = literalCheck(new Set([atom.value]))!
           checks[index] = check
           let schema: Schema.Top | undefined
           return Object.freeze({
@@ -465,7 +474,9 @@ const describeColumns = (
             get resultSchema() { return schema ??= base.resultSchema.check(Schema.makeFilter(check)) }
           })
         }
-        if (!presence && sameProjection(base, binding)) return base
+        if (!presence && sameProjection(base, binding)) {
+          return available[ast.tableName]?.mode === "optional" ? optionalColumn(base) : base
+        }
       }
       scope ??= projectionScope(available, where)
       const nullability = scope.nullabilityOf(expression)
