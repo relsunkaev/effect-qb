@@ -551,3 +551,33 @@ test("hidden numeric keys keep the original UPDATE parameter order", () => {
   const query = Pg.Compiler.compile(Query.update(counts, input)).bind()
   expect(query.params).toEqual([2, 1])
 })
+
+test("literal inserts retain field checks and the dialect's SQL", () => {
+  const t = Table.make("entries", { id: Column.int(), label: Column.text(), active: Column.boolean() })
+  const insert = Query.insert(t, { active: true, label: "new", id: 7 })
+  const missing = Query.insert(t, { id: 7 } as never)
+  for (const engine of [Pg, My, Sq]) {
+    const query = engine.Compiler.compile(insert).bind()
+    const rendered = engine.Renderer.make({ valueMappings: {} }).render(insert)
+    expect(query.sql).toBe(rendered.sql)
+    expect(query.params).toEqual(rendered.params)
+    expect(query.analysis).toEqual(Query.analyze(insert))
+    expect(() => engine.Compiler.compile(missing as never)).toThrow(/Missing required insert columns/)
+  }
+})
+
+test("native JSON still runs transforms and honors per-call driver overrides", () => {
+  const data = Table.make("payloads", { item: Column.json(Schema.Struct({ n: Schema.NumberFromString })) })
+  const plan = Query.select({ item: data.item }).pipe(Query.from(data))
+  for (const engine of [Pg, My, Sq]) {
+    const query = engine.Compiler.compile(plan).bind()
+    const wire = { n: "2" }
+    const row = { item: engine === Sq ? JSON.stringify(wire) : wire }
+    expect(query.projection.decode(query, row)).toEqual({ item: { n: 2 } })
+    expect(query.projection.decode(query, row, {
+      valueMappings: { json: { fromDriver: () => ({ n: "3" }) } }
+    })).toEqual({ item: { n: 3 } })
+    expect(query.projection.decode(query, { item: { n: 4 } }, { driverMode: "normalized" })).toEqual({ item: { n: 4 } })
+    expect(() => query.projection.decode(query, { item: { n: 5 } })).toThrow()
+  }
+})
