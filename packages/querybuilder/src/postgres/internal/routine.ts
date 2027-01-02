@@ -66,6 +66,12 @@ export interface RoutineOptions<
   readonly readOnly?: boolean
 }
 
+type Defaults = { nullability: "maybe"; readOnly: false; volatility: Volatility }
+// Infer the whole options union from argument zero, leaving the declared
+// shape in charge of excess property checks on literals.
+export type RoutineArgs<Options, Flags> = [options: Options] & { readonly 0: Flags }
+export type IfOptional<F, K extends keyof Defaults> = F extends Record<K, string | boolean> ? never : Defaults[K]
+
 const equivalentKinds = {
   int: ["int4", "integer"],
   integer: ["int", "int4"],
@@ -322,23 +328,29 @@ const call = <
 }
 
 /** Describe an installed function. The default result permits SQL NULL. */
-export const define = <
+export function define<
   const Name extends string, const Parameters extends readonly PgType[], Result extends PgType,
   Mode extends ResultNullability = "maybe", ReadOnly extends boolean = false, SqlSchema extends string = "",
   const Extension extends string = string, const Version extends string = string, V extends Volatility = Volatility,
-  const Versions extends readonly string[] = readonly string[]
->(options: Signature<Name, Parameters, Result, SqlSchema, Extension, Version, V> &
+  const Versions extends readonly string[] = readonly string[], const Flags = {}
+>(...args: RoutineArgs<Signature<Name, Parameters, Result, SqlSchema, Extension, Version, V> &
   { readonly nullability?: Mode; readonly readOnly?: ReadOnly; readonly supportedVersions?: Versions } &
-  NoInfer<SignatureCheck<Parameters[number] | Result, Extension, SqlSchema, Version, Versions>>) =>
-  call(options, false)
+  NoInfer<SignatureCheck<Parameters[number] | Result, Extension, SqlSchema, Version, Versions>>, Flags>):
+  Routine<Parameters, Result, Mode | IfOptional<Flags, "nullability">, false,
+    ReadOnly | IfOptional<Flags, "readOnly">, Name, SqlSchema, Extension, Version,
+    V | IfOptional<Flags, "volatility">>
+export function define(options: Parameters<typeof call>[0]) { return call(options, false) }
 
 /** Describe an aggregate. An empty parameter list renders a star argument. */
-export const defineAggregate = <
+export function defineAggregate<
   const Name extends string, const Parameters extends readonly PgType[], Result extends PgType,
   Mode extends "maybe" | "never" = "maybe", ReadOnly extends boolean = false, SqlSchema extends string = "",
   const Extension extends string = string, const Version extends string = string, V extends Volatility = Volatility,
-  const Versions extends readonly string[] = readonly string[]
->(options: Signature<Name, Parameters, Result, SqlSchema, Extension, Version, V> &
+  const Versions extends readonly string[] = readonly string[], const Flags = {}
+>(...args: RoutineArgs<Signature<Name, Parameters, Result, SqlSchema, Extension, Version, V> &
   { readonly nullability?: Mode; readonly readOnly?: ReadOnly; readonly supportedVersions?: Versions } &
-  NoInfer<SignatureCheck<Parameters[number] | Result, Extension, SqlSchema, Version, Versions>>) =>
-  call(options, true)
+  NoInfer<SignatureCheck<Parameters[number] | Result, Extension, SqlSchema, Version, Versions>>, Flags>):
+  Routine<Parameters, Result, Mode | IfOptional<Flags, "nullability">, true,
+    ReadOnly | IfOptional<Flags, "readOnly">, Name, SqlSchema, Extension, Version,
+    V | IfOptional<Flags, "volatility">>
+export function defineAggregate(options: Parameters<typeof call>[0]) { return call(options, true) }
