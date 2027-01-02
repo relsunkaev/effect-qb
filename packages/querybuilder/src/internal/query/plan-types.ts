@@ -34,7 +34,7 @@ import type {
   GuaranteedSourceNamesInFacts,
   PredicateState
 } from "../predicate/analysis.js"
-import type { AssumeFactsFalse, AssumeFactsTrue, PredicateContext, UnconstrainedPresence } from "../predicate/context.js"
+import type { AssumeFactsFalse, AssumeFactsTrue, JoinFacts, PredicateContext, UnconstrainedPresence } from "../predicate/context.js"
 import type { FormulaOfPredicate } from "../predicate/normalize.js"
 import type { ColumnKey, ColumnKeyOfAst, PredicateKeyOfAst } from "../predicate/key.js"
 import type { PredicateFormula, TrueFormula } from "../predicate/formula.js"
@@ -517,21 +517,26 @@ export type SelectionShape =
       readonly [key: string]: SelectionShape
     }
 
+// Read a flat projection's leaves together. Never merge erased or nested
+// fields because a broad sibling could hide a known column's dependencies.
+export type FlatFields<Selection> = 0 extends (1 & Selection[keyof Selection]) ? never
+  : [Selection[keyof Selection]] extends [Expression.Any] ? Selection[keyof Selection] : never
+
 /** Walks a selection tree and unions the table names referenced by its leaves. */
 export type ExtractRequired<Selection> = Selection extends Expression.Any
   ? RequiredFromDependencies<DependenciesOf<Selection>>
   : Selection extends Record<string, any>
-    ? {
-        [K in keyof Selection]-?: ExtractRequired<Selection[K]>
-      }[keyof Selection]
+    ? [FlatFields<Selection>] extends [never]
+      ? { [K in keyof Selection]-?: ExtractRequired<Selection[K]> }[keyof Selection]
+      : RequiredFromDependencies<DependenciesOf<FlatFields<Selection>>>
     : never
 
 type ExtractDialectRaw<Selection> = Selection extends Expression.Any
   ? DialectOf<Selection>
   : Selection extends Record<string, any>
-    ? {
-        [K in keyof Selection]: ExtractDialectRaw<Selection[K]>
-      }[keyof Selection]
+    ? [FlatFields<Selection>] extends [never]
+      ? { [K in keyof Selection]: ExtractDialectRaw<Selection[K]> }[keyof Selection]
+      : DialectOf<FlatFields<Selection>>
     : never
 
 /** Walks a selection tree and extracts the effective dialects referenced by its leaves. */
@@ -1543,14 +1548,17 @@ export type ExpressionRequirements<Value> = Value extends SimpleNonPgExpression
     ? ExpressionAst.Any["kind"] extends Node["kind"] ? never
       : Node extends ExpressionAst.ExcludedNode ? { readonly excluded: Value }
       : ExpressionExtensions<Value> | (Node extends ExpressionAst.JsonAccessNode
-          ? Exclude<keyof Node, keyof ExpressionAst.JsonAccessNode> extends never
+          ? keyof Node extends keyof ExpressionAst.JsonAccessNode
             ? JsonRequirements<Node> | ExpressionRequirements<Node["base"]> : NodeRequirements<Node>
           : NodeRequirements<Node>)
     : never
 
 export type SelectionRequirements<Value> = 0 extends (1 & Value) ? never
   : Value extends Expression.Any ? ExpressionRequirements<Value>
-  : Value extends Record<string, unknown> ? SelectionRequirements<Value[keyof Value]> : never
+  : Value extends Record<string, unknown>
+    ? [FlatFields<Value>] extends [never]
+      ? SelectionRequirements<Value[keyof Value]> : ExpressionRequirements<FlatFields<Value>>
+    : never
 
 export type SelectionLockRestriction<Value> = 0 extends (1 & Value) ? never
   : Value extends Expression.Any ? KindOf<Value> extends "aggregate" | "window" ? "localLockRestriction" : never
@@ -1973,7 +1981,7 @@ type PresenceWitnessesOfSource<Source extends RowSet.AnySource> =
 // Each ON clause implies a set of required sources. Walk those edges in
 // reverse when a missing source rules out the rows that depend on it.
 type ImpliedNames<Source extends RowSet.AnySource> =
-  PreciseFactSet<GuaranteedSourceNamesInFacts<FactsOfFormula<PresentFormulaOfSource<Source>>>>
+  PreciseFactSet<JoinFacts<EmptyFacts, PresentFormulaOfSource<Source>>["sourceNames"]>
 
 type JoinDependencies<Available extends Record<string, RowSet.AnySource>> = {
   [K in AvailableNames<Available>]: ImpliedNames<Available[K]>
@@ -1998,20 +2006,19 @@ type Reachable<
 > = [Pending] extends [never] ? Seen
   : Reachable<Edges, Exclude<Edges[true extends HasOpenName<Names> ? Extract<Names, Pending> : Names & Pending], Pending | Seen>, Pending | Seen, Names>
 
+// Reading the effective mode can resolve the entire join graph. Only do it
+// when the filter contradicts the join or rules out a non-null witness.
 type DirectlyAbsentSourceNames<
   Available extends Record<string, RowSet.AnySource>,
   Assumptions extends PredicateFormula,
-  Facts extends PredicateContext
-> = Extract<{
+  NullKeys extends string
+> = {
   readonly [K in AvailableNames<Available>]:
-    Available[K]["mode"] extends "required"
-      ? never
-      // Analyze the shared assumptions once, then apply each source's ON condition.
-      : AssumeFactsTrue<FactsOfFormula<Assumptions>, PresentFormulaOfSource<Available[K]>>["contradiction"] extends true
-        ? K
-        : [KnownGuaranteedNullKeys<Facts>] extends [never] ? never
-        : Extract<PresenceWitnessesOfSource<Available[K]>, KnownGuaranteedNullKeys<Facts>> extends never ? never : K
-}[AvailableNames<Available>], string>
+    JoinFacts<FactsOfFormula<Assumptions>, PresentFormulaOfSource<Available[K]>>["contradiction"] extends true
+      ? Available[K]["mode"] extends "required" ? never : K
+      : Extract<PresenceWitnessesOfSource<Available[K]>, NullKeys> extends never ? never
+      : Available[K]["mode"] extends "required" ? never : K
+}[AvailableNames<Available>]
 
 // Most queries never rule out a source. Build the reverse index only
 // when the filter can prove at least one source is absent.
@@ -2028,8 +2035,8 @@ type AbsentSourceNamesInScope<
   [KnownGuaranteedNullKeys<Facts>] extends [never]
     ? UnconstrainedPresence<FactsOfFormula<Assumptions>, Available[keyof Available]["_presentFormula"]> extends true
       ? never
-      : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
-    : DirectlyAbsentSourceNames<Available, Assumptions, Facts>
+      : DirectlyAbsentSourceNames<Available, Assumptions, never>
+    : DirectlyAbsentSourceNames<Available, Assumptions, KnownGuaranteedNullKeys<Facts>>
 >
 
 type RequiredSourceNamesInScope<

@@ -6,7 +6,7 @@ import { Function as F, Query as Q } from "effect-qb"
 import { Type } from "effect-qb/postgres"
 import type { EmptyFacts, FactsOfFormula, GuaranteedLiteralSetInFacts, GuaranteedNeqLiteralInFacts } from "#internal/predicate/analysis.js"
 import type { EqColumnAtom } from "#internal/predicate/atom.js"
-import type { AssumeFactsTrue, Context, PredicateContext } from "#internal/predicate/context.js"
+import type { AssumeFactsTrue, Context, JoinFacts, PredicateContext } from "#internal/predicate/context.js"
 import type { AtomFormula, TrueFormula } from "#internal/predicate/formula.js"
 import type { PredicateKeyOfExpression } from "#internal/predicate/key.js"
 import type { FormulaOfPredicate } from "#internal/predicate/normalize.js"
@@ -216,4 +216,14 @@ type PairChecks = [
   Assert<Same<Pair<EqColumnAtom<"a.id", string>, Missing>["contradiction"], true>>,
   Assert<Same<Pair<First | Second, Missing>["contradiction"], boolean>>,
   Assert<Same<Pair<First, Conflicting>["contradiction"], true>>
+]
+
+// Inferring one atom from alternative formulas removes the narrower subtype.
+// A union inside a single atom formula above still distributes.
+type Widened = AtomFormula<First> | AtomFormula<EqColumnAtom<string, string>>
+type JoinChecks = [
+  Assert<Same<AssumeFactsTrue<Missing, Widened>["contradiction"], false>>,
+  Assert<Same<JoinFacts<Missing, Widened>["contradiction"], false>>,
+  Assert<Same<JoinFacts<Missing, AtomFormula<First | Second>>["contradiction"], boolean>>,
+  Assert<Same<JoinFacts<Conflicting, AtomFormula<First>>["contradiction"], true>>
 ]

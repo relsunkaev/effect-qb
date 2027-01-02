@@ -68,9 +68,11 @@ type SelectionIssue<Selection, IsRoot extends boolean> =
     : Selection extends Record<string, any>
       ? PresenceIssue<Selection>
         | (IsRoot extends true ? never : MayBeEmpty<Selection> extends true ? "empty" : never)
-        | {
-          [K in Extract<keyof Selection, string | number>]: SelectionIssue<Selection[K], false>
-        }[Extract<keyof Selection, string | number>]
+        | ([CoreQuery.FlatFields<Selection>] extends [never]
+            ? {
+                [K in Extract<keyof Selection, string | number>]: SelectionIssue<Selection[K], false>
+              }[Extract<keyof Selection, string | number>]
+            : never)
       : never
 
 export type SelectionNestedNonEmptyConstraint<Selection> =
@@ -303,12 +305,13 @@ export type FromApi<EngineDialect extends string, MutationTable extends Table.An
 // input before distributing the result, including duplicates on one branch.
 type JoinScope<
   Input extends CoreQuery.Plan.Any, Source extends CoreQuery.SourceLike, Dialect extends string,
-  Predicate extends CoreQuery.PredicateInput
+  Predicate extends CoreQuery.PredicateInput,
+  Available extends Record<string, import("../row-set.js").AnySource> = CoreQuery.AvailableOfPlan<Input>
 > = Input & NoInfer<
   CoreQuery.StatementOfPlan<Input> extends ("select" | "update" | (Dialect extends "sqlite" ? never : "delete"))
-    ? keyof CoreQuery.AvailableOfPlan<Input> extends never ? never
+    ? keyof Available extends never ? never
       : Extract<CoreQuery.SourceNameOf<Source>, CoreQuery.ScopedNamesOfPlan<Input>> extends never
-        ? [JoinIssue<Predicate, JoinBindings<CoreQuery.AvailableOfPlan<Input>, Predicate>>] extends [never]
+        ? [JoinIssue<Predicate, JoinBindings<Available, Predicate>>] extends [never]
           ? DistinctSource<Input, Source> : never
         : never
     : never

@@ -196,6 +196,9 @@ type MarkUnknown<Ctx extends AnyContext> = Context<
   true
 >
 
+type NonNullContradiction<Ctx extends AnyContext, Key extends string, Other extends string> =
+  [Extract<Key, Ctx["nullKeys"]> | Extract<Other, Ctx["nullKeys"]>] extends [never] ? Ctx["contradiction"] : true
+
 // Equality guarantees both keys in one step. Keep them separate while
 // testing known NULLs so a widened key cannot absorb a literal key.
 type AddNonNull<
@@ -210,7 +213,7 @@ type AddNonNull<
   Ctx["literalSets"],
   Ctx["jsonLiteralSets"],
   Ctx["sourceNames"] | SourceNameOfKey<Key> | SourceNameOfKey<Other>,
-  [Extract<Key, Ctx["nullKeys"]> | Extract<Other, Ctx["nullKeys"]>] extends [never] ? Ctx["contradiction"] : true,
+  NonNullContradiction<Ctx, Key, Other>,
   Ctx["unknown"]
 >
 
@@ -475,6 +478,10 @@ type AnalyzeBranch<
   Direction extends Polarity
 > = Ctx["contradiction"] extends true ? Ctx : AnalyzeFrame<Ctx, Formula, Direction, []>
 
+// Check the shape before inferring. A mixed union of join conditions
+// otherwise compares every pair of atoms even when the match will fail.
+type AtomOf<Formula> = [Formula] extends [AtomFormula<infer Atom extends PredicateAtom>] ? Atom : never
+
 type AnalyzeFrame<
   Ctx extends AnyContext,
   Formula extends PredicateFormula,
@@ -488,10 +495,10 @@ type AnalyzeFrame<
     ? Direction extends "positive"
       ? MarkContradiction<Ctx>
       : AnalyzeStack<Ctx, Tail>
-    : [Formula] extends [AtomFormula<infer Atom extends PredicateAtom>]
+    : [Formula] extends [AtomFormula<PredicateAtom>]
       ? Direction extends "positive"
-        ? AnalyzeStack<ApplyAtom<Ctx, Atom>, Tail>
-        : AnalyzeStack<ApplyNegativeAtom<Ctx, Atom>, Tail>
+        ? AnalyzeStack<ApplyAtom<Ctx, AtomOf<Formula>>, Tail>
+        : AnalyzeStack<ApplyNegativeAtom<Ctx, AtomOf<Formula>>, Tail>
       : [Formula] extends [NotFormula<infer Item extends PredicateFormula>]
         ? AnalyzeStack<Ctx, readonly [Frame<Item, Flip<Direction>>, ...Tail]>
         : [Formula] extends [AllFormula<infer Items extends readonly PredicateFormula[]>]
@@ -530,6 +537,25 @@ export type AssumeFactsFalse<
   Ctx extends PredicateContext,
   Formula extends PredicateFormula
 > = AnalyzeBranch<Ctx, Formula, "negative">
+
+// Presence needs only the source names and contradiction flag. For a plain
+// column equality, avoid rebuilding all the literal maps for each join.
+type JoinAtomFacts<Ctx extends AnyContext, Atom extends PredicateAtom> =
+  0 extends (1 & Atom) ? ApplyAtom<Ctx, Atom>
+  : [LiteralKeys<Ctx["eqLiterals"]>] extends [never]
+    ? Atom extends EqColumnAtom<string, string>
+      ? {
+          readonly sourceNames: Ctx["sourceNames"] | SourceNameOfKey<Atom["left"]> | SourceNameOfKey<Atom["right"]>
+          readonly contradiction: NonNullContradiction<Ctx, Atom["left"], Atom["right"]>
+        }
+      : ApplyAtom<Ctx, Atom>
+    : ApplyAtom<Ctx, Atom>
+
+export type JoinFacts<Ctx extends AnyContext, Formula extends PredicateFormula> =
+  Ctx["contradiction"] extends true ? Ctx
+  : [Formula] extends [TrueFormula] ? Ctx
+  : [Formula] extends [AtomFormula<PredicateAtom>] ? JoinAtomFacts<Ctx, AtomOf<Formula>>
+  : AssumeFactsTrue<Ctx, Formula>
 
 // Only a known NULL or literal can disprove a join on column equality.
 export type UnconstrainedPresence<Ctx extends PredicateContext, Formula> =
