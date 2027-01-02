@@ -226,7 +226,8 @@ export type PredicateInputPlan<
   PlanValue extends CoreQuery.Plan.Any, Clause extends "where" | "having", Predicate extends Expression.Any = never
 > =
   PlanValue & (Clause extends "where"
-    ? RequireWhereStatement<PlanValue> & CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<PlanValue>>
+    ? RequireWhereStatement<PlanValue> & ([Predicate] extends [CoreQuery.SimpleNonPgExpression] ? unknown
+      : CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<PlanValue>>)
     : RequireSelectStatement<PlanValue>) &
   ([ForeignColumn<
     Predicate, CoreQuery.AvailableOfPlan<PlanValue>[CoreQuery.DependenciesOf<Predicate>]["_boundTable"]
@@ -320,7 +321,7 @@ export type JoinInputPlan<
   SourceRequirementConstraint<Input, Source> &
   SourceDialectConstraint<Source, Dialect> &
   // Avoid collecting local names when neither operand can contain an aggregate.
-  ([Predicate] extends [CoreQuery.SimpleExpression] ? unknown
+  ([Predicate] extends [CoreQuery.SimpleNonPgExpression] ? unknown
     : CoreQuery.NoGroupingAggregate<Predicate, CoreQuery.ScopedNamesOfPlan<Input> | CoreQuery.SourceNameOf<Source>>)
 
 // A predicate can refer to the new source and correlated outer columns. Only
