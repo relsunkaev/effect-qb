@@ -440,3 +440,54 @@ test("one equality narrows every matching alias without changing later reads", (
   expect(Schema.is(projection.schema)(other)).toBe(false)
   expect(Schema.is(Query.resultSchema(select))(other)).toBe(true)
 })
+
+test("joined first rows keep optional, required and absent aliases separate", () => {
+  const peer = Table.alias(users, 'peer."id"')
+  const joined = Query.select({ id: users.id, peer: { id: peer.id, name: peer.name } }).pipe(
+    Query.from(users), Query.leftJoin(peer, Query.eq(users.id, peer.id))
+  )
+  const optional = joined.pipe(Query.where(Query.gt(users.id, 0)), Query.orderBy(users.id), Query.limit(20))
+  const absent = optional.pipe(Query.where(Query.isNull(peer.id)))
+  const required = joined.pipe(Query.where(Query.gt(peer.id, 0)))
+  const lookup = joined.pipe(Query.where(Query.eq(users.id, 3)))
+  const missing = { id: 3, peer__id: null, peer__name: null }
+  const present = { id: 3, peer__id: 3, peer__name: "Ada" }
+  for (const plan of [optional, required, absent, joined, lookup, optional]) {
+    const query = Pg.Compiler.compile(plan).bind()
+    const projection = query.projection
+    if (plan === lookup) expect(() => projection.decode(query, { ...missing, id: 4 })).toThrow()
+    const mode = plan === absent ? "always" : plan === required ? "never" : "maybe"
+    expect(projection.columns.map(column => column.nullability)).toEqual(["never", mode, mode])
+    for (const row of [missing, present]) {
+      const decoded = { id: row.id, peer: { id: row.peer__id, name: row.peer__name } }
+      const allowed = row === missing ? plan !== required : plan !== absent
+      expect(Schema.is(projection.schema)(decoded)).toBe(allowed)
+      if (allowed) expect(projection.decode(query, row)).toEqual(decoded)
+      else expect(() => projection.decode(query, row)).toThrow()
+    }
+  }
+})
+
+test("a joined column can become a filtered primary column and then optional again", () => {
+  const posts = Table.make("articles", { id: Column.int(), title: Column.text() })
+  const select = Query.select({ post: { id: posts.id, title: posts.title } })
+  const joined = () => Pg.Compiler.compile(select.pipe(
+    Query.from(users), Query.leftJoin(posts, Query.eq(users.id, posts.id)), Query.where(Query.gt(users.id, 0))
+  )).bind()
+  const missing = { post__id: null, post__title: null }
+  const row = { post__id: 7, post__title: "Notes" }
+  const first = joined()
+  expect(first.projection.decode(first, missing)).toEqual({ post: { id: null, title: null } })
+  for (const id of [7, 8]) {
+    const query = Pg.Compiler.compile(select.pipe(Query.from(posts), Query.where(Query.eq(posts.id, id)))).bind()
+    const valid = { ...row, post__id: id }
+    const invalid = { ...row, post__id: id + 1 }
+    expect(query.projection.decode(query, valid)).toEqual({ post: { id, title: "Notes" } })
+    expect(() => query.projection.decode(query, invalid)).toThrow()
+    expect(() => query.projection.decode(query, { ...valid, post__title: null })).toThrow()
+    expect(Schema.is(query.projection.schema)({ post: { id: id + 1, title: "Notes" } })).toBe(false)
+  }
+  const last = joined()
+  expect(last.projection.decode(last, row)).toEqual({ post: { id: 7, title: "Notes" } })
+  expect(last.projection.decode(last, missing)).toEqual(first.projection.decode(first, missing))
+})
