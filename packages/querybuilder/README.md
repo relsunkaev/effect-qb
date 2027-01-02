@@ -33,6 +33,35 @@ driver. Node.js SQLite uses `@effect/sql-sqlite-node` and requires Node 22.16+.
 
 ## Entry points
 
+Use the package root to group imports on one line.
+
+```ts
+import { Column, Query, Table } from "effect-qb"
+import { Renderer } from "effect-qb/postgres"
+```
+
+For smaller bundles in esbuild and Bun, import each module directly.
+The same calls, such as `Query.select(...)` and `Renderer.make()`, work with either style.
+
+```ts
+import * as Column from "effect-qb/column"
+import * as Query from "effect-qb/query"
+import * as Table from "effect-qb/table"
+import * as Renderer from "effect-qb/postgres/renderer"
+```
+
+You can also import individual functions, such as `import { select } from "effect-qb/query"`.
+Use a lowercase path with hyphens for each namespace, such as
+`effect-qb/primary-key` for `PrimaryKey` and `effect-qb/mysql/errors` for MySQL's `Errors`.
+The dialect paths contain the same extensions as their dialect namespaces.
+For portable queries, use `effect-qb/query`.
+
+You can mix styles. To help bundlers drop unused exports, use direct imports
+consistently for a given module and access its members by name. Passing the
+whole namespace to another function can keep all its exports.
+
+**Common entry points**
+
 - `effect-qb`
 - `effect-qb/query`
 - `effect-qb/aggregate`
