@@ -6,7 +6,7 @@ import type { AtomFormula, FalseFormula, TrueFormula } from "#internal/predicate
 import type { FormulaOfPredicate } from "#internal/predicate/normalize.js"
 import type * as Scalar from "#internal/scalar.js"
 import type { ColumnKey, PredicateKeyOfAst } from "#internal/predicate/key.js"
-import type { EffectiveAvailable, ExpressionRequirements } from "#internal/query/plan-types.js"
+import type { EffectiveAvailable, ExpressionRequirements, ExtractDialect, ExtractRequired } from "#internal/query/plan-types.js"
 import type { ClauseSource, ClauseTableTypeId } from "#internal/query/dsl-source-types.js"
 import type { RowSet, Source } from "#internal/row-set.js"
 import type * as SchemaTable from "#internal/table.js"
@@ -76,3 +76,11 @@ const mixed: { [K in keyof Alternative]: Alternative[K] } = conditional ? differ
 const joined = Query.select({ id: a.id }).pipe(Query.from(a), Query.crossJoin(b))
 // @ts-expect-error one branch refers to an incompatible definition of a.id
 joined.pipe(Query.where(Query.isNotNull(mixed)))
+
+type Known = Scalar.Scalar<number, Scalar.DbType.Any, "never", "postgres", "scalar", "known">
+type ProjectionChecks = [
+  Assert<Same<ExtractRequired<{ known: Known; other: any }>, any>>,
+  Assert<Same<ExtractRequired<{ known: Known; other: unknown }>, "known">>,
+  Assert<Same<ExtractDialect<{ known: Known; other: unknown }>, "postgres">>,
+  Assert<Same<ExtractRequired<{ nested: { known?: Known } }>, "known">>
+]
