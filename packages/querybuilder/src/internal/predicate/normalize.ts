@@ -235,14 +235,13 @@ type FormulaOfBinary<
         ? Not<FormulaOfEq<Left, Right, true>>
         : StrictComparison<Left, Right>
 
+// Check the tag before asking the compiler to infer a literal from a join.
 type FormulaOfAst<
   Ast extends ExpressionAst.Any
-> = [Ast] extends [ExpressionAst.LiteralNode<infer Literal>]
-  ? Literal extends true
-    ? True
-    : Literal extends false
-      ? False
-      : UnknownTag<"literal:non-boolean">
+> = [Ast] extends [ExpressionAst.LiteralNode]
+  ? [Ast] extends [ExpressionAst.LiteralNode<infer Literal>]
+    ? Literal extends true ? True : Literal extends false ? False : UnknownTag<"literal:non-boolean">
+    : never
   : [Ast] extends [ExpressionAst.BinaryNode]
     ? FormulaOfBinary<Ast["kind"], Ast["left"], Ast["right"]>
     : [Ast] extends [ExpressionAst.UnaryNode<infer Kind extends ExpressionAst.UnaryKind, infer Inner extends Expression.Any>]

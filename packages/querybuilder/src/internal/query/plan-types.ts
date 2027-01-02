@@ -1729,7 +1729,7 @@ export type AddJoinRequired<
   SourceRequired extends string = never
 > = Exclude<
   Required | SourceRequired | Expression.DependenciesOf<Predicate>,
-  AvailableNames<Available> | JoinedName
+  (keyof Available & string) | JoinedName
 >
 
 /** Merges two aggregation kinds through a derived expression. */
@@ -2039,10 +2039,10 @@ interface EffectiveSource<
   Assumptions extends PredicateFormula,
   Facts extends PredicateContext,
   K extends keyof Available
-> extends RowSet.Source<
-  Available[K]["name"], RowSet.SourceMode,
-  PresentFormulaOfSource<Available[K]>, PresenceWitnessesOfSource<Available[K]>
-> {
+> extends RowSet.AnySource {
+  readonly name: Available[K]["name"]
+  readonly _presentFormula?: PresentFormulaOfSource<Available[K]>
+  readonly _presenceWitnesses?: readonly PresenceWitnessesOfSource<Available[K]>[]
   readonly mode: K extends RequiredSourceNamesInScope<Available, Assumptions, Facts> ? "required" : Available[K]["mode"]
   readonly baseName?: Available[K]["baseName"] & string
 }

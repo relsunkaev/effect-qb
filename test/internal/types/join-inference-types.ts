@@ -1,7 +1,10 @@
 import { Column, Query, Table } from "effect-qb"
 import type * as Ast from "#internal/expression-ast.js"
 import type { EmptyFacts } from "#internal/predicate/analysis.js"
-import type { TrueFormula } from "#internal/predicate/formula.js"
+import type { UnknownAtom } from "#internal/predicate/atom.js"
+import type { AtomFormula, FalseFormula, TrueFormula } from "#internal/predicate/formula.js"
+import type { FormulaOfPredicate } from "#internal/predicate/normalize.js"
+import type * as Scalar from "#internal/scalar.js"
 import type { ColumnKey, PredicateKeyOfAst } from "#internal/predicate/key.js"
 import type { EffectiveAvailable, ExpressionRequirements } from "#internal/query/plan-types.js"
 import type { ClauseSource, ClauseTableTypeId } from "#internal/query/dsl-source-types.js"
@@ -10,6 +13,13 @@ import type * as SchemaTable from "#internal/table.js"
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
 type Assert<T extends true> = T
+
+type Predicate<Node> = FormulaOfPredicate<Scalar.Any & { readonly [Ast.TypeId]: Node }>
+type Predicates = [
+  Assert<Same<Predicate<any>, AtomFormula<UnknownAtom<"literal:non-boolean">>>>,
+  Assert<Same<Predicate<never>, AtomFormula<UnknownAtom<"literal:non-boolean">>>>,
+  Assert<Same<Predicate<Ast.LiteralNode<true> | Ast.LiteralNode<false>>, TrueFormula | FalseFormula>>
+]
 
 type Keys = [
   Assert<Same<ColumnKey<any, "id">, ColumnKey<string, "id">>>,
