@@ -176,7 +176,10 @@ export type IsExactPath<PathValue extends Path<any>> =
     // Property access builds a path of exact keys and indices. Check them
     // together while preserving the existing rules for open-ended paths.
     ? IsExactSegment<Head | Tail[number]> extends true ? true
-      : IsExactSegment<Head> extends true ? IsExactPath<Path<Tail>> : false
+      : IsExactSegment<Head> extends true
+        // Distribute over tails of different lengths before checking the next segment.
+        ? Tail extends readonly [] ? true : IsExactPath<Path<Tail>>
+        : false
     : true
 
 export type JsonPathValue<
