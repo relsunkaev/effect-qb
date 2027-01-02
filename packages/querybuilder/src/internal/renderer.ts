@@ -119,6 +119,11 @@ interface TemplateRenderer {
 }
 export const templateRenderers = /*#__PURE__*/ new WeakMap<object, TemplateRenderer>()
 
+const copyProjection = ({ path, alias, presence }: Projection): Projection => {
+  const copy = path.length === 1 ? [path[0]!] : path.slice()
+  return presence ? { path: copy, alias, presence } : { path: copy, alias }
+}
+
 const makeRenderer = <Dialect extends string>(
   dialect: Dialect,
   render: CustomRender<Dialect>,
@@ -164,7 +169,7 @@ const makeRenderer = <Dialect extends string>(
     return {
       sql: rendered.sql,
       params: entry ? rendered.params?.slice() ?? [] : rendered.params ?? [],
-      projections: entry ? projections.map(p => ({ ...p, path: p.path.slice() })) : projections,
+      projections: entry ? projections.map(copyProjection) : projections,
       valueMappings: rendered.valueMappings,
       dialect,
       [TypeId]: {
