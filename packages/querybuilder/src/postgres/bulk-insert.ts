@@ -14,7 +14,7 @@ import type { FlatRow } from "../internal/row-decoder.js"
 import { normalizePostgresDriverError, type PostgresDriverError } from "./errors/index.js"
 import { postgres, type RenderedQuery } from "./renderer.js"
 import { runPostgresTransaction } from "./transaction.js"
-import { assertValidatedRow, type validatedRow } from "./internal/bulk-row.js"
+import { assertBulkValue, assertValidatedRow, type validatedRow } from "./internal/bulk-row.js"
 
 const postgresParameterLimit = 65_535
 
@@ -226,6 +226,7 @@ export const writeRows = <E = never>(
         if (options.validated) assertValidatedRow(row, table)
         values = readMutationRow(row, fields, true)
         for (const key of Object.keys(values)) {
+          assertBulkValue(key, values[key])
           if (!Object.hasOwn(declared, key)) throw new TypeError(`Unknown column '${key}'`)
         }
       } catch (cause) {

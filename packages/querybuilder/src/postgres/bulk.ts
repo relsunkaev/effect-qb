@@ -28,7 +28,7 @@ import {
   parameterLimit, writeRows, type BulkColumnConstraint, type BulkInsertError, type BulkRows, type InsertManyOptions,
   type CheckedInsertOptions, type InsertRow, type ParameterLimit, type RowBudget, type TargetTable, type ValidatedRow
 } from "./bulk-insert.js"
-import { validatedRow } from "./internal/bulk-row.js"
+import { assertBulkValue, validatedRow } from "./internal/bulk-row.js"
 import type { DuplicateKeyCheck } from "./internal/duplicate-keys.js"
 import { duplicateKeyCheck } from "../internal/query/conflict-keys.js"
 import { normalizePostgresDriverError, type PostgresDriverError } from "./errors/index.js"
@@ -98,6 +98,7 @@ export const validateRows = <T extends TargetTable>(table: T) => {
         if (row === null || typeof row !== "object" || Array.isArray(row)) throw new TypeError("Expected an insert row")
         const values = { ...readMutationRow(row, keys) }
         for (const key of Object.keys(values)) {
+          assertBulkValue(key, values[key])
           if (!Object.hasOwn(fields, key)) throw new TypeError(`Unknown column '${key}'`)
           if (fields[key]!.metadata.generated) throw new TypeError(`Cannot write to generated column '${key}'`)
         }

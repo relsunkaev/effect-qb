@@ -272,3 +272,16 @@ test("local bindings in a nested SELECT must match the referenced schema", () =>
   expect(() => Pg.Renderer.make().render(wrapped)).toThrow(/does not belong/)
   expect(() => Pg.Renderer.make().render(filtered)).toThrow(/does not belong/)
 })
+
+test("bulk data rows reject scalar subqueries before dispatch", async () => {
+  const source = Query.select({ id: entries.id }).pipe(Query.from(entries), Query.limit(1))
+  const row = { ...item(1), id: unsafeNever(Query.scalar(source)) }
+  const invalid = await Effect.runPromise(Stream.make(row).pipe(Bulk.validateRows(entries), Stream.runDrain, Effect.flip))
+  expect(invalid).toMatchObject({ _tag: "BulkRowError", rowIndex: 0 })
+  for (const write of [Pg.Executor.insertMany(entries, [row]), Bulk.insert(entries, [row])]) {
+    const log: string[] = []
+    const error = await Effect.runPromise(write.pipe(client(log), Effect.flip))
+    expect(error).toMatchObject({ _tag: "BulkInsertError", reason: "invalid-row", rowIndex: 0 })
+    expect(log).not.toContain("write")
+  }
+})
