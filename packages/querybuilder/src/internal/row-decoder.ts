@@ -350,7 +350,10 @@ const decodeRow = <Row>(
         new Error(`Missing required projection alias '${alias}'`))
     }
     if (grouped && isAbsent(decoded, path)) continue
-    const value = decodeValue(rendered, column, rowIndex, row[alias], options, normalized)
+    const raw = row[alias]
+    const value = column.direct && isPrimitiveValue(column.codec, raw) &&
+      (options.driverMode === "normalized" || !(options.valueMappings ?? rendered.valueMappings))
+      ? raw : decodeValue(rendered, column, rowIndex, raw, options, normalized)
     if (column.narrowed && !column.narrowed(value)) {
       throw makeRowDecodeError(rendered, column, rowIndex, row[alias], "schema",
         new Error("Decoded value does not match the query result schema"), value)
@@ -406,27 +409,32 @@ const decodeValue = (
   options: DecodeOptions,
   cache?: Map<string, unknown>
 ): unknown => {
-  const { column, transport, direct, json, transformed, parser } = bound
-  if (direct && isPrimitiveValue(bound.codec, raw) &&
-      (options.driverMode === "normalized" || !(options.valueMappings ?? rendered.valueMappings))) {
-    return raw
-  }
+  const { column, transport, json, transformed, parser } = bound
   const { accepts, decode } = parser
   let normalized = raw
   let driver: DriverValueContext | undefined
-  if (options.driverMode !== "normalized") {
+  const rawDriver = options.driverMode !== "normalized"
+  if (rawDriver) {
     try {
-      driver = {
-        dialect: rendered.dialect,
-        dbType: transport.dbType,
-        runtimeSchema: transport.codec,
-        driverValueMapping: transport.driverValueMapping,
-        valueMappings: options.valueMappings ?? rendered.valueMappings
-      }
-      if (cache?.has(bound.alias)) normalized = cache.get(bound.alias)
-      else {
-        normalized = fromDriverValue(raw, driver)
-        cache?.set(bound.alias, normalized)
+      const valueMappings = options.valueMappings ?? rendered.valueMappings
+      // Unmapped PostgreSQL and MySQL JSON is already parsed. The application
+      // codec still has to run, even if its input and output shapes overlap.
+      const nativeJson = json && !cache && rendered.dialect !== "sqlite" && !valueMappings &&
+        !transport.driverValueMapping && !("element" in transport.dbType) &&
+        !("fromDriver" in (transport.dbType.driverValueMapping ?? {}))
+      if (!nativeJson) {
+        driver = {
+          dialect: rendered.dialect,
+          dbType: transport.dbType,
+          runtimeSchema: transport.codec,
+          driverValueMapping: transport.driverValueMapping,
+          valueMappings
+        }
+        if (cache?.has(bound.alias)) normalized = cache.get(bound.alias)
+        else {
+          normalized = fromDriverValue(raw, driver)
+          cache?.set(bound.alias, normalized)
+        }
       }
     } catch (cause) {
       throw makeRowDecodeError(rendered, bound, rowIndex, raw, "normalize", cause)
@@ -444,13 +452,13 @@ const decodeValue = (
   if (json && !isJsonValue(normalized)) throw invalid("Expected a JSON value")
   // Encoded and decoded shapes can overlap (for example a string normalization).
   // A type guard alone would silently bypass such a transform on raw driver rows.
-  const transformSource = transformed ? driver : undefined
-  if (!transformSource && accepts(normalized)) return normalized
+  const transform = transformed && rawDriver
+  if (!transform && accepts(normalized)) return normalized
   const result = decode(normalized, { reportInput: options.reportInput ?? false })
   if (Exit.isSuccess(result)) return result.value
   // An explicit driver mapping can supply an already-decoded scalar. Raw
   // values must pass the wire codec even when both sides are strings.
-  if (transformSource && !json && accepts(normalized) && hasDriverDecoder(transformSource)) return normalized
+  if (transform && driver && !json && accepts(normalized) && hasDriverDecoder(driver)) return normalized
   const cause = Option.getOrElse(Exit.findErrorOption(result), () => result.cause)
   throw makeRowDecodeError(rendered, bound, rowIndex, raw, "schema", cause, normalized)
 }
