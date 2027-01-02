@@ -3,7 +3,7 @@ import type { QueryAnalysis } from "./analysis.js"
 import type { QueryScope } from "./visitor.js"
 
 /** Match Table.InsertOf without requiring values while an INSERT is still being built. */
-export const incompleteInsert = ({ id, ast }: QueryScope): QueryAnalysis["incompleteInsert"] => {
+export const incompleteInsert = ({ id, ast }: Pick<QueryScope, "id" | "ast">): QueryAnalysis["incompleteInsert"] => {
   if (ast.kind !== "insert" && !ast.merge?.whenNotMatched) return
   const target = ast.into ?? ast.target
   if (!target) return

@@ -42,7 +42,7 @@ export const writableValues = (target: Table.AnyTable, record: MutationRow, acti
   const supplied: string[] = []
   const values = readMutationRow(record, Object.keys(fields), false, supplied)
   // Hidden integer keys can precede enumerated names in the snapshot.
-  const columns = supplied.length > 1 && supplied.some(name => String(Number(name)) === name)
+  const columns = supplied.length > 1 && supplied.some(name => /^\d/.test(name))
     ? Object.keys(values) : supplied
   for (const name of columns) {
     if (!Object.hasOwn(fields, name)) throw new Error(`unknown ${action} column '${name}'`)

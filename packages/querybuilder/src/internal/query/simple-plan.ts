@@ -83,12 +83,15 @@ interface PlanFacts {
 export const simpleFields = (plan: Plan.Any, dialect: string, facts?: PlanFacts) => {
   const ast = plan[Ast.TypeId]
   const update = ast.kind === "update"
-  const source = update ? ast.target : ast.from
+  const insert = ast.kind === "insert"
+  const source = update ? ast.target : insert ? ast.into : ast.from
   if (!source || ast.effectCtes?.length || ast.lock || ast.distinct || ast.distinctOn ||
       ast.fromSources?.length || ast.groupBy.length || ast.having.length || ast.setBase || ast.setOperations) return
-  if (update) {
-    if (ast.from || ast.joins.length || ast.targets?.length !== 1 || ast.targets[0] !== source ||
-        ast.orderBy.length || ast.limit || ast.offset) return
+  if (update || insert) {
+    if (ast.from || ast.joins.length || ast.orderBy.length || ast.limit || ast.offset) return
+    if (update && (ast.targets?.length !== 1 || ast.targets[0] !== source)) return
+    // Analyze flat literal inserts here. SQL generation remains dialect-specific.
+    if (insert && (!facts || ast.insertSource || ast.conflict || ast.where.length || !ast.values?.length)) return
   } else if (ast.kind !== "select") return
   const compatible = (name: string | undefined) => {
     if (!name || name === "standard") return true
@@ -106,7 +109,7 @@ export const simpleFields = (plan: Plan.Any, dialect: string, facts?: PlanFacts)
     if (!state || state.casing || structuredSource(table) || sources?.has(clause.tableName) ||
         !compatible(table[RowSet.TypeId]?.dialect)) return false
     if (facts) {
-      const access = accessOf(table, clause.tableName, update)
+      const access = accessOf(table, clause.tableName, update || insert)
       if (!facts.primary) facts.primary = access
       else (facts.joins ??= [...facts.primary.tables]).push(access.tables[0]!)
     }
@@ -133,6 +136,11 @@ export const simpleFields = (plan: Plan.Any, dialect: string, facts?: PlanFacts)
   }
   // Preserve visitor order for the public dependency list.
   const fields = flattenSelection(ast.select)
+  if (insert) {
+    if (fields.length || Table.writableChecks(source.source as Table.AnyTable).incompleteInsert({ ast, id: 0 })) return
+    for (const entry of ast.values!) if (expressionNode(entry.value).kind !== "literal" || !scalar(entry.value)) return
+    return fields
+  }
   if (update) {
     if (fields.length && !returningDialects.some(engine => engine === dialect)) return
   } else if (!fields.length) return
@@ -141,14 +149,8 @@ export const simpleFields = (plan: Plan.Any, dialect: string, facts?: PlanFacts)
   }
   if (update) {
     const target = source.source as Table.AnyTable
-    const checks = Table.writableChecks(target)
-    let expressions = false
-    for (const entry of ast.set!) {
-      if (entry.tableName !== undefined || !scalar(entry.value)) return
-      if (expressionNode(entry.value).kind !== "literal") expressions = true
-    }
-    // Literal inputs have already passed the target codec.
-    if (expressions && checks.invalidAssignment(ast, source, target[Table.TypeId].fields)) return
+    if (Table.writableChecks(target).invalidAssignment(ast, source, target[Table.TypeId].fields)) return
+    for (const entry of ast.set!) if (entry.tableName !== undefined || !scalar(entry.value)) return
   }
   for (const term of ast.where) if (!scalar(term.predicate)) return
   for (const term of ast.orderBy) {
@@ -168,26 +170,26 @@ const readOnly = /*#__PURE__*/ Object.freeze(["read"] as const)
 // own capabilities or type extensions require the general query visitor.
 export const inspectSimple = (plan: Plan.Any, dialect: string) => {
   const ast = plan[Ast.TypeId]
-  if (ast.kind !== "select" && ast.kind !== "update") return
+  if (ast.kind !== "select" && ast.kind !== "update" && ast.kind !== "insert") return
   const facts: PlanFacts = { dependencies: [], parameters: 0 }
   const fields = simpleFields(plan, dialect, facts)
   if (!fields) return
-  const update = ast.kind === "update"
-  const unbounded: UnboundedMutation[] | undefined = update ? [] : undefined
+  const write = ast.kind !== "select"
+  const unbounded: UnboundedMutation[] | undefined = ast.kind === "update" ? [] : undefined
   if (unbounded) collectUnboundedMutations(ast, unbounded)
   const primary = facts.primary!
   const tables = facts.joins ? Object.freeze(facts.joins) : primary.tables
   const names = facts.joins ? Object.freeze([...new Set(tables.map(t => tableName(t.name, t.schemaName)))]) : primary.names
-  const returnsRows = update && fields.length > 0
+  const returnsRows = write && fields.length > 0
   const analysis: QueryAnalysis = Object.freeze({
     statement: ast.kind, deterministicOrdering: orderedTable(ast) !== undefined,
-    tables, reads: update ? empty : names, writes: update ? names : empty,
+    tables, reads: write ? empty : names, writes: write ? names : empty,
     requirements: returnsRows ? returning : empty,
     dialects: facts.concrete ? Object.freeze(supportedDialects.filter(name => name === dialect)) :
       returnsRows ? returningDialects : allDialects,
-    capabilities: update ? writeOnly : readOnly, extensions: empty,
+    capabilities: write ? writeOnly : readOnly, extensions: empty,
     dependencies: Object.freeze(facts.dependencies), ctes: empty, parameters: facts.parameters, opaque: false,
     unboundedMutations: unbounded?.length ? Object.freeze(unbounded) : empty
   })
-  return { fields, analysis }
+  return { fields: ast.kind === "insert" ? undefined : fields, analysis }
 }

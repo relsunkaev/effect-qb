@@ -124,11 +124,10 @@ export const makeInsert = (targetSourceDetails: DslMutationRuntimeContext["targe
     const assignments = values === undefined
       ? []
       : assignmentsFor(target, values, "insert")
-    const required = assignments.flatMap((entry) => Object.keys(entry.value[Expression.TypeId].dependencies))
     const insertState = values === undefined ? "missing" : "ready"
     return makeRuntimePlan({
       selection: {},
-      required: required.filter((name, index, list) => name !== sourceName && list.indexOf(name) === index),
+      required: assignmentSources(assignments, sourceName),
       available: {
         [sourceName]: {
           name: sourceName,
