@@ -36,10 +36,12 @@ export type PredicateFormula =
   | AnyFormula<readonly PredicateFormula[]>
   | NotFormula<PredicateFormula>
 
+// The collapse helpers check both ends of the tuple walk. Rechecking the
+// recursive formula constraint on every head and tail is expensive in CASE.
 type NormalizeAllItems<
-  Items extends readonly PredicateFormula[],
-  Current extends readonly PredicateFormula[] = []
-> = Items extends readonly [infer Head extends PredicateFormula, ...infer Tail extends readonly PredicateFormula[]]
+  Items extends readonly unknown[],
+  Current extends readonly unknown[] = []
+> = Items extends readonly [infer Head, ...infer Tail]
   ? Head extends TrueFormula
     ? NormalizeAllItems<Tail, Current>
     : Head extends FalseFormula
@@ -50,9 +52,9 @@ type NormalizeAllItems<
   : Current
 
 type NormalizeAnyItems<
-  Items extends readonly PredicateFormula[],
-  Current extends readonly PredicateFormula[] = []
-> = Items extends readonly [infer Head extends PredicateFormula, ...infer Tail extends readonly PredicateFormula[]]
+  Items extends readonly unknown[],
+  Current extends readonly unknown[] = []
+> = Items extends readonly [infer Head, ...infer Tail]
   ? Head extends FalseFormula
     ? NormalizeAnyItems<Tail, Current>
     : Head extends TrueFormula
